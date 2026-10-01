@@ -36,6 +36,7 @@ Kube-recipes tagged `:edge` are rebuilt on every push to `main`. `:latest` and t
 | `Radius.Messaging/kafka` | Bicep | `ghcr.io/radius-project/kube-recipes/kafka:latest` |
 | `Radius.Messaging/rabbitMQ` | Bicep | `ghcr.io/radius-project/kube-recipes/rabbitmq:latest` |
 | `Radius.Storage/objectStorage` | Bicep | `ghcr.io/radius-project/kube-recipes/objectstorage:latest` |
+| `Radius.AI/models` | Bicep | `ghcr.io/radius-project/kube-recipes/models:latest` |
 
 `rad init` and `rad env create` (without `--recipe-packs`) link Radius's built-in default pack, `/planes/radius/local/resourceGroups/default/providers/Radius.Core/recipePacks/default`. Current Radius source builds embed the compiled pack selected by `recipePacks[].ref` in `deploy/manifest/defaults.yaml`; they do not fetch this working copy at runtime. The CLI pins each recipe source to its namespace's resource-types-contrib commit for that Radius release (`:edge` for edge builds). Older CLI releases can contain a smaller pack. **Deploying this file to the same pack ID overwrites the built-in pack for every Environment that references it and switches all of its sources to `:latest`.** To get the built-in pack back, see [Restoring Radius's default pack](#restoring-radiuss-default-pack).
 
