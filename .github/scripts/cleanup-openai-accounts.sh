@@ -85,6 +85,21 @@ save_state() {
     fail "Cannot save and confirm OpenAI cleanup state before continuing"
 }
 
+remember_accounts() {
+    local names="$1" new
+    new="$(jq -cn --argjson names "$names" --argjson state "$state" '$names - ($state.accounts | keys)')"
+    if [[ "$new" != '[]' ]]; then
+        [[ "$(jq '.recording' <<<"$state")" == true ]] ||
+            fail "Account inventory changed outside the cleanup snapshot"
+        verify_ownership >/dev/null
+    fi
+    state="$(jq -c --argjson names "$names" '
+        reduce $names[] as $name (.;
+            if .accounts | has($name) then . else .accounts[$name] = false end) |
+        if ($names | length) > 0 then .recording = false else . end
+    ' <<<"$state")"
+}
+
 inventory() {
     local data
     if [[ "$1" == active ]]; then
@@ -159,6 +174,12 @@ empty_run_settled() {
         '$current.currentValue <= $state.target' >/dev/null || return 1
     active_now="$(inventory active)"
     deleted_now="$(inventory deleted)"
+    if [[ "$active_now" != '[]' || "$deleted_now" != '[]' ]]; then
+        remember_accounts "$(jq -cn --argjson active "$active_now" --argjson deleted "$deleted_now" \
+            '[$active[], $deleted[]] | map(.name) | unique')"
+        save_state
+        return 1
+    fi
     [[ "$active_now" == '[]' && "$deleted_now" == '[]' ]]
 }
 
@@ -213,20 +234,10 @@ elif [[ "$mode" == record ]]; then
         state="$(jq -c '.recording = false' <<<"$state")"
     fi
 elif [[ -z "$state" ]]; then
-    target=0
-    if [[ "$count" != 0 ]]; then
-        before="$(usage)"
-        target="$(jq --argjson count "$count" '.currentValue - $count' <<<"$before")"
-    fi
-    (( target >= 0 )) || fail "Quota usage is lower than the owned account inventory; operator review required"
-    state="$(jq -cn --argjson target "$target" '{target:$target,accounts:{},recording:false}')"
+    state='{"target":0,"accounts":{},"recording":false}'
 fi
 
-state="$(jq -c --argjson names "$expected" '
-    reduce $names[] as $name (.;
-        if .accounts | has($name) then . else .accounts[$name] = false end) |
-    if ($names | length) > 0 then .recording = false else . end
-' <<<"$state")"
+remember_accounts "$expected"
 if [[ "$group_exists" == true && "$state" != "$saved_state" ]]; then
     save_state
 fi
@@ -246,13 +257,7 @@ while (( SECONDS < deadline )); do
         '[$active[], $deleted[]] | map(.name) | unique')"
     new="$(jq -cn --argjson observed "$observed" --argjson expected "$expected" '$observed - $expected')"
     if [[ "$new" != '[]' ]]; then
-        [[ "$(jq '.recording' <<<"$state")" == true ]] ||
-            fail "Account inventory changed outside the cleanup snapshot"
-        verify_ownership >/dev/null
-        state="$(jq -c --argjson names "$new" '
-            reduce $names[] as $name (.; .accounts[$name] = false) |
-            .recording = false
-        ' <<<"$state")"
+        remember_accounts "$new"
         save_state
         expected="$(jq -c '.accounts | keys' <<<"$state")"
     elif [[ "$observed" != '[]' && "$(jq '.recording' <<<"$state")" == true ]]; then
@@ -285,8 +290,10 @@ while (( SECONDS < deadline )); do
         state="$(jq -c '.recording = false' <<<"$state")"
         save_state
     fi
+    expected="$(jq -c '.accounts | keys' <<<"$state")"
     if [[ "$expected" == '[]' && "$active" == '[]' && "$deleted" == '[]' &&
         "$(jq '.recording' <<<"$state")" == false ]]; then
+        if [[ "$group_exists" == true ]]; then verify_ownership >/dev/null; fi
         echo "No OpenAI accounts belonged to this run; regional quota is unchanged by this cleanup"
         exit 0
     fi
@@ -297,6 +304,7 @@ while (( SECONDS < deadline )); do
             ($expected - $purged | length) == 0 and
             $current.currentValue <= $target and $current.currentValue < $current.limit
         ' >/dev/null && [[ "$(jq '.recording' <<<"$state")" == false ]]; then
+        if [[ "$group_exists" == true ]]; then verify_ownership >/dev/null; fi
         echo "Owned OpenAI accounts are absent and regional OpenAI.S0.AccountCount capacity is available"
         exit 0
     fi

@@ -185,7 +185,7 @@ for deploy_outcome in ("success", "failure", "cancelled", "skipped"):
                  "PACK_TEST_OUTCOME": test_outcome})
         assert (result.returncode == 0) == (deploy_outcome == test_outcome == "success"), (
             deploy_outcome, test_outcome, result.stdout, result.stderr)
-assert re.search(r'name: Release OpenAI capacity.*?if: always\(\).*?run: bash "\$RTC_OPENAI_SCRIPTS_DIR/cleanup-azure-resources.sh"',
+assert re.search(r'name: Release OpenAI capacity.*?if: always\(\).*?bash "\$RTC_OPENAI_SCRIPTS_DIR/cleanup-azure-resources.sh"',
                  worker, re.S)
 assert "cleanup-openai-resources:" in worker
 fallback = worker.split("  cleanup-openai-resources:", 1)[1]
@@ -205,6 +205,10 @@ assert worker.count("ref: ${{ github.workflow_sha }}") == 2
 assert "path: .openai-workflow" in worker
 assert "ref: ${{ inputs.checkout_ref || github.sha }}" in worker
 assert "cleanup_result: ${{ steps.openai_cleanup.outcome }}" in worker
+assert "cleanup_attempt: ${{ steps.openai_cleanup.outputs.attempt }}" in worker
+assert 'echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"' in worker
+assert "AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ needs.test-openai.outputs.cleanup_attempt }}-openai" in fallback
+assert "RTC_OPENAI_WORKER_ATTEMPT: ${{ needs.test-openai.outputs.cleanup_attempt }}" in fallback
 assert "RTC_OPENAI_RELEASE_CONFIRMED: ${{ needs.test-openai.outputs.cleanup_result == 'success' && 'true' || 'false' }}" in fallback
 assert "RTC_REPO_ROOT: ${{ github.workspace }}" in worker
 assert 'export RTC_RECIPE_PACK_LIBRARY="$RTC_REPO_ROOT/.github/scripts/lib-recipe-packs.sh"' in step

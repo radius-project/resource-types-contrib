@@ -40,6 +40,7 @@ jobs:
       contents: read
     outputs:
       cleanup_result: ${{ steps.openai_cleanup.outcome }}
+      cleanup_attempt: ${{ steps.openai_cleanup.outputs.attempt }}
     env:
       RTC_TEST_DIAGNOSTICS_DIR: azure-test-diagnostics
       RTC_AZURE_DIAGNOSTICS_DIR: azure-test-diagnostics
@@ -133,6 +134,10 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
+          if [[ ! "$AZURE_LOCATION" =~ ^[a-z0-9]+$ ]]; then
+            echo "::error::AZURE_LOCATION must use a canonical region name, such as westus3."
+            exit 1
+          fi
           if ! exists="$(az group exists --name "$AZURE_RESOURCE_GROUP" \
             --subscription "$AZURE_SUBSCRIPTION_ID" --output tsv)" || [[ "$exists" != false ]]; then
             echo "::error::Refusing to claim an existing or unverified resource group."
@@ -228,7 +233,9 @@ jobs:
         id: openai_cleanup
         if: always()
         timeout-minutes: 20
-        run: bash "$RTC_OPENAI_SCRIPTS_DIR/cleanup-azure-resources.sh"
+        run: |
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
+          bash "$RTC_OPENAI_SCRIPTS_DIR/cleanup-azure-resources.sh"
 
   cleanup-openai-resources:
     name: Fallback OpenAI resource cleanup
@@ -242,8 +249,9 @@ jobs:
     env:
       RTC_PURGE_OPENAI_ACCOUNTS: "true"
       RTC_OPENAI_RELEASE_CONFIRMED: ${{ needs.test-openai.outputs.cleanup_result == 'success' && 'true' || 'false' }}
+      RTC_OPENAI_WORKER_ATTEMPT: ${{ needs.test-openai.outputs.cleanup_attempt }}
       AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'westus3' }}
-      AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ github.run_attempt }}-openai
+      AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ needs.test-openai.outputs.cleanup_attempt }}-openai
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
     steps:
       - name: Checkout trusted cleanup script
@@ -261,4 +269,13 @@ jobs:
 
       - name: Confirm OpenAI purge, quota recovery, and resource-group deletion
         timeout-minutes: 20
-        run: bash .github/scripts/cleanup-azure-resources.sh
+        run: |
+          set -euo pipefail
+          if [[ ! "$RTC_OPENAI_WORKER_ATTEMPT" =~ ^[1-9][0-9]{0,5}$ ]] ||
+            ((RTC_OPENAI_WORKER_ATTEMPT > GITHUB_RUN_ATTEMPT)) ||
+            [[ "$AZURE_RESOURCE_GROUP" != "rrttest-$GITHUB_RUN_ID-$RTC_OPENAI_WORKER_ATTEMPT-openai" ]]; then
+            echo "::error::Cannot match OpenAI cleanup to the worker's run attempt."
+            exit 1
+          fi
+          export GITHUB_RUN_ATTEMPT="$RTC_OPENAI_WORKER_ATTEMPT"
+          bash .github/scripts/cleanup-azure-resources.sh

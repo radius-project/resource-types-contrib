@@ -52,12 +52,16 @@ case "$1 $2 $3" in
         else echo "${GROUP_EXISTS:-true}"; fi ;;
     "group show "*)
         [[ "${OWNERSHIP_FAIL:-0}" == 0 ]] || exit 1
-        if [[ "${OWNERSHIP_LOST:-0}" == 1 &&
-            "$(grep -c '^az group show ' "$CLOUD_LOG")" -gt 1 ]]; then
+        if [[ ( "${OWNERSHIP_LOST:-0}" == 1 &&
+            "$(grep -c '^az group show ' "$CLOUD_LOG")" -gt 1 ) ]] ||
+            { [[ "${RETAG_AFTER_PURGE:-0}" == 1 ]] && grep -q '^az cognitiveservices account purge ' "$CLOUD_LOG"; }; then
             jq '.tags.rtcRunId = "other"' "$GROUP_STATE"
             exit
         fi
         cat "$GROUP_STATE" ;;
+    "lock list "*)
+        if [[ "${SECOND_LOCK_READ_FAIL:-0}" == 1 &&
+            "$(grep -c '^az lock list ' "$CLOUD_LOG")" -ge 2 ]]; then exit 1; fi ;;
     "tag update "*)
         [[ "${TAG_FAIL:-0}" == 0 ]] || exit 1
         while [[ "$1" != --tags ]]; do shift; done
@@ -92,7 +96,10 @@ case "$1 $2 $3" in
         echo "${RESOURCES_JSON:-[]}" ;;
     "cognitiveservices account list")
         [[ "${ACTIVE_FAIL:-0}" == 0 ]] || exit 1
-        if [[ "$(grep -c '^az cognitiveservices account list ' "$CLOUD_LOG")" -le "${ACTIVE_DELAY_READS:-0}" ]]; then
+        reads="$(grep -c '^az cognitiveservices account list ' "$CLOUD_LOG")"
+        if [[ "${REREAD_ACCOUNT:-0}" == 1 && "$reads" != 4 && "$reads" -lt 9 ]]; then
+            echo '[]'
+        elif [[ "$reads" -le "${ACTIVE_DELAY_READS:-0}" ]]; then
             echo '[]'
         elif [[ "${NO_ACTIVE_BEFORE_DEPLOY:-0}" == 1 ]] && ! grep -q '^rad deploy ' "$CLOUD_LOG"; then
             echo '[]'
@@ -163,6 +170,26 @@ no_mutation() {
     fi
 }
 
+# Cleanup fixtures start from a saved pending request, not just matching group tags.
+unrecorded_group="$GROUP_JSON"
+reset_test
+: >"$CALL_LOG"
+if bash "$REPO_ROOT/.github/scripts/cleanup-openai-accounts.sh" true begin >"$TEST_ROOT/output" 2>&1; then
+    fail "begin must reject scoped accounts from before the request"
+fi
+if invoke_cleanup; then fail "cleanup must not claim accounts rejected by begin"; fi
+no_mutation
+closed_group="$(jq -c '.tags.rtcOpenaiCleanup = "{\"target\":28,\"accounts\":{},\"recording\":false}"' <<<"$GROUP_JSON")"
+reset_test
+echo "$closed_group" >"$GROUP_STATE"
+if ACTIVE_DELAY_READS=1 DELETED_JSON='[]' invoke_cleanup; then
+    fail "a closed snapshot must reject a newly visible account in a poll"
+fi
+no_mutation
+if DELETED_JSON='[]' invoke_cleanup; then fail "fallback first read must also reject the new account"; fi
+no_mutation
+
+GROUP_JSON="$(jq -c '.tags.rtcOpenaiCleanup = "{\"target\":28,\"accounts\":{},\"recording\":true}"' <<<"$GROUP_JSON")"
 run_test || fail "active and soft-deleted cleanup"
 [[ "$(grep -c '^az cognitiveservices account purge ' "$CALL_LOG")" == 2 ]] || fail "purge both owned accounts"
 grep -q 'account purge --name soft --resource-group rrttest-123-2-openai --location westus3 --subscription' "$CALL_LOG" ||
@@ -201,7 +228,7 @@ no_mutation
 if RTC_PURGE_OPENAI_ACCOUNTS=invalid run_test; then fail "invalid purge control"; fi
 no_mutation
 
-for control in OWNERSHIP_FAIL ACTIVE_FAIL DELETED_FAIL USAGE_FAIL TAG_FAIL; do
+for control in OWNERSHIP_FAIL ACTIVE_FAIL DELETED_FAIL TAG_FAIL; do
     if (export "$control=1"; run_test); then fail "$control"; fi
     no_mutation
 done
@@ -219,9 +246,16 @@ for expression in '.name = "wrong"' '.location = "eastus"' '.id += "/child"'; do
     no_mutation
 done
 for bad in '[]' '{}' '[{"name":{"value":"OpenAI.S0.AccountCount"},"currentValue":"30","limit":30}]'; do
-    if USAGE_JSON="$bad" run_test; then fail "invalid quota inventory"; fi
+    reset_test
+    echo "$unrecorded_group" >"$GROUP_STATE"
+    if ACTIVE_JSON='[]' DELETED_JSON='[]' USAGE_JSON="$bad" \
+        bash "$REPO_ROOT/.github/scripts/cleanup-openai-accounts.sh" true begin >"$TEST_ROOT/output" 2>&1; then
+        fail "invalid quota inventory"
+    fi
     no_mutation
 done
+if USAGE_FAIL=1 run_test; then fail "failed quota read must retain the group"; fi
+if grep -q '^az group delete ' "$CALL_LOG"; then fail "failed quota read deleted the group"; fi
 
 for control in DELETE_FAIL PURGE_FAIL; do
     for status in 1 124; do
@@ -243,8 +277,8 @@ grep -q 'ownership evidence is absent' "$TEST_ROOT/output" || fail "explain miss
 empty_quota='[{"name":{"value":"OpenAI.S0.AccountCount"},"currentValue":28,"limit":30}]'
 GROUP_EXISTS=false DELETED_JSON='[]' USAGE_JSON="$empty_quota" run_test || fail "idempotent absent group"
 no_mutation
-ACTIVE_JSON='[]' DELETED_JSON='[]' USAGE_JSON="$empty_quota" run_test || fail "idempotent empty group"
-ACTIVE_JSON='[]' DELETED_JSON='[]' USAGE_FAIL=1 run_test ||
+ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$unrecorded_group" USAGE_JSON="$empty_quota" run_test || fail "idempotent empty group"
+ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$unrecorded_group" USAGE_FAIL=1 run_test ||
     fail "empty run must not depend on unrelated regional quota"
 if grep -q '^az cognitiveservices usage list ' "$CALL_LOG"; then fail "empty run must skip quota"; fi
 grep -q '^az group delete ' "$CALL_LOG" || fail "delete an empty group at full regional quota"
@@ -253,6 +287,7 @@ if grep -q '^az cognitiveservices ' "$CALL_LOG"; then fail "purge is opt-in"; fi
 
 # A fallback must keep the original target after the accounts have been purged.
 reset_test
+echo "$unrecorded_group" | jq '.tags.rtcOpenaiCleanup = "{\"target\":28,\"accounts\":{\"live\":false},\"recording\":false}"' >"$GROUP_STATE"
 if DELETED_JSON='[]' QUOTA_START=29 QUOTA_STUCK=1 HELPER_TIMEOUT=2s invoke_cleanup; then
     fail "first invocation must retain the group while usage is 29, not 28"
 fi
@@ -281,13 +316,22 @@ if GROUP_EXISTS=false RTC_OPENAI_RELEASE_CONFIRMED=true run_test; then fail "con
 no_mutation
 if RTC_OPENAI_RELEASE_CONFIRMED=true run_test; then fail "confirmed release still requires group absence"; fi
 no_mutation
+if RETAG_AFTER_PURGE=1 run_test; then fail "recheck ownership after the final purge and quota recovery"; fi
+grep -q '^az cognitiveservices account purge ' "$CALL_LOG" || fail "retag fixture must reach purge"
+if grep -q '^az group delete ' "$CALL_LOG"; then fail "retagged group must not be deleted"; fi
+if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$unrecorded_group" OWNERSHIP_LOST=1 run_test; then
+    fail "recheck ownership before returning an empty group"
+fi
+no_mutation
 
 # The deployed identity and pre-deploy quota baseline must survive app teardown.
+GROUP_JSON="$unrecorded_group"
 cat >"$TEST_ROOT/bin/rad" <<'EOF'
 #!/bin/bash
 echo "rad $*" >>"$CALL_LOG"
 echo "rad $*" >>"$CLOUD_LOG"
 if [[ "$1 $2" == "env update" && "${ENV_UPDATE_FAIL:-0}" == 1 ]]; then exit 1; fi
+if [[ "$1 $2" == "resource list" ]]; then echo '[]'; fi
 if [[ "$1" == deploy && "${DEPLOY_RESET:-0}" == 1 ]]; then
     echo 'Error: {"code":"ResourceDeploymentFailure","message":"System.IO.IOException: Connection reset by peer","target":"/subscriptions/test/resourceGroups/test/providers/Microsoft.KeyVault/vaults/test"}' >&2
     exit 1
@@ -310,6 +354,9 @@ record_deployment() {
     if [[ "${CAPTURE_DEPLOY_ERROR:-0}" == 1 ]]; then
         rtc_save_deployment_error() { echo "saved-deployment-error" >>"$CALL_LOG"; }
     fi
+    if [[ "${SECOND_LOCK_READ_FAIL:-0}" == 1 ]]; then
+        rtc_collect_test_diagnostics() { echo "lock-failure-diagnostics" >>"$CALL_LOG"; }
+    fi
     rtc_deploy_and_assert_test_app "$TEST_ROOT/app.bicep" Radius.AI/models openai /env default ""
 }
 NO_ACTIVE_BEFORE_DEPLOY=1 DELETED_JSON='[]' QUOTA_START=28 record_deployment \
@@ -331,6 +378,30 @@ if NO_ACTIVE_BEFORE_DEPLOY=1 DELETED_JSON='[]' QUOTA_START=28 record_deployment 
 grep -q '^rad deploy ' "$CALL_LOG" || fail "identity failure test must reach model deployment"
 grep -q '^az tag update .*accounts.*live' "$CALL_LOG" || fail "identity failure test must attempt the name write"
 if grep -q '^rad app delete ' "$CALL_LOG"; then fail "do not erase an unrecorded identity"; fi
+
+reset_test
+: >"$CALL_LOG"
+if ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=29 RTC_AZURE_LOCK_GUARD=1 SECOND_LOCK_READ_FAIL=1 \
+    record_deployment >"$TEST_ROOT/output" 2>&1; then fail "second lock read failure must fail the model test"; fi
+[[ "$(grep -c '^az lock list ' "$CALL_LOG")" == 2 ]] || fail "reach the post-deploy lock read"
+grep -q '^rad deploy ' "$CALL_LOG" || fail "lock fixture must reach deployment"
+jq -e '.tags.rtcOpenaiCleanup | fromjson | .completed and (.recording == false)' "$GROUP_STATE" >/dev/null ||
+    fail "lock guard failure must not lose successful empty completion"
+if grep -q '^rad app delete ' "$CALL_LOG"; then fail "lock guard failure must skip app deletion"; fi
+ACTIVE_JSON='[]' DELETED_JSON='[]' USAGE_FAIL=1 invoke_cleanup || fail "saved empty result must remain cleanable"
+
+reset_test
+: >"$CALL_LOG"
+if DELETED_JSON='[]' QUOTA_START=29 REREAD_ACCOUNT=1 record_deployment \
+    >"$TEST_ROOT/output" 2>&1; then fail "reread account must prevent empty settlement"; fi
+jq -e '.tags.rtcOpenaiCleanup | fromjson | .completed and .accounts.live == false' "$GROUP_STATE" >/dev/null ||
+    fail "save the identity found only on the final reread"
+if grep -q '^rad app delete ' "$CALL_LOG"; then fail "reread discovery must retain the app"; fi
+DELETED_JSON='[]' QUOTA_START=29 REREAD_ACCOUNT=1 invoke_cleanup ||
+    fail "wait through empty cleanup polls for the saved reread identity"
+awk '/^az cognitiveservices account purge --name live / { purged=1 }
+    /^az group delete / { if (!purged) exit 1; deleted=1 }
+    END { if (!deleted) exit 1 }' "$CALL_LOG" || fail "reread identity requires a purge receipt before group deletion"
 
 reset_test
 : >"$CALL_LOG"
@@ -447,10 +518,13 @@ for bad in '{}' '[{}]'; do
         HELPER_TIMEOUT=2s run_test; then fail "unknown resource states cannot prove empty completion"; fi
     no_mutation
 done
-lower_baseline="$(jq -c '.tags.rtcOpenaiCleanup = "{\"target\":29,\"accounts\":{},\"recording\":true}"' <<<"$GROUP_JSON")"
-if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$lower_baseline" QUOTA_START=30 \
+lower_baseline="$(jq -c '.tags.rtcOpenaiCleanup = "{\"target\":28,\"accounts\":{},\"recording\":true,\"completed\":true}"' <<<"$GROUP_JSON")"
+if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$lower_baseline" QUOTA_START=29 \
     HELPER_TIMEOUT=2s run_test; then fail "empty inventory with elevated usage is not settled"; fi
 no_mutation
+grep -q '^az cognitiveservices usage list ' "$CALL_LOG" || fail "completed target case must compare usage"
+ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=28 invoke_cleanup || fail "saved target allows empty settlement at 28/30"
+grep -q '^az group delete ' "$CALL_LOG" || fail "delete after usage reaches the saved target"
 
 unknown="$(jq -c '.tags.rtcOpenaiCleanup = "{\"target\":30,\"accounts\":{},\"recording\":true}"' <<<"$GROUP_JSON")"
 for status in 124 137; do
@@ -538,7 +612,8 @@ NO_ACTIVE_BEFORE_DEPLOY=1 DELETED_JSON='[]' QUOTA_START=28 invoke_cleanup ||
 
 large_account="$TEST_ROOT/active-account.json"
 jq 'map(.metadata = ("x" * 140000))' <<<"$ACTIVE_JSON" >"$large_account"
-ACTIVE_FILE="$large_account" DELETED_JSON='[]' run_test || fail "cleanup must reduce large account objects to names"
+ACTIVE_FILE="$large_account" DELETED_JSON='[]' GROUP_JSON="$unknown" run_test ||
+    fail "cleanup must reduce large account objects to names"
 
 cat >"$TEST_ROOT/bin/date" <<'EOF'
 #!/bin/bash
@@ -592,6 +667,7 @@ jq -e '.tags.rtcOpenaiCleanup | fromjson | .recording == false and (.requested !
 
 reset_test
 python3 - "$REPO_ROOT" <<'PY'
+import json
 import os
 import pathlib
 import shutil
@@ -606,17 +682,18 @@ command = textwrap.dedent(step.split("        run: |\n", 1)[1])
 guard = workflow.split("- name: Require the CI repository before provisioning", 1)[1].split("- name:", 1)[0]
 guard = textwrap.dedent(guard.split("        run: |\n", 1)[1])
 log = pathlib.Path(os.environ["CALL_LOG"])
-for exists, read_fail, create_fail in (
-    ("false", "0", "0"), ("true", "0", "0"), ("unknown", "0", "0"),
-    ("false", "1", "0"), ("false", "0", "1"),
+for exists, read_fail, create_fail, location in (
+    ("false", "0", "0", "westus3"), ("true", "0", "0", "westus3"),
+    ("unknown", "0", "0", "westus3"), ("false", "1", "0", "westus3"),
+    ("false", "0", "1", "westus3"), ("false", "0", "0", "West US 3"),
 ):
     log.write_text("")
     result = subprocess.run(
         ["bash", "-c", command], capture_output=True, text=True,
         env={**os.environ, "GROUP_EXISTS": exists, "EXISTS_FAIL": read_fail,
-             "GROUP_CREATE_FAIL": create_fail},
+             "GROUP_CREATE_FAIL": create_fail, "AZURE_LOCATION": location},
     )
-    allowed = exists == "false" and read_fail == "0"
+    allowed = exists == "false" and read_fail == "0" and location == "westus3"
     assert (result.returncode == 0) == (allowed and create_fail == "0"), result.stderr
     calls = log.read_text()
     assert ("az group create " in calls) == allowed, calls
@@ -631,8 +708,45 @@ result = subprocess.run(
 )
 assert result.returncode != 0 and not log.read_text(), "repository copy must fail before Azure provisioning"
 
-cleanup = workflow.split("- name: Release OpenAI capacity before leaving the slot", 1)[1].split(
-    "\n  cleanup-openai-resources:", 1)[0].split("        run: ", 1)[1].strip()
+cleanup = textwrap.dedent(workflow.split("- name: Release OpenAI capacity before leaving the slot", 1)[1].split(
+    "\n  cleanup-openai-resources:", 1)[0].split("        run: |\n", 1)[1])
+fallback = textwrap.dedent(workflow.split("- name: Confirm OpenAI purge, quota recovery, and resource-group deletion",
+                                        1)[1].split("        run: |\n", 1)[1])
+for attempt, group, deleted, expected_success in (
+    ("2", "rrttest-123-2-openai", "[]", True),
+    ("2", "rrttest-123-2-openai", os.environ["DELETED_JSON"], False),
+    ("", "rrttest-123--openai", "[]", False),
+    ("2", "rrttest-123-3-openai", "[]", False),
+    ("4", "rrttest-123-4-openai", "[]", False),
+):
+    log.write_text("")
+    pathlib.Path(os.environ["CLOUD_LOG"]).write_text("")
+    result = subprocess.run(
+        ["bash", "-c", fallback], cwd=pathlib.Path(sys.argv[1]), capture_output=True, text=True,
+        env={**os.environ, "GITHUB_RUN_ATTEMPT": "3", "RTC_OPENAI_WORKER_ATTEMPT": attempt,
+             "AZURE_RESOURCE_GROUP": group, "RTC_OPENAI_RELEASE_CONFIRMED": "true",
+             "GROUP_EXISTS": "false", "DELETED_JSON": deleted},
+    )
+    assert (result.returncode == 0) == expected_success, (attempt, group, result.stdout, result.stderr)
+    if attempt == "2" and group == "rrttest-123-2-openai":
+        assert "az group exists --name rrttest-123-2-openai " in log.read_text(), log.read_text()
+    else:
+        assert not log.read_text(), "unmatched attempt must fail before Azure access"
+
+for owner_attempt in ("2", "3"):
+    log.write_text("")
+    pathlib.Path(os.environ["CLOUD_LOG"]).write_text("")
+    group = json.loads(os.environ["GROUP_JSON"])
+    group["tags"]["rtcRunAttempt"] = owner_attempt
+    pathlib.Path(os.environ["GROUP_STATE"]).write_text(json.dumps(group))
+    result = subprocess.run(
+        ["bash", "-c", fallback], cwd=pathlib.Path(sys.argv[1]), capture_output=True, text=True,
+        env={**os.environ, "GITHUB_RUN_ATTEMPT": "3", "RTC_OPENAI_WORKER_ATTEMPT": "2",
+             "GROUP_EXISTS": "true", "ACTIVE_JSON": "[]", "DELETED_JSON": "[]"},
+    )
+    assert (result.returncode == 0) == (owner_attempt == "2"), (result.stdout, result.stderr)
+    assert ("az group delete " in log.read_text()) == (owner_attempt == "2"), log.read_text()
+
 with tempfile.TemporaryDirectory(prefix="rtc-approved-head-") as directory:
     checkout = pathlib.Path(directory)
     old_wrapper = checkout / ".github/scripts/cleanup-azure-resources.sh"
@@ -643,9 +757,13 @@ with tempfile.TemporaryDirectory(prefix="rtc-approved-head-") as directory:
     recipe.write_text("// approved PR head recipe\n")
     log.write_text("")
     pathlib.Path(os.environ["CLOUD_LOG"]).write_text("")
+    group = json.loads(os.environ["GROUP_JSON"])
+    group["tags"]["rtcOpenaiCleanup"] = '{"target":28,"accounts":{},"recording":true}'
+    pathlib.Path(os.environ["GROUP_STATE"]).write_text(json.dumps(group))
     result = subprocess.run(
         ["bash", "-c", cleanup], cwd=checkout, capture_output=True, text=True,
-        env={**os.environ, "RTC_OPENAI_SCRIPTS_DIR": str(pathlib.Path(sys.argv[1]) / ".github/scripts")},
+        env={**os.environ, "RTC_OPENAI_SCRIPTS_DIR": str(pathlib.Path(sys.argv[1]) / ".github/scripts"),
+             "GITHUB_OUTPUT": str(checkout / "outputs")},
     )
     assert result.returncode == 0, (result.stdout, result.stderr)
     calls = log.read_text()

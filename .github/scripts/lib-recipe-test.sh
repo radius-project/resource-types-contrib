@@ -1089,6 +1089,14 @@ rtc_deploy_and_assert_test_app_once() {
         diagnostics_collected=1
     fi
 
+    if [[ "$openai_cleanup" == true ]]; then
+        if ! timeout --kill-after=5s 90s bash "$(dirname "${BASH_SOURCE[0]}")/cleanup-openai-accounts.sh" \
+            true record "$openai_deployment_result"; then
+            echo "Error: OpenAI account identities were not saved; retaining the application for owned cleanup." >&2
+            return 1
+        fi
+    fi
+
     if [[ "${RTC_AZURE_LOCK_GUARD:-0}" == "1" ]]; then
         if ! inventory_locks=$(rtc_snapshot_application_azure_lock_inventory "$app_name" "$workspace_name"); then
             echo "Error: Continuing with bounded Radius application deletion without lock ownership data." >&2
@@ -1108,14 +1116,6 @@ rtc_deploy_and_assert_test_app_once() {
                     echo "Error: Diagnostic collection failed after lock cleanup failure." >&2
             fi
             rtc_cleanup_kubernetes_resources_bounded "$kubernetes_namespace" "$app_name"
-            return 1
-        fi
-    fi
-
-    if [[ "$openai_cleanup" == true ]]; then
-        if ! timeout --kill-after=5s 90s bash "$(dirname "${BASH_SOURCE[0]}")/cleanup-openai-accounts.sh" \
-            true record "$openai_deployment_result"; then
-            echo "Error: OpenAI account identities were not saved; retaining the application for owned cleanup." >&2
             return 1
         fi
     fi

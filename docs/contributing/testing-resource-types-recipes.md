@@ -236,11 +236,13 @@ The pinned driver reads `lib-recipe-packs.sh` mappings from the approved head,
 so discovery can handle new pack IDs, including packs for other platforms.
 Recording and purge helpers remain pinned to the workflow revision.
 
-Before activating the pack, the worker saves its account-quota baseline in the
+After the initial pack deployment and activation, but before the test driver
+activates the selected pack again, the worker saves its account-quota baseline in the
 owned group's `rtcOpenaiCleanup` tag without marking a request pending. A pack
 activation failure or expired pre-deploy deadline can therefore clean up an
 empty group. If account usage is at or above its limit, baseline setup fails
-before activation or model submission, while leaving cleanup possible.
+before the second activation or model submission, while leaving cleanup possible.
+An earlier `rad deploy` in the log can be the pack deployment, not the model test.
 This check does not reserve a slot against other Azure users.
 The shared test runner records deployed account names and completion
 in one tag update before `rad app delete`. Each name combines with the
@@ -275,14 +277,20 @@ Missing states or failed reads do not prove completion. For an empty snapshot,
 the runner saves command completion with recording still pending before checking
 Azure state. Fallback can then finish settlement when Azure operations become
 terminal. Completion alone never discards previously saved names.
+If the final account reread finds an account, its name is saved before recording
+returns a failure. Later empty lists cannot remove that purge requirement.
+The deployment result is recorded before the post-deployment lock check, so a
+failed lock read keeps the test failure and the app without losing completion.
 Empty settlement is saved before application teardown, so cleanup does not wait for free
 quota owned by other runs. Saved account identities are never discarded when
 both account lists are temporarily empty.
 
 The same tag stores the original quota target and completed purges. A retry or
 fallback reuses that target; it never raises it because an account has already
-disappeared. If cleanup starts before a model test begins, it saves a target
-based on the current usage minus the visible owned accounts before deleting any.
+disappeared. New account names can enter the saved snapshot only while a request
+is pending. This rule applies to the first cleanup read and all later polls.
+Matching group tags alone do not authorize cleanup of a pre-existing tombstone;
+if baseline setup rejects one, fallback also retains it and the group for review.
 If the pending-tag write response is unclear, preparation reads the owned group
 again and proceeds only if its saved tag exactly matches the attempted state.
 Other unconfirmed writes stop cleanup. The tag is limited to 256 characters; an
@@ -290,16 +298,22 @@ unexpectedly large test inventory fails rather than dropping account identities.
 
 Purge requires a live resource group with an exact subscription and group ID,
 plus matching `rtcRepository`, `rtcRunId`, `rtcRunAttempt`, and `rtcPurpose`
-tags. The group name must match the current run and attempt. Creation refuses
-to claim an existing group. Each account ID must belong to that exact group,
+tags. The group name must match the worker's run and attempt. Creation requires
+a canonical region name such as `westus3` and refuses to claim an existing group.
+Cleanup checks ownership again before reporting that the group can be deleted,
+including after quota polling and for an empty group.
+Each account ID must belong to that exact group,
 with kind `OpenAI` and the configured location. An account name prefix alone
 never permits a purge. Cleanup retains the tagged group if purge or quota
 verification fails so fallback cleanup can check the same ownership evidence.
 If the group is already absent, cleanup only verifies account absence; it does
 not purge without ownership evidence or claim regional quota recovery.
 
-After successful in-slot cleanup, its step result is passed to the existing
-fallback job. That job still checks group and deleted-account absence, but
+After in-slot cleanup, its step result and attempt are passed to the existing
+fallback job. A fallback-only rerun checks the original worker's group and owner
+tags, not a group named for the rerun's attempt. Missing or unmatched attempt
+information fails before Azure access. After success, fallback still checks
+group and deleted-account absence, but
 does not check quota again: another worker can already be using the released
 slot. Failed or interrupted cleanup has no such confirmation and must verify
 the saved quota target during recovery.
