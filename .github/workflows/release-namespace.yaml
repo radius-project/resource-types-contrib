@@ -55,6 +55,7 @@ on:
         options:
           - Radius.AI
           - Radius.Compute
+          - Radius.Dapr
           - Radius.Data
           - Radius.Messaging
           - Radius.Security
@@ -182,6 +183,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # Required to sign the published recipes' provenance
+      attestations: write # Required to store the published recipes' provenance
     uses: ./.github/workflows/publish-bicep-recipes.yaml
     with:
       pin_only: true
@@ -297,7 +300,7 @@ jobs:
         # the App installed on this repo with contents:write.
         if: ${{ !inputs.dry_run }}
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ secrets.RESOURCE_TYPES_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RESOURCE_TYPES_BOT_PRIVATE_KEY }}

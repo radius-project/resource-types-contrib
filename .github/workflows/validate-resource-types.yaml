@@ -45,9 +45,21 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.16.6"
+          terraform_wrapper: false
+
+      - name: Test Azure secret inputs
+        run: make test-azure-secret-inputs
+
+      - name: Test PostgreSQL inputs
+        run: make test-postgresql-inputs
 
       - name: Run release automation tests
         run: make test-release-automation
@@ -58,14 +70,32 @@ jobs:
       - name: Run Bicep configuration tests
         run: make test-bicepconfig
 
+      - name: Run resource type extension tests
+        run: make test-resource-type-extensions
+
       - name: Run recipe namespace tests
         run: make test-recipe-namespace
+
+      - name: Run recipe platform filter tests
+        run: make test-recipe-platform-filter
 
       - name: Validate resource type icons
         run: make validate-icons
 
       - name: Validate checked-in Recipe Packs
         run: make validate-recipe-packs
+
+      - name: Test empty Recipe Pack generation
+        run: make test-generate-recipe-pack-empty
+
+      - name: Validate direct-module Recipe Pack mappings
+        run: make validate-direct-module-mappings
+
+      - name: Run recipe discovery tests
+        run: make test-recipe-discovery
+
+      - name: Test Recipe Pack entry test scripts
+        run: make test-recipe-pack-entries-unit
 
   validate-resource-types:
     name: Validate Resource Types and Recipes
@@ -79,6 +109,8 @@ jobs:
       contents: read
     env:
       RAD_ENVIRONMENT_NAME: default
+      RTC_TEST_DIAGNOSTICS_DIR: test-diagnostics
+      RTC_TEST_PLATFORM: kubernetes
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,12 +118,12 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
 
       - name: Set up ORAS
-        uses: oras-project/setup-oras@1d808f7d7f6995cc68b7bf507bfe5c5446e1dc9d # v2.0.1
+        uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
         with:
           version: "1.2.0"
 
@@ -101,6 +133,18 @@ jobs:
       - name: Validate MySQL Recipe result contract
         if: matrix.recipe == 'bicep'
         run: Data/mySqlDatabases/test/assert-recipe-result.sh
+
+      - name: Test PostgreSQL settings
+        if: matrix.recipe == 'bicep'
+        run: make test-postgresql-settings
+
+      - name: Test Redis client authentication
+        if: matrix.recipe == 'bicep'
+        run: make test-redis-connection-integration
+
+      - name: Validate AWS containers Recipe contract
+        if: matrix.recipe == 'bicep'
+        run: Compute/containers/test/assert-aws-recipe.sh
 
       - name: Validate containerImages local context resolver
         if: matrix.recipe == 'terraform'
@@ -112,6 +156,21 @@ jobs:
 
       - name: Build Recipes
         run: RECIPE_PLATFORM_FILTER=kubernetes make build
+
+      - name: Deploy checked-in Kubernetes Recipe Pack
+        if: matrix.recipe == 'bicep'
+        run: .github/scripts/deploy-all-checked-in-recipe-packs.sh kubernetes "$RAD_ENVIRONMENT_NAME"
+
+      # Registers and activates the AWS packs on the local cluster. This needs
+      # no AWS account: Radius pulls Recipes only when a resource is deployed.
+      - name: Deploy checked-in AWS Recipe Packs
+        if: matrix.recipe == 'bicep'
+        run: .github/scripts/deploy-all-checked-in-recipe-packs.sh aws "$RAD_ENVIRONMENT_NAME"
+
+      # Also needs no AWS account: the checks fail before any AWS call.
+      - name: Validate AWS MySQL Recipe input checks
+        if: matrix.recipe == 'bicep'
+        run: Data/mySqlDatabases/test/assert-aws-input-checks.sh
 
       # Generates the bicep definition for recipe pack in recipe-pack-{bicep|terraform}.bicep
       - name: Generate Recipe Pack
@@ -129,6 +188,21 @@ jobs:
 
       - name: Test ${{ matrix.recipe }} recipes
         run: RECIPE_PLATFORM_FILTER=kubernetes make test ENVIRONMENT="$RAD_ENVIRONMENT_NAME" RECIPE_TYPE=${{ matrix.recipe }}
+
+      - name: Collect workflow failure diagnostics
+        if: ${{ !cancelled() && failure() }}
+        continue-on-error: true
+        run: |
+          source .github/scripts/lib-recipe-test.sh
+          rtc_collect_test_diagnostics workflow workflow-failure "$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+
+      - name: Upload failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-diagnostics-${{ matrix.recipe }}
+          path: test-diagnostics
+          if-no-files-found: ignore
 
       - name: Collect Radius pod logs
         if: always()
@@ -161,7 +235,7 @@ jobs:
 
       - name: Upload Radius pod logs
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: radius-pod-logs-${{ matrix.recipe }}
           path: radius-pod-logs

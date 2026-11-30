@@ -52,9 +52,9 @@ resource-types-contrib/
     ├── azure-aci/                    # Azure ACI recipe pack (containers on ACI; Azure Files + Key Vault)
     │       ├── README.md                  # Documentation for the Azure ACI recipe pack
     │       └── azure-aci.bicep            # Recipe pack wiring the Bicep recipes
-    ├── aws-eks/                      # AWS recipe pack (planned; containers on EKS, with aws-ecs for ECS to follow)
-    │       ├── README.md
-    │       └── aws-eks.bicep
+    ├── aws-eks/                      # AWS EKS recipe pack (AWS services; containers on EKS)
+    │       ├── README.md                  # Documentation for the AWS EKS recipe pack
+    │       └── aws-eks.bicep              # Recipe pack wiring the Bicep recipes
     └── kubernetes/           # Kubernetes recipe pack (zero-config, in-cluster)
             ├── README.md
             └── default.bicep
@@ -297,7 +297,7 @@ A brief description of what the Recipe does and how to use it.
 
 ## Recipes and Recipe Packs
 
-Recipes for a Resource Type are added to the platform Recipe Packs under `recipe-packs/` at the repository root. Each pack has its own folder (`azure-aks/`, `azure-aci/`, and `kubernetes/` today, with `aws-eks/` and `aws-ecs/` planned) containing a Bicep file named after the pack (for example `azure-aks/azure-aks.bicep`) that wires its recipes. Each Recipe Pack file declares only a `Radius.Core/recipePacks` resource whose `recipes` map contains an entry for each Resource Type it covers. Environment creation, provider configuration, and Recipe Pack association are separate deployment responsibilities.
+Recipes for a Resource Type are added to the platform Recipe Packs under `recipe-packs/` at the repository root. Each pack has its own folder (`azure-aks/`, `azure-aci/`, `aws-eks/`, and `kubernetes/` today, with `aws-ecs/` planned) containing a Bicep file named after the pack (for example `azure-aks/azure-aks.bicep`) that wires its recipes. Each Recipe Pack file declares only a `Radius.Core/recipePacks` resource whose `recipes` map contains an entry for each Resource Type it covers. Environment creation, provider configuration, and Recipe Pack association are separate deployment responsibilities.
 
 Today Radius supports Bicep and Terraform Recipe drivers, so a Recipe can be a Bicep template or a Terraform configuration. It can also point to well-maintained community modules like the [Azure Verified Modules](https://azure.github.io/Azure-Verified-Modules/) or the [AWS Terraform modules](https://registry.terraform.io/namespaces/terraform-aws-modules). When pointing at a standard module, Radius resolves any `{{context.*}}` expressions in the Recipe's `parameters` against the resource being deployed and maps the module's outputs onto the resource's read-only properties via the `outputs` field, so no Radius-specific wrapping is required.
 
@@ -353,12 +353,43 @@ resource recipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
 
 ### Recipe Guidelines
 
+- Published Bicep recipes use `edge` for main and `latest` for the newest stable Radius release. A namespace release (`pin_only`) publishes only the immutable source SHA. Neither a namespace nor a Recipe Pack release moves `latest`.
+- Source publications rebuild each recipe into `build-<source-sha>`, compare the digest reported by `rad` with the registry readback, and reject conflicting source-SHA or full-version tags. A [planned Radius final](#publishing-for-a-radius-release) promotes these digests without rebuilding.
 - Prefer standard, versioned modules (for example, Azure Verified Modules) where available, and pin the version with the `:<tag>` syntax so deployments are reproducible.
 - Recipes should be idempotent, meaning they can be run multiple times without causing issues.
 - Map developer-authored properties (such as `size`) onto concrete infrastructure settings using `{{context.*}}` parameter expressions rather than exposing platform-specific properties on the Resource Type.
 - Map every read-only property of the Resource Type from a module output via the `outputs` field so consumers can connect to the provisioned resource. See [When a module has no output for a property](#when-a-module-has-no-output-for-a-property) for what to do when the module does not expose one.
 - Handle secrets securely: mark sensitive properties `x-radius-sensitive: true` on the Resource Type and never log or expose credentials.
 - The Kubernetes Recipe Pack should be self-contained (in-cluster, no cloud provider configuration) so it can serve as the zero-config `kubernetes/` pack.
+
+### Publishing for a Radius release
+
+After a stable Radius release is public, Radius dispatches **Publish Bicep Recipes** on `main`. The run title is `bicep-recipes / <release_identifier>`.
+
+| Dispatch input | Value |
+| --- | --- |
+| `release_version` | Stable `X.Y.Z`, without `v` |
+| `release_identifier` | `vX.Y.Z-<40-hex Radius release commit>` |
+| `recipe_source_commit` | 40-hex contrib commit from the Radius plan's top-level `recipeSourceCommit` |
+
+The workflow verifies the public release and tag, reads `.github/release-plans/vX.Y.Z.yaml` at the tag's **commit**, and requires the recipe source to be reachable from contrib `main`. A main push signs one build inventory containing every recipe name and digest and a `recipe-source.txt` subject (the source SHA plus a newline). The final run verifies that statement's workflow identity, main ref and source commit. It never checks out or executes the frozen source, and does not sign old digests as builds of the dispatch commit.
+
+Before freezing the first automated final, set `pin` to the SHA of a successful main build that ran this workflow. Inspect its actual signed recipe names and digests without dispatching a release or writing any tags:
+
+```bash
+repo=radius-project/resource-types-contrib
+locator=$(mktemp)
+printf '%s\n' "$pin" >"$locator"
+gh attestation verify "$locator" --repo "$repo" \
+  --signer-workflow "$repo/.github/workflows/publish-bicep-recipes.yaml" \
+  --source-ref refs/heads/main --source-digest "$pin" --signer-digest "$pin" \
+  --deny-self-hosted-runners --format json --jq '.[].verificationResult.statement.subject'
+rm -f "$locator"
+```
+
+All source tags must still resolve to their signed digests. A missing `X.Y.Z` tag is created by digest; an existing one must match. Only after every version tag succeeds can `latest` move, and a newer stable tag prevents rollback. Retain the version tags. If provenance is missing or a publication fails, repair the original build and retry with the same inputs; **do not substitute current main**.
+
+Manual runs without a version still refresh `edge`. A version-only manual run uses the frozen pin if the stable release plan has one; historical releases without a pin retain the checked-out build path. A manual prerelease may publish its full-version tag, never `latest`. Run `make test-release-automation` with Bash, jq and yq v4 for offline verification and registry retry tests.
 
 ### When a module has no output for a property
 
@@ -378,6 +409,17 @@ So a property that a standard module never emits cannot be filled in from `outpu
 3. **Neither fits.** Remove the property from the Resource Type. A property the platform cannot populate is worse than an absent one: consumers build connection strings from `CONNECTION_<NAME>_<PROPERTY>` and get a malformed one with no deploy-time error.
 
 Whichever you pick, a Recipe that provisions the resource on something other than the declared default **must** report it as an output. Radius does not detect the mismatch, so the resource would otherwise advertise a value the infrastructure does not use.
+
+### AWS IAM permissions for connected containers
+
+Some AWS services, such as Amazon S3 and Amazon SQS, authorize apps with IAM credentials instead of a password the Recipe returns. A Resource Type for such a service grants access through the `awsIamPolicy` property:
+
+- Declare `awsIamPolicy` as an optional `string` property with `readOnly: true`, and add `awsIamPolicy` to the outputs of every Recipe that creates the AWS resource.
+- Set it to a JSON IAM policy document, for example from `string({ Version: '2012-10-17', Statement: [...] })` in Bicep. The value must be a string, not an object, because the `aws-eks` containers Recipe calls `json()` on it.
+- List only the actions an app needs, on only the resources the Recipe created. Don't use `"Resource": "*"`.
+- The containers Recipe reads only `Statement`. It drops each statement's `Sid`, because IAM rejects duplicate `Sid` values and two connections can return the same one.
+
+When a container connects to the resource, the `aws-eks` containers Recipe adds these statements to the container's IAM role. The role's permissions boundary, set by the platform engineer, caps what they can grant. The Kubernetes Bicep containers Recipe doesn't turn `awsIamPolicy` into an environment variable. For the role and its limits, see [AWS credentials for containers](../../recipe-packs/aws-eks/README.md#aws-credentials-for-containers).
 
 ## Testing Your Contribution
 
@@ -415,8 +457,7 @@ After creating your Resource Type and Recipes, test them locally using the provi
 
    # Associate the deployed pack with the existing Environment
    rad env update default \
-     --recipe-packs azure-aks \
-     --preview
+     --recipe-packs azure-aks
    ```
 
 4. **Deploy the test application**:

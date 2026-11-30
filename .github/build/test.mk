@@ -18,6 +18,7 @@
 
 RESOURCE_TYPE_ROOT ?=$(shell pwd)
 ENVIRONMENT ?= default
+WORKSPACE ?= default
 RECIPE_TYPE ?= all
 
 .PHONY: build
@@ -40,6 +41,10 @@ endif
 	@./.github/scripts/build-resource-type.sh "$(TYPE_FOLDER)"
 	./.github/scripts/update-bicepconfig.sh
 
+.PHONY: test-resource-type-extensions
+test-resource-type-extensions: ## Test local extension paths and config references without a cluster
+	@bash ./.github/scripts/tests/test-resource-type-extensions.sh
+
 .PHONY: build-bicep-recipe
 build-bicep-recipe: ## Build a Bicep recipe at the specified path (requires RECIPE_PATH parameter)
 ifndef RECIPE_PATH
@@ -59,6 +64,10 @@ endif
 generate-recipe-pack: ## Generate a recipe pack Bicep template from available recipes (set PACK_NAME and OUTPUT_FILE to override defaults)
 	@./.github/scripts/generate-recipe-pack.sh "$(RESOURCE_TYPE_ROOT)" "$(PACK_NAME)" "$(OUTPUT_FILE)"
 
+.PHONY: test-generate-recipe-pack-empty
+test-generate-recipe-pack-empty: ## Test empty Recipe Pack output cleanup (no live environment needed)
+	@bash ./.github/scripts/tests/test-generate-recipe-pack-empty.sh
+
 .PHONY: deploy-recipe-pack
 deploy-recipe-pack: ## Deploy a recipe pack using a Bicep template (requires BICEP_FILE parameter)
 ifndef BICEP_FILE
@@ -70,7 +79,86 @@ endif
 validate-recipe-packs: ## Verify checked-in recipe packs contain only Recipe Pack resources
 	@./.github/scripts/validate-recipe-packs.sh
 	@./.github/scripts/tests/test-validate-recipe-packs.sh
-	@./.github/scripts/tests/test-deploy-checked-in-azure-recipe-pack.sh
+	@./.github/scripts/tests/test-recipe-pack-lib.sh
+	@./.github/scripts/tests/test-deploy-all-checked-in-recipe-packs.sh
+
+.PHONY: validate-direct-module-mappings
+validate-direct-module-mappings: ## Check direct-module Radius property references and enum comparison literals
+	@./.github/scripts/validate-direct-module-mappings.sh
+	@./.github/scripts/tests/test-validate-direct-module-mappings.sh
+
+.PHONY: test-direct-module-recipes
+test-direct-module-recipes: ## Deploy test apps for every direct-module Recipe Pack entry on a platform group (requires PLATFORM_GROUP; set WORKSPACE/ENVIRONMENT to override defaults)
+ifndef PLATFORM_GROUP
+	$(error PLATFORM_GROUP parameter is required. Usage: make test-direct-module-recipes PLATFORM_GROUP=<platform-group>)
+endif
+	@./.github/scripts/test-all-direct-module-recipes.sh "$(PLATFORM_GROUP)" "$(WORKSPACE)" "$(ENVIRONMENT)"
+
+.PHONY: test-recipe-pack-entries
+test-recipe-pack-entries: ## Deploy test apps for all runnable checked-in Recipe Pack entries on a platform group (requires PLATFORM_GROUP; set WORKSPACE/ENVIRONMENT to override defaults)
+ifndef PLATFORM_GROUP
+	$(error PLATFORM_GROUP parameter is required. Usage: make test-recipe-pack-entries PLATFORM_GROUP=<platform-group>)
+endif
+	@./.github/scripts/test-all-recipe-pack-entries.sh "$(PLATFORM_GROUP)" "$(WORKSPACE)" "$(ENVIRONMENT)"
+
+.PHONY: test-direct-module-recipes-unit
+test-direct-module-recipes-unit: test-recipe-pack-entries-unit ## Compatibility alias for the Recipe Pack entry unit test suite
+
+.PHONY: test-redis-connection-integration
+test-redis-connection-integration: ## Test the Redis probe with real local TLS Redis (requires Docker and OpenSSL)
+	@bash ./.github/scripts/tests/test-redis-connection-integration.sh
+
+.PHONY: test-recipe-pack-entries-unit
+test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pack entry test scripts (no live environment needed)
+	@bash ./.github/scripts/tests/test-azure-cli-with-refresh.sh
+	@node --test ./.github/scripts/tests/test-azure-test-diagnostics.js
+	@bash ./.github/scripts/tests/test-azure-diagnostics-integration.sh
+	@./.github/scripts/tests/test-mysql-transport.sh
+	@bash ./.github/scripts/tests/test-redis-connection.sh
+	@./.github/scripts/tests/test-postgresql-transport.sh
+	@./.github/scripts/tests/test-recipe-test-lib.sh
+	@bash ./.github/scripts/tests/test-azure-lock-inventory.sh
+	@bash ./.github/scripts/tests/test-aci-quota-recovery.sh
+	@bash ./.github/scripts/tests/test-openai-isolation.sh
+	@./.github/scripts/tests/test-test-direct-module-recipe.sh
+	@./.github/scripts/tests/test-test-all-direct-module-recipes.sh
+	@./.github/scripts/tests/test-test-all-recipe-pack-entries.sh
+	@./.github/scripts/tests/test-probe-azure-postgres-capacity.sh
+	@./.github/scripts/tests/test-select-azure-test-location.sh
+	@bash ./.github/scripts/tests/test-azure-postgres-test-policy.sh
+	@bash ./.github/scripts/tests/test-azure-postgres-workflow.sh
+
+.PHONY: test-recipe-platform-filter
+test-recipe-platform-filter: ## Compare build and discovery platform filters using offline fixtures
+	@bash ./.github/scripts/tests/test-recipe-platform-filter.sh
+
+.PHONY: test-openai-isolation
+test-openai-isolation: ## Check OpenAI test selection and isolated workflows without Azure
+	@bash ./.github/scripts/tests/test-openai-isolation.sh
+
+.PHONY: test-azure-secret-inputs
+test-azure-secret-inputs: ## Run Azure secret input tests in a temporary directory (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-azure-secret-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp -R Security/secrets/recipes/azure/terraform/. "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" test -no-color
+
+.PHONY: test-postgresql-settings
+test-postgresql-settings: ## Check PostgreSQL settings, Azure snapshots, and SQL initialization (requires Radius Bicep and Node)
+	@node --test ./.github/scripts/tests/test-postgresql-settings.js
+	@bash ./.github/scripts/tests/test-postgresql-init.sh
+	@bash ./.github/scripts/tests/test-postgresql-features.sh
+
+.PHONY: test-postgresql-inputs
+test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provider (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-postgresql-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp -R Data/postgreSqlDatabases/recipes/kubernetes/terraform/. "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" test -no-color
 
 .PHONY: test-bicepconfig
 test-bicepconfig: ## Run offline Bicep extension configuration tests
@@ -84,10 +172,10 @@ endif
 	@RESOURCE_GROUP=$${RESOURCE_GROUP:-default} ENVIRONMENT=$${ENVIRONMENT:-default} && \
 	RECIPE_PACK_ID="/planes/radius/local/resourcegroups/$$RESOURCE_GROUP/providers/Radius.Core/recipePacks/$(RECIPE_PACK_NAME)" && \
 	echo "==> Updating environment $$ENVIRONMENT with recipe pack ID: $$RECIPE_PACK_ID" && \
-	rad env update "$$ENVIRONMENT" --recipe-packs $(RECIPE_PACK_NAME) --preview
+	rad env update "$$ENVIRONMENT" --recipe-packs $(RECIPE_PACK_NAME)
 
 .PHONY: test
-test: ## Run recipe tests (assumes already registered)
+test: ## Run recipe tests (assumes a Recipe Pack with the recipes is attached to the Environment)
 	@./.github/scripts/test-all-recipes.sh "$(RESOURCE_TYPE_ROOT)" "$(ENVIRONMENT)" "$(RECIPE_TYPE)"
 
 .PHONY: test-kubernetes-recipes
@@ -101,6 +189,10 @@ test-azure-recipes: ## Run recipe tests for Azure platform only (requires Azure 
 .PHONY: list-resource-types
 list-resource-types: ## List resource type folders under the specified root
 	@./.github/scripts/list-resource-type-folders.sh "$(RESOURCE_TYPE_ROOT)"
+
+.PHONY: test-recipe-discovery
+test-recipe-discovery: ## Run offline tests for recipe discovery and scan errors
+	@bash ./.github/scripts/tests/test-recipe-discovery.sh
 
 .PHONY: list-recipes
 list-recipes: ## List all recipe folders (Bicep and Terraform) under the specified root

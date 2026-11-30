@@ -51,7 +51,7 @@ cp bicepconfig.json expected.json
 update
 cmp expected.json bicepconfig.json
 
-# Exercise release channels and exact version pins, not just development defaults.
+# Historical compatibility pins must not move to unpublished GHCR tags.
 for tag in latest stable 0.61 0.61.1 0.61.1-rc1; do
     jq -n --arg tag "$tag" '{
       extensions: {
@@ -60,11 +60,16 @@ for tag in latest stable 0.61 0.61.1 0.61.1-rc1; do
       }
     }' >bicepconfig.json
     update
-    expected_tag="$tag"
-    [[ "$tag" != latest ]] || expected_tag=edge
+    if [[ "$tag" == latest ]]; then
+        expected_radius="br:ghcr.io/radius-project/bicep-types-radius:edge"
+        expected_aws="br:ghcr.io/radius-project/bicep-types-aws:edge"
+    else
+        expected_radius="br:biceptypes.azurecr.io/radius:$tag"
+        expected_aws="br:biceptypes.azurecr.io/aws:$tag"
+    fi
     assert_config "
-      .extensions.radius == \"br:ghcr.io/radius-project/bicep-types-radius:$expected_tag\"
-      and .extensions.aws == \"br:ghcr.io/radius-project/bicep-types-aws:$expected_tag\"
+      .extensions.radius == \"$expected_radius\"
+      and .extensions.aws == \"$expected_aws\"
       and .experimentalFeaturesEnabled.ociEnabled == true"
 done
 
@@ -115,6 +120,18 @@ assert_config '
   .extensions.radius == "./custom-radius.tgz"
   and .extensions.aws == "br:ghcr.io/radius-project/bicep-types-aws:edge"'
 
+# Migration must be atomic with the base branch's local-alias validation.
+printf '{"extensions":{"radius":"br:biceptypes.azurecr.io/radius:latest"}}\n' >bicepconfig.json
+cp bicepconfig.json expected.json
+touch radius-extension.tgz
+if "$REPO_ROOT/.github/scripts/update-bicepconfig.sh" >update.log 2>&1; then
+    echo "FAIL: reserved local alias was accepted" >&2
+    exit 1
+fi
+grep -q 'Local extension alias conflicts' update.log
+cmp expected.json bicepconfig.json
+rm radius-extension.tgz
+
 printf 'invalid JSON\n' >bicepconfig.json
 cp bicepconfig.json expected.json
 if "$REPO_ROOT/.github/scripts/update-bicepconfig.sh" >update.log 2>&1; then
@@ -123,7 +140,7 @@ if "$REPO_ROOT/.github/scripts/update-bicepconfig.sh" >update.log 2>&1; then
 fi
 grep -q 'parse error' update.log
 cmp expected.json bicepconfig.json
-if compgen -G 'bicepconfig.??????' >/dev/null; then
+if compgen -G 'bicepconfig.tmp.??????' >/dev/null; then
     echo "FAIL: temporary config was not cleaned up" >&2
     exit 1
 fi
