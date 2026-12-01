@@ -209,6 +209,12 @@ assert "cleanup_attempt: ${{ steps.openai_cleanup.outputs.attempt }}" in worker
 assert 'echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"' in worker
 assert "AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ needs.test-openai.outputs.cleanup_attempt }}-openai" in fallback
 assert "RTC_OPENAI_WORKER_ATTEMPT: ${{ needs.test-openai.outputs.cleanup_attempt }}" in fallback
+assert fallback.index("- name: Validate OpenAI worker attempt") < fallback.index("- name: Azure Login")
+validation = fallback.split("- name: Validate OpenAI worker attempt", 1)[1].split("- name:", 1)[0]
+assert 'RTC_OPENAI_WORKER_ATTEMPT > GITHUB_RUN_ATTEMPT' in validation
+assert 'AZURE_RESOURCE_GROUP" != "rrttest-$GITHUB_RUN_ID-$RTC_OPENAI_WORKER_ATTEMPT-openai"' in validation
+confirmation = fallback.split("- name: Confirm OpenAI purge", 1)[1]
+assert 'export GITHUB_RUN_ATTEMPT="$RTC_OPENAI_WORKER_ATTEMPT"' in confirmation
 assert "RTC_OPENAI_RELEASE_CONFIRMED: ${{ needs.test-openai.outputs.cleanup_result == 'success' && 'true' || 'false' }}" in fallback
 assert "RTC_REPO_ROOT: ${{ github.workspace }}" in worker
 assert 'export RTC_RECIPE_PACK_LIBRARY="$RTC_REPO_ROOT/.github/scripts/lib-recipe-packs.sh"' in step

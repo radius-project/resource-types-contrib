@@ -254,6 +254,16 @@ jobs:
       AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ needs.test-openai.outputs.cleanup_attempt }}-openai
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
     steps:
+      - name: Validate OpenAI worker attempt
+        run: |
+          set -euo pipefail
+          if [[ ! "$RTC_OPENAI_WORKER_ATTEMPT" =~ ^[1-9][0-9]{0,5}$ ]] ||
+            ((RTC_OPENAI_WORKER_ATTEMPT > GITHUB_RUN_ATTEMPT)) ||
+            [[ "$AZURE_RESOURCE_GROUP" != "rrttest-$GITHUB_RUN_ID-$RTC_OPENAI_WORKER_ATTEMPT-openai" ]]; then
+            echo "::error::Cannot match OpenAI cleanup to the worker's run attempt."
+            exit 1
+          fi
+
       - name: Checkout trusted cleanup script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -271,11 +281,5 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          if [[ ! "$RTC_OPENAI_WORKER_ATTEMPT" =~ ^[1-9][0-9]{0,5}$ ]] ||
-            ((RTC_OPENAI_WORKER_ATTEMPT > GITHUB_RUN_ATTEMPT)) ||
-            [[ "$AZURE_RESOURCE_GROUP" != "rrttest-$GITHUB_RUN_ID-$RTC_OPENAI_WORKER_ATTEMPT-openai" ]]; then
-            echo "::error::Cannot match OpenAI cleanup to the worker's run attempt."
-            exit 1
-          fi
           export GITHUB_RUN_ATTEMPT="$RTC_OPENAI_WORKER_ATTEMPT"
           bash .github/scripts/cleanup-azure-resources.sh

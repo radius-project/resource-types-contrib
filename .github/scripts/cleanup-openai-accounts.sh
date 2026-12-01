@@ -55,6 +55,7 @@ validate_state() {
         ((has("completed") | not) or (.completed | type) == "boolean") and
         ((has("requested") | not) or (.requested | type) == "boolean") and
         ((has("unverifiedAccount") | not) or (.unverifiedAccount | type) == "boolean") and
+        ((has("checkingAccounts") | not) or (.checkingAccounts | type) == "boolean") and
         all(.accounts | to_entries[];
             (.key | test("^[a-z0-9][a-z0-9_.-]*$")) and (.value | type) == "boolean"))
     ' <<<"$1" >/dev/null
@@ -68,6 +69,8 @@ if [[ "$group_exists" == true ]]; then
         validate_state "$state" || fail "Invalid saved OpenAI cleanup state"
         [[ "$(jq '.unverifiedAccount // false' <<<"$state")" == false ]] ||
             fail "A generic Cognitive Services account was observed without verified identity; operator review required"
+        [[ "$(jq '.checkingAccounts // false' <<<"$state")" == false ]] ||
+            fail "A generic account inventory check did not finish; operator review required"
     fi
 elif [[ "$mode" != cleanup ]]; then
     fail "Cannot record cleanup state without a live owned resource group"
@@ -166,6 +169,10 @@ empty_run_settled() {
     [[ "$(jq '.completed // false' <<<"$state")" == true ]] || return 1
     deployments="$(az_read deployment group list --resource-group "$AZURE_RESOURCE_GROUP")" ||
         fail "Cannot verify deployment completion for an empty OpenAI run"
+    updated="$(jq -ce '.checkingAccounts = true' <<<"$state")" ||
+        fail "Cannot build provisional account inventory state"
+    state="$updated"
+    save_state
     resources="$(az_read resource list --resource-group "$AZURE_RESOURCE_GROUP" --expand provisioningState)" ||
         fail "Cannot verify resource completion for an empty OpenAI run"
     if jq -e --arg prefix "$account_prefix" '
@@ -173,13 +180,22 @@ empty_run_settled() {
             (.id | ascii_downcase | startswith($prefix)))
     ' <<<"$resources" >/dev/null; then
         verify_ownership >/dev/null
-        updated="$(jq -ce '.unverifiedAccount = true' <<<"$state")" ||
+        updated="$(jq -ce '.unverifiedAccount = true | del(.checkingAccounts)' <<<"$state")" ||
             fail "Cannot build generic account observation state"
         validate_state "$updated" || fail "Invalid generic account observation state"
         state="$updated"
         save_state
         fail "A generic Cognitive Services account was observed without verified identity; operator review required"
     fi
+    jq -e --arg prefix "${group_id,,}/providers/" '
+        type == "array" and all(.[];
+            (.id | type) == "string" and (.id | ascii_downcase | startswith($prefix)))
+    ' <<<"$resources" >/dev/null ||
+        fail "Cannot validate generic resource inventory; retaining provisional account blocker"
+    updated="$(jq -ce 'del(.checkingAccounts)' <<<"$state")" ||
+        fail "Cannot clear provisional account inventory state"
+    state="$updated"
+    save_state
     printf '%s\n%s\n' "$deployments" "$resources" |
         jq -es --arg prefix "${group_id,,}/providers/" '
         def terminal: type == "string" and
@@ -197,7 +213,15 @@ empty_run_settled() {
     jq -en --argjson current "$current" --argjson state "$state" \
         '$current.currentValue <= $state.target' >/dev/null || return 1
     active_now="$(inventory active)" || fail "Cannot verify final active account inventory"
-    deleted_now="$(inventory deleted)" || fail "Cannot verify final deleted account inventory"
+    if ! deleted_now="$(inventory deleted)"; then
+        if [[ "$active_now" != '[]' ]]; then
+            names="$(jq -ce 'map(.name) | unique' <<<"$active_now")" ||
+                fail "Cannot build verified active account snapshot"
+            remember_accounts "$names"
+            save_state
+        fi
+        fail "Cannot verify final deleted account inventory"
+    fi
     if [[ "$active_now" != '[]' || "$deleted_now" != '[]' ]]; then
         names="$(jq -cen --argjson active "$active_now" --argjson deleted "$deleted_now" \
             '[$active[], $deleted[]] | map(.name) | unique')" ||

@@ -66,6 +66,13 @@ case "$1 $2 $3" in
         [[ "${TAG_FAIL:-0}" == 0 ]] || exit 1
         while [[ "$1" != --tags ]]; do shift; done
         state="${2#rtcOpenaiCleanup=}"
+        if [[ "${FAIL_UNVERIFIED_WRITE:-0}" == 1 ]] &&
+            jq -e '.unverifiedAccount == true' <<<"$state" >/dev/null; then exit 1; fi
+        if [[ "${FAIL_PROVISIONAL_WRITE:-0}" == 1 ]] &&
+            jq -e '.checkingAccounts == true' <<<"$state" >/dev/null; then exit 1; fi
+        if [[ "${FAIL_PROVISIONAL_CLEAR:-0}" == 1 ]] &&
+            jq -e '.checkingAccounts == true' <<<"$(jq -r '.tags.rtcOpenaiCleanup' "$GROUP_STATE")" >/dev/null &&
+            jq -e 'has("checkingAccounts") | not' <<<"$state" >/dev/null; then exit 1; fi
         if [[ "${SLOW_PREPARE:-0}" == 1 ]] &&
             jq -e '.requested and .recording and (.completed == false)' <<<"$state" >/dev/null; then
             echo 1060 >"$CLOCK_FILE"
@@ -99,6 +106,8 @@ case "$1 $2 $3" in
         reads="$(grep -c '^az cognitiveservices account list ' "$CLOUD_LOG")"
         [[ "$reads" != "${ACTIVE_FAIL_READ:-0}" ]] || exit 1
         if [[ "${REREAD_ACCOUNT:-0}" == 1 && "$reads" != 4 && "$reads" -lt 9 ]]; then
+            echo '[]'
+        elif [[ "${ACTIVE_ONLY_READ:-0}" != 0 && "$reads" != "$ACTIVE_ONLY_READ" ]]; then
             echo '[]'
         elif [[ "$reads" -le "${ACTIVE_DELAY_READS:-0}" ]]; then
             echo '[]'
@@ -466,6 +475,7 @@ ACTIVE_JSON='[]' DELETED_JSON='[]' USAGE_FAIL=1 invoke_cleanup ||
 
 # A rejected request with a free slot still has an unknown server outcome.
 pending="$(jq -c '.tags.rtcOpenaiCleanup = "{\"target\":30,\"accounts\":{},\"recording\":true,\"completed\":true}"' <<<"$GROUP_JSON")"
+verified_tombstone="$ACTIVE_JSON"
 for operation in record cleanup; do
     reads=2
     if [[ "$operation" == cleanup ]]; then reads=3; fi
@@ -494,6 +504,38 @@ for operation in record cleanup; do
         count="$(grep -c "$pattern" "$CALL_LOG")"
         [[ "$count" == "$reads" ]] || fail "fail only the final $inventory reread"
     done
+done
+for operation in record cleanup; do
+    reads=2
+    if [[ "$operation" == cleanup ]]; then reads=3; fi
+    reset_test
+    : >"$CALL_LOG"
+    echo "$pending" >"$GROUP_STATE"
+    if (
+        export ACTIVE_ONLY_READ="$reads" DELETED_FAIL_READ="$reads"
+        if [[ "$operation" == record ]]; then
+            DELETED_JSON='[]' QUOTA_START=30 \
+                bash "$REPO_ROOT/.github/scripts/cleanup-openai-accounts.sh" true record completed
+        else
+            DELETED_JSON='[]' QUOTA_START=30 bash "$REPO_ROOT/.github/scripts/cleanup-azure-resources.sh"
+        fi
+    ) >"$TEST_ROOT/output" 2>&1; then fail "deleted reread failure must stop $operation after an active observation"; fi
+    jq -e '.tags.rtcOpenaiCleanup | fromjson |
+        .completed and .target == 30 and .accounts.live == false' \
+        "$GROUP_STATE" >/dev/null || fail "keep the verified active identity when the deleted reread fails"
+    grep -q 'Cannot verify final deleted account inventory' "$TEST_ROOT/output" ||
+        fail "report deleted reread failure after saving the active identity"
+    no_mutation
+    if ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=30 HELPER_TIMEOUT=2s invoke_cleanup; then
+        fail "later empty lists must not release the group before the saved active identity is purged"
+    fi
+    no_mutation
+    ACTIVE_JSON='[]' DELETED_JSON="$verified_tombstone" QUOTA_START=30 invoke_cleanup ||
+        fail "recover the verified active identity after its tombstone returns"
+    awk '/^az cognitiveservices account purge --name live / { purged=1 }
+        /^az group delete / { if (!purged) exit 1; deleted=1 }
+        END { if (!deleted) exit 1 }' "$CALL_LOG" ||
+        fail "require the saved active identity purge before group deletion"
 done
 reset_test
 : >"$CALL_LOG"
@@ -537,6 +579,29 @@ if ACTIVE_JSON='[]' DELETED_JSON='[]' RESOURCES_JSON='[]' invoke_cleanup; then
     fail "a disappeared generic account must not erase the saved blocker"
 fi
 grep -q 'operator review required' "$TEST_ROOT/output" || fail "explain unresolved generic account evidence"
+no_mutation
+if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" RESOURCES_JSON="$hidden_account" \
+    FAIL_UNVERIFIED_WRITE=1 run_test; then fail "rejected observation write must stop cleanup"; fi
+jq -e '.tags.rtcOpenaiCleanup | fromjson |
+    .checkingAccounts and (.unverifiedAccount != true) and .completed and .recording' \
+    "$GROUP_STATE" >/dev/null || fail "rejected blocker write must leave the provisional blocker saved"
+grep -q '^az resource list ' "$CALL_LOG" || fail "observe the generic account before rejecting its blocker write"
+no_mutation
+if ACTIVE_JSON='[]' DELETED_JSON='[]' RESOURCES_JSON='[]' QUOTA_START=30 invoke_cleanup; then
+    fail "fallback must not settle empty after a rejected observation write"
+fi
+grep -q 'inventory check did not finish' "$TEST_ROOT/output" || fail "report the saved provisional blocker"
+no_mutation
+if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" FAIL_PROVISIONAL_WRITE=1 run_test; then
+    fail "do not read generic resources without a confirmed provisional blocker"
+fi
+if grep -q '^az resource list ' "$CALL_LOG"; then fail "provisional persistence must precede observation"; fi
+no_mutation
+if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" FAIL_PROVISIONAL_CLEAR=1 run_test; then
+    fail "rejected provisional clear must stop cleanup"
+fi
+no_mutation
+if ACTIVE_JSON='[]' DELETED_JSON='[]' invoke_cleanup; then fail "fallback must keep an uncleared provisional blocker"; fi
 no_mutation
 resources="$(jq -cn --arg id "$GROUP_ID/providers/Microsoft.Storage/storageAccounts/test" \
     '[{id:$id,properties:{provisioningState:"Updating"}}]')"
@@ -751,6 +816,9 @@ cleanup = textwrap.dedent(workflow.split("- name: Release OpenAI capacity before
     "\n  cleanup-openai-resources:", 1)[0].split("        run: |\n", 1)[1])
 fallback = textwrap.dedent(workflow.split("- name: Confirm OpenAI purge, quota recovery, and resource-group deletion",
                                         1)[1].split("        run: |\n", 1)[1])
+validate_attempt = workflow.split("- name: Validate OpenAI worker attempt", 1)[1].split("- name:", 1)[0]
+validate_attempt = textwrap.dedent(validate_attempt.split("        run: |\n", 1)[1])
+fallback = validate_attempt + '\necho azure-login >>"$CALL_LOG"\n' + fallback
 for attempt, group, deleted, expected_success in (
     ("2", "rrttest-123-2-openai", "[]", True),
     ("2", "rrttest-123-2-openai", os.environ["DELETED_JSON"], False),
