@@ -105,6 +105,10 @@ endif
 .PHONY: test-direct-module-recipes-unit
 test-direct-module-recipes-unit: test-recipe-pack-entries-unit ## Compatibility alias for the Recipe Pack entry unit test suite
 
+.PHONY: test-redis-connection-integration
+test-redis-connection-integration: ## Test the Redis probe with real local TLS Redis (requires Docker and OpenSSL)
+	@bash ./.github/scripts/tests/test-redis-connection-integration.sh
+
 .PHONY: test-recipe-pack-entries-unit
 test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pack entry test scripts (no live environment needed)
 	@bash ./.github/scripts/tests/test-azure-cli-with-refresh.sh
@@ -146,6 +150,7 @@ test-azure-secret-inputs: ## Run Azure secret input tests in a temporary directo
 test-postgresql-settings: ## Check PostgreSQL settings, Azure snapshots, and SQL initialization (requires Radius Bicep and Node)
 	@node --test ./.github/scripts/tests/test-postgresql-settings.js
 	@bash ./.github/scripts/tests/test-postgresql-init.sh
+	@bash ./.github/scripts/tests/test-postgresql-features.sh
 
 .PHONY: test-postgresql-inputs
 test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provider (requires Terraform 1.7+)
