@@ -279,6 +279,12 @@ Azure state. Fallback can then finish settlement when Azure operations become
 terminal. Completion alone never discards previously saved names.
 If the final account reread finds an account, its name is saved before recording
 returns a failure. Later empty lists cannot remove that purge requirement.
+Failed final reads stop the helper without changing the saved state. Every state
+write validates the complete object before replacing the tag.
+If only the generic resource list shows a Cognitive Services account, cleanup
+saves an `unverifiedAccount` blocker and requires operator review. That list
+does not prove the account's kind and location. A later empty list cannot clear
+the blocker or authorize a purge.
 The deployment result is recorded before the post-deployment lock check, so a
 failed lock read keeps the test failure and the app without losing completion.
 Empty settlement is saved before application teardown, so cleanup does not wait for free
@@ -317,6 +323,9 @@ group and deleted-account absence, but
 does not check quota again: another worker can already be using the released
 slot. Failed or interrupted cleanup has no such confirmation and must verify
 the saved quota target during recovery.
+If the worker is lost before it emits its attempt, automatic cleanup cannot
+identify that attempt. It does not substitute the fallback job's current attempt,
+which can differ on a rerun. An operator must verify the original group.
 
 The Azure identity needs account read/delete, deleted-account read/purge
 (`Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete`),

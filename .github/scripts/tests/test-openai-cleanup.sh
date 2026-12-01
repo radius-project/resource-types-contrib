@@ -97,6 +97,7 @@ case "$1 $2 $3" in
     "cognitiveservices account list")
         [[ "${ACTIVE_FAIL:-0}" == 0 ]] || exit 1
         reads="$(grep -c '^az cognitiveservices account list ' "$CLOUD_LOG")"
+        [[ "$reads" != "${ACTIVE_FAIL_READ:-0}" ]] || exit 1
         if [[ "${REREAD_ACCOUNT:-0}" == 1 && "$reads" != 4 && "$reads" -lt 9 ]]; then
             echo '[]'
         elif [[ "$reads" -le "${ACTIVE_DELAY_READS:-0}" ]]; then
@@ -109,6 +110,8 @@ case "$1 $2 $3" in
         else echo "$ACTIVE_JSON"; fi ;;
     "cognitiveservices account list-deleted")
         [[ "${DELETED_FAIL:-0}" == 0 ]] || exit 1
+        [[ "$(grep -c '^az cognitiveservices account list-deleted ' "$CLOUD_LOG")" != "${DELETED_FAIL_READ:-0}" ]] ||
+            exit 1
         data="$DELETED_JSON"
         if [[ "${DELAY_DELETED:-0}" == 1 && "$(grep -c '^az cognitiveservices account list-deleted ' "$CLOUD_LOG")" == 1 ]]; then
             data='[]'
@@ -463,6 +466,35 @@ ACTIVE_JSON='[]' DELETED_JSON='[]' USAGE_FAIL=1 invoke_cleanup ||
 
 # A rejected request with a free slot still has an unknown server outcome.
 pending="$(jq -c '.tags.rtcOpenaiCleanup = "{\"target\":30,\"accounts\":{},\"recording\":true,\"completed\":true}"' <<<"$GROUP_JSON")"
+for operation in record cleanup; do
+    reads=2
+    if [[ "$operation" == cleanup ]]; then reads=3; fi
+    for inventory in ACTIVE DELETED; do
+        reset_test
+        : >"$CALL_LOG"
+        echo "$pending" >"$GROUP_STATE"
+        if (
+            export "${inventory}_FAIL_READ=$reads"
+            if [[ "$operation" == record ]]; then
+                ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=30 \
+                    bash "$REPO_ROOT/.github/scripts/cleanup-openai-accounts.sh" true record completed
+            else
+                ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=30 \
+                    bash "$REPO_ROOT/.github/scripts/cleanup-azure-resources.sh"
+            fi
+        ) >"$TEST_ROOT/output" 2>&1; then fail "failed final $inventory reread must stop $operation"; fi
+        jq -e --argjson before "$pending" \
+            '(.tags.rtcOpenaiCleanup | fromjson) == ($before.tags.rtcOpenaiCleanup | fromjson)' \
+            "$GROUP_STATE" >/dev/null || fail "failed reread must preserve the complete saved cleanup tag"
+        grep -q "Cannot verify final ${inventory,,} account inventory" "$TEST_ROOT/output" ||
+            fail "report final reread failure explicitly"
+        no_mutation
+        pattern='^az cognitiveservices account list '
+        if [[ "$inventory" == DELETED ]]; then pattern='^az cognitiveservices account list-deleted '; fi
+        count="$(grep -c "$pattern" "$CALL_LOG")"
+        [[ "$count" == "$reads" ]] || fail "fail only the final $inventory reread"
+    done
+done
 reset_test
 : >"$CALL_LOG"
 if ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=29 DEPLOY_FAIL=1 record_deployment \
@@ -498,6 +530,13 @@ hidden_account="$(jq -cn --arg id "$GROUP_ID/providers/Microsoft.CognitiveServic
     '[{id:$id,provisioningState:"Succeeded"}]')"
 if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" RESOURCES_JSON="$hidden_account" \
     HELPER_TIMEOUT=2s run_test; then fail "generic inventory account must prevent empty completion"; fi
+no_mutation
+jq -e '.tags.rtcOpenaiCleanup | fromjson | .unverifiedAccount and .recording and .completed' \
+    "$GROUP_STATE" >/dev/null || fail "generic inventory observation must be durable without authorizing purge"
+if ACTIVE_JSON='[]' DELETED_JSON='[]' RESOURCES_JSON='[]' invoke_cleanup; then
+    fail "a disappeared generic account must not erase the saved blocker"
+fi
+grep -q 'operator review required' "$TEST_ROOT/output" || fail "explain unresolved generic account evidence"
 no_mutation
 resources="$(jq -cn --arg id "$GROUP_ID/providers/Microsoft.Storage/storageAccounts/test" \
     '[{id:$id,properties:{provisioningState:"Updating"}}]')"
@@ -716,6 +755,7 @@ for attempt, group, deleted, expected_success in (
     ("2", "rrttest-123-2-openai", "[]", True),
     ("2", "rrttest-123-2-openai", os.environ["DELETED_JSON"], False),
     ("", "rrttest-123--openai", "[]", False),
+    ("", "rrttest-123-3-openai", "[]", False),
     ("2", "rrttest-123-3-openai", "[]", False),
     ("4", "rrttest-123-4-openai", "[]", False),
 ):
@@ -746,6 +786,21 @@ for owner_attempt in ("2", "3"):
     )
     assert (result.returncode == 0) == (owner_attempt == "2"), (result.stdout, result.stderr)
     assert ("az group delete " in log.read_text()) == (owner_attempt == "2"), log.read_text()
+
+# A matching current-attempt group cannot identify a worker whose output was lost.
+log.write_text("")
+pathlib.Path(os.environ["CLOUD_LOG"]).write_text("")
+group = json.loads(os.environ["GROUP_JSON"])
+group["id"] = group["id"].replace("rrttest-123-2-openai", "rrttest-123-3-openai")
+group["tags"]["rtcRunAttempt"] = "3"
+pathlib.Path(os.environ["GROUP_STATE"]).write_text(json.dumps(group))
+result = subprocess.run(
+    ["bash", "-c", fallback], cwd=pathlib.Path(sys.argv[1]), capture_output=True, text=True,
+    env={**os.environ, "GITHUB_RUN_ATTEMPT": "3", "RTC_OPENAI_WORKER_ATTEMPT": "",
+         "AZURE_RESOURCE_GROUP": "rrttest-123-3-openai", "GROUP_EXISTS": "true",
+         "ACTIVE_JSON": "[]", "DELETED_JSON": "[]"},
+)
+assert result.returncode != 0 and not log.read_text(), "missing worker attempt must not guess current group"
 
 with tempfile.TemporaryDirectory(prefix="rtc-approved-head-") as directory:
     checkout = pathlib.Path(directory)

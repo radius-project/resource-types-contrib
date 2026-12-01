@@ -46,20 +46,28 @@ verify_ownership() {
     printf '%s\n' "$group"
 }
 
+validate_state() {
+    jq -es '
+        length == 1 and (.[0] |
+        type == "object" and (.target | type) == "number" and
+        .target >= 0 and (.target | floor) == .target and
+        (.recording | type) == "boolean" and (.accounts | type) == "object" and
+        ((has("completed") | not) or (.completed | type) == "boolean") and
+        ((has("requested") | not) or (.requested | type) == "boolean") and
+        ((has("unverifiedAccount") | not) or (.unverifiedAccount | type) == "boolean") and
+        all(.accounts | to_entries[];
+            (.key | test("^[a-z0-9][a-z0-9_.-]*$")) and (.value | type) == "boolean"))
+    ' <<<"$1" >/dev/null
+}
+
 state=""
 if [[ "$group_exists" == true ]]; then
     group="$(verify_ownership)"
     state="$(jq -r '.tags.rtcOpenaiCleanup // ""' <<<"$group")"
     if [[ -n "$state" ]]; then
-        jq -e '
-            type == "object" and (.target | type) == "number" and
-            .target >= 0 and (.target | floor) == .target and
-            (.recording | type) == "boolean" and (.accounts | type) == "object" and
-            ((has("completed") | not) or (.completed | type) == "boolean") and
-            ((has("requested") | not) or (.requested | type) == "boolean") and
-            all(.accounts | to_entries[];
-                (.key | test("^[a-z0-9][a-z0-9_.-]*$")) and (.value | type) == "boolean")
-        ' <<<"$state" >/dev/null || fail "Invalid saved OpenAI cleanup state"
+        validate_state "$state" || fail "Invalid saved OpenAI cleanup state"
+        [[ "$(jq '.unverifiedAccount // false' <<<"$state")" == false ]] ||
+            fail "A generic Cognitive Services account was observed without verified identity; operator review required"
     fi
 elif [[ "$mode" != cleanup ]]; then
     fail "Cannot record cleanup state without a live owned resource group"
@@ -67,6 +75,7 @@ fi
 
 save_state() {
     local response confirmed
+    validate_state "$state" || fail "Refusing to overwrite OpenAI cleanup state with invalid data"
     ((${#state} <= 256)) || fail "OpenAI cleanup state exceeds the Azure tag value limit"
     if response="$(timeout --kill-after=5s 30s az tag update --resource-id "$group_id" \
         --operation Merge --tags "rtcOpenaiCleanup=$state" \
@@ -86,18 +95,21 @@ save_state() {
 }
 
 remember_accounts() {
-    local names="$1" new
-    new="$(jq -cn --argjson names "$names" --argjson state "$state" '$names - ($state.accounts | keys)')"
+    local names="$1" new updated
+    new="$(jq -cen --argjson names "$names" --argjson state "$state" '$names - ($state.accounts | keys)')" ||
+        fail "Cannot compare observed OpenAI account identities"
     if [[ "$new" != '[]' ]]; then
         [[ "$(jq '.recording' <<<"$state")" == true ]] ||
             fail "Account inventory changed outside the cleanup snapshot"
         verify_ownership >/dev/null
     fi
-    state="$(jq -c --argjson names "$names" '
+    updated="$(jq -ce --argjson names "$names" '
         reduce $names[] as $name (.;
             if .accounts | has($name) then . else .accounts[$name] = false end) |
         if ($names | length) > 0 then .recording = false else . end
-    ' <<<"$state")"
+    ' <<<"$state")" || fail "Cannot build updated OpenAI account state"
+    validate_state "$updated" || fail "Invalid updated OpenAI account state"
+    state="$updated"
 }
 
 inventory() {
@@ -150,12 +162,24 @@ usage() {
 }
 
 empty_run_settled() {
-    local deployments resources current active_now deleted_now
+    local deployments resources current active_now deleted_now names updated
     [[ "$(jq '.completed // false' <<<"$state")" == true ]] || return 1
     deployments="$(az_read deployment group list --resource-group "$AZURE_RESOURCE_GROUP")" ||
         fail "Cannot verify deployment completion for an empty OpenAI run"
     resources="$(az_read resource list --resource-group "$AZURE_RESOURCE_GROUP" --expand provisioningState)" ||
         fail "Cannot verify resource completion for an empty OpenAI run"
+    if jq -e --arg prefix "$account_prefix" '
+        type == "array" and any(.[]; (.id | type) == "string" and
+            (.id | ascii_downcase | startswith($prefix)))
+    ' <<<"$resources" >/dev/null; then
+        verify_ownership >/dev/null
+        updated="$(jq -ce '.unverifiedAccount = true' <<<"$state")" ||
+            fail "Cannot build generic account observation state"
+        validate_state "$updated" || fail "Invalid generic account observation state"
+        state="$updated"
+        save_state
+        fail "A generic Cognitive Services account was observed without verified identity; operator review required"
+    fi
     printf '%s\n%s\n' "$deployments" "$resources" |
         jq -es --arg prefix "${group_id,,}/providers/" '
         def terminal: type == "string" and
@@ -169,14 +193,16 @@ empty_run_settled() {
             (.id | ascii_downcase | contains("/providers/microsoft.cognitiveservices/accounts/") | not) and
             ((.properties.provisioningState // .provisioningState) | terminal))
     ' >/dev/null || return 1
-    current="$(usage)"
+    current="$(usage)" || fail "Cannot confirm quota for an empty OpenAI run"
     jq -en --argjson current "$current" --argjson state "$state" \
         '$current.currentValue <= $state.target' >/dev/null || return 1
-    active_now="$(inventory active)"
-    deleted_now="$(inventory deleted)"
+    active_now="$(inventory active)" || fail "Cannot verify final active account inventory"
+    deleted_now="$(inventory deleted)" || fail "Cannot verify final deleted account inventory"
     if [[ "$active_now" != '[]' || "$deleted_now" != '[]' ]]; then
-        remember_accounts "$(jq -cn --argjson active "$active_now" --argjson deleted "$deleted_now" \
-            '[$active[], $deleted[]] | map(.name) | unique')"
+        names="$(jq -cen --argjson active "$active_now" --argjson deleted "$deleted_now" \
+            '[$active[], $deleted[]] | map(.name) | unique')" ||
+            fail "Cannot build final account snapshot"
+        remember_accounts "$names"
         save_state
         return 1
     fi
