@@ -173,7 +173,7 @@ rtc_check_recipe_pack_params "$AWS_PACK_TEMPLATE" "Radius.Data/mySqlDatabases" "
 cp "$AWS_PACK_PATH" "$WORK_DIR/pack.bicep"
 pack_mysql_storage() {
     local params param value
-    params="$(rtc_recipe_pack_required_params "$AWS_PACK_PATH")" || return 1
+    params="$(jq -r '.parameters | to_entries[] | select(.value | has("defaultValue") | not) | .key' <<<"$AWS_PACK_TEMPLATE")" || return 1
     echo "using './pack.bicep'" >"$WORK_DIR/pack.bicepparam"
     while IFS= read -r param; do
         [[ -z "$param" ]] && continue

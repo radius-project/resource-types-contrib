@@ -173,8 +173,15 @@ def restyle(pack_path, compiled_path, style):
     start, end = toks[k][0], toks[list(object_tokens(toks, k))[-1][0]][0]
     open(pack_path, 'w').write(source[:start] + rendered + source[end + 1:])
 
+def comment_params(pack_path):
+    """Adds a comment with = to the end of each parameter declaration line."""
+    source = open(pack_path).read()
+    open(pack_path, 'w').write(re.sub(r'^(param [^\n]*)$', r'\1 // for example name=value', source, flags=re.M))
+
 if sys.argv[1] == 'add':
     add(*sys.argv[2:])
+elif sys.argv[1] == 'comment-params':
+    comment_params(*sys.argv[2:])
 else:
     restyle(*sys.argv[2:])
 PY
@@ -183,7 +190,8 @@ PY
 # declarations and pack parameter entries from stdin (separated by a `---`
 # line), runs the contract test, and prints its output. Set PACK_STYLE to
 # `one-line`, `quoted`, or `commented` to first write the checked-in pack's
-# MySQL parameters that way, as a contributor could.
+# MySQL parameters that way, as a contributor could. Set PACK_PARAM_COMMENTS
+# to end each pack parameter declaration with a comment.
 run_contract_test() {
     local dir="$TEST_ROOT/$1" input
     rm -rf "$dir"
@@ -196,6 +204,9 @@ run_contract_test() {
         # shellcheck source=/dev/null
         (source "$dir/.github/scripts/lib-recipe-packs.sh" && rtc_build_recipe_pack "$dir/$PACK") >"$dir/pack.json" &&
             python3 "$TEST_ROOT/edit.py" restyle "$dir/$PACK" "$dir/pack.json" "$PACK_STYLE" || return 1
+    fi
+    if [[ -n "${PACK_PARAM_COMMENTS:-}" ]]; then
+        python3 "$TEST_ROOT/edit.py" comment-params "$dir/$PACK" || return 1
     fi
     python3 "$TEST_ROOT/edit.py" add "$dir/$RECIPE" "$dir/$PACK" \
         "$(sed '/^---$/,$d' <<<"$input")" "$(sed '1,/^---$/d' <<<"$input")" || return 1
@@ -239,6 +250,9 @@ param extra object
 extra: { a: 'b' }
 EOF
 done
+
+# The pack's parameter declarations can end with a comment, even one with =.
+PACK_PARAM_COMMENTS=1 expect_pass param-comments <<<'---'
 
 # The placeholders must satisfy the parameter's decorators, and a string
 # value must survive Bicep quoting.
