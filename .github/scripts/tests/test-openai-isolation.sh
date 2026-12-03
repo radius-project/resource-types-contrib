@@ -199,7 +199,10 @@ for tag in ("rtcRepository=$GITHUB_REPOSITORY", "rtcRunId=$GITHUB_RUN_ID",
 assert "Refusing to claim an existing or unverified resource group." in worker
 assert worker.index("Release OpenAI capacity") < worker.index("\n  cleanup-openai-resources:")
 assert worker.count("\n  cleanup-") == 1, "do not add a separate purge job"
-assert "timeout-minutes: 20" in worker.split("- name: Release OpenAI capacity", 1)[1]
+assert "timeout-minutes: 30" in worker.split("- name: Release OpenAI capacity", 1)[1].split(
+    "\n  cleanup-openai-resources:", 1)[0]
+assert "timeout-minutes: 35" in fallback.split("    steps:", 1)[0]
+assert "timeout-minutes: 30" in fallback.split("- name: Confirm OpenAI purge", 1)[1]
 assert "bash .github/scripts/cleanup-azure-resources.sh" in fallback
 assert worker.count("ref: ${{ github.workflow_sha }}") == 2
 assert "path: .openai-workflow" in worker

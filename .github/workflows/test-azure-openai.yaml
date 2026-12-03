@@ -232,7 +232,7 @@ jobs:
       - name: Release OpenAI capacity before leaving the slot
         id: openai_cleanup
         if: always()
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
           bash "$RTC_OPENAI_SCRIPTS_DIR/cleanup-azure-resources.sh"
@@ -242,7 +242,7 @@ jobs:
     needs: test-openai
     if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       id-token: write
       contents: read
@@ -278,7 +278,7 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Confirm OpenAI purge, quota recovery, and resource-group deletion
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           export GITHUB_RUN_ATTEMPT="$RTC_OPENAI_WORKER_ATTEMPT"

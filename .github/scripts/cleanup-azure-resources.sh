@@ -60,7 +60,7 @@ if [[ "$exists" != true && "$exists" != false ]]; then
 fi
 
 if [[ "${RTC_PURGE_OPENAI_ACCOUNTS:-false}" == true ]]; then
-    if ! timeout --kill-after=5s 6m bash "$(dirname "${BASH_SOURCE[0]}")/cleanup-openai-accounts.sh" "$exists"; then
+    if ! timeout --kill-after=5s 16m bash "$(dirname "${BASH_SOURCE[0]}")/cleanup-openai-accounts.sh" "$exists"; then
         echo "Error: OpenAI account cleanup failed or timed out; retaining the resource group for fallback cleanup." >&2
         exit 1
     fi

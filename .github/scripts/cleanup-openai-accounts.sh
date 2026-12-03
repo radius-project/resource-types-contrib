@@ -299,7 +299,7 @@ expected="$(jq -c '.accounts | keys' <<<"$state")"
 # establish ownership even if this runner stops between account deletion and purge.
 deleting='[]'
 purged="$(jq -c '[.accounts | to_entries[] | select(.value) | .key]' <<<"$state")"
-deadline=$((SECONDS + 300))
+deadline=$((SECONDS + 900))
 while (( SECONDS < deadline )); do
     active="$(inventory active)"
     deleted="$(inventory deleted)"
@@ -318,7 +318,7 @@ while (( SECONDS < deadline )); do
     while IFS= read -r name; do
         verify_ownership >/dev/null
         echo "Deleting owned OpenAI account '$name' in '$AZURE_RESOURCE_GROUP'"
-        timeout --kill-after=5s 60s az cognitiveservices account delete \
+        timeout --kill-after=5s 5m az cognitiveservices account delete \
             --name "$name" --resource-group "$AZURE_RESOURCE_GROUP" \
             --subscription "$AZURE_SUBSCRIPTION_ID" --output none ||
             fail "OpenAI account deletion failed or timed out"
@@ -327,7 +327,7 @@ while (( SECONDS < deadline )); do
     while IFS= read -r name; do
         verify_ownership >/dev/null
         echo "Purging owned soft-deleted OpenAI account '$name' in '$AZURE_RESOURCE_GROUP'"
-        timeout --kill-after=5s 60s az cognitiveservices account purge \
+        timeout --kill-after=5s 5m az cognitiveservices account purge \
             --name "$name" --resource-group "$AZURE_RESOURCE_GROUP" --location "$AZURE_LOCATION" \
             --subscription "$AZURE_SUBSCRIPTION_ID" --output none ||
             fail "OpenAI account purge failed or timed out (check deletedAccounts/delete permission)"

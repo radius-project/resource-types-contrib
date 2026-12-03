@@ -151,7 +151,7 @@ EOF
 cat >"$TEST_ROOT/bin/timeout" <<'EOF'
 #!/bin/bash
 echo "timeout $*" >>"$CALL_LOG"
-if [[ "$2" == 6m ]]; then
+if [[ "$2" == 16m ]]; then
     shift 2
     exec /usr/bin/timeout --kill-after=1s "${HELPER_TIMEOUT:-12s}" "$@"
 fi
@@ -212,7 +212,11 @@ awk '/^az cognitiveservices account purge / { purges++ }
     /^az group delete / { if (!verified) exit 1; deleted=1 }
     END { if (!deleted) exit 1 }' "$CALL_LOG" || fail "group deletion must follow purge and quota verification"
 [[ "$(grep -c '^az group exists ' "$CALL_LOG")" == 2 ]] || fail "confirm resource-group deletion"
-grep -q '^timeout --kill-after=5s 6m bash ' "$CALL_LOG" || fail "bound the whole purge operation"
+grep -q '^timeout --kill-after=5s 16m bash ' "$CALL_LOG" || fail "bound the whole purge operation"
+for operation in delete purge; do
+    grep -q "^timeout --kill-after=5s 5m az cognitiveservices account $operation " "$CALL_LOG" ||
+        fail "allow five minutes for each account $operation"
+done
 
 # Azure has returned both original account IDs and deletedAccounts locators.
 original="$(jq -c --arg prefix "$GROUP_ID/providers/Microsoft.CognitiveServices/accounts/" \
