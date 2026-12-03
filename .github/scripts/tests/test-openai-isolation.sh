@@ -206,7 +206,7 @@ assert "timeout-minutes: 30" in fallback.split("- name: Confirm OpenAI purge", 1
 assert "bash .github/scripts/cleanup-azure-resources.sh" in fallback
 assert worker.count("ref: ${{ github.workflow_sha }}") == 2
 assert "path: .openai-workflow" in worker
-assert "ref: ${{ inputs.checkout_ref || github.sha }}" in worker
+assert "ref: ${{ inputs.reviewed_sha || github.sha }}" in worker
 assert "cleanup_result: ${{ steps.openai_cleanup.outcome }}" in worker
 assert "cleanup_attempt: ${{ steps.openai_cleanup.outputs.attempt }}" in worker
 assert 'echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"' in worker
@@ -222,29 +222,6 @@ assert "RTC_OPENAI_RELEASE_CONFIRMED: ${{ needs.test-openai.outputs.cleanup_resu
 assert "RTC_REPO_ROOT: ${{ github.workspace }}" in worker
 assert 'export RTC_RECIPE_PACK_LIBRARY="$RTC_REPO_ROOT/.github/scripts/lib-recipe-packs.sh"' in step
 assert worker.index("Require the CI repository before provisioning") < worker.index("- name: Checkout")
-
-ci = (workflows / "validate-azure-openai-recipes.yaml").read_text()
-assert "pull_request_target:" in ci and "merge_group:" in ci
-assert "environment: azure" in ci
-assert "needs.check-trust.result == 'success'" in ci
-assert "needs.approval-gate.result == 'success'" in ci
-assert "needs.check-trust.outputs.is-external == 'false'" in ci
-assert "checkout_ref: ${{ github.event.pull_request.head.sha || github.sha }}" in ci
-assert "uses: ./.github/workflows/test-azure-openai.yaml" in ci
-result_job = ci.split("  openai-validation-result:", 1)[1]
-assert "if: always()" in result_job
-command = textwrap.dedent(result_job.split("        run: |\n", 1)[1])
-for path_result in ("success", "failure", "cancelled", "skipped"):
-    for changed in ("true", "false", "", "invalid"):
-        for test_result in ("success", "failure", "cancelled", "skipped"):
-            result = subprocess.run(
-                ["bash", "-c", command], capture_output=True, text=True,
-                env={**os.environ, "PATH_RESULT": path_result,
-                     "OPENAI_CHANGED": changed, "TEST_RESULT": test_result})
-            should_pass = path_result == "success" and (
-                changed == "false" or changed == "true" and test_result == "success")
-            assert (result.returncode == 0) == should_pass, (
-                path_result, changed, test_result, result.stdout, result.stderr)
 
 for filename in ("nightly-azure-openai-tests", "release-candidate-recipe-pack-tests"):
     source = (workflows / f"{filename}.yaml").read_text()

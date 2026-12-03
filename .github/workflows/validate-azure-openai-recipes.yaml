@@ -3,160 +3,97 @@
 name: Validate Azure OpenAI Recipes
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "AI/models/**"
-      - "Compute/containers/recipes/kubernetes/**"
-      - "Security/secrets/recipes/kubernetes/**"
-      - "recipe-packs/azure-aks/**"
-      - ".github/workflows/validate-azure-openai-recipes.yaml"
-      - ".github/workflows/test-azure-openai.yaml"
-      - ".github/scripts/**"
-      - ".github/build/**"
-      - "Makefile"
-  pull_request_target:
+  pull_request:
     branches: [main]
   merge_group:
     types: [checks_requested]
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Radius version number to use."
-        required: false
-        default: edge
-        type: string
 
 permissions: {}
 
-concurrency:
-  group: validate-azure-openai-recipes-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
-  queue: max
-
 jobs:
-  check-paths:
-    name: Check OpenAI Paths
+  paths:
+    name: Check OpenAI paths
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      pull-requests: read
-    outputs:
-      openai-changed: ${{ steps.result.outputs.openai-changed }}
-    steps:
-      - name: Detect OpenAI file changes
-        id: filter
-        if: github.event_name == 'pull_request_target'
-        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
-        with:
-          use_rest_api: true
-          files: |
-            AI/models/**
-            Compute/containers/recipes/kubernetes/**
-            Security/secrets/recipes/kubernetes/**
-            recipe-packs/azure-aks/**
-            .github/workflows/validate-azure-openai-recipes.yaml
-            .github/workflows/test-azure-openai.yaml
-            .github/scripts/**
-            .github/build/**
-            Makefile
-
-      - name: Set result
-        id: result
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          ANY_MODIFIED: ${{ steps.filter.outputs.any_modified }}
-        run: |
-          set -euo pipefail
-          if [[ "$EVENT_NAME" == pull_request_target ]]; then
-            echo "openai-changed=$ANY_MODIFIED" >> "$GITHUB_OUTPUT"
-          else
-            echo "openai-changed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  check-trust:
-    name: Check OpenAI Trust
-    needs: check-paths
-    if: github.event_name == 'pull_request_target' && needs.check-paths.outputs.openai-changed == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      is-external: ${{ steps.check.outputs.is-external }}
-    steps:
-      - name: Determine trust level
-        id: check
-        env:
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
-        run: |
-          set -euo pipefail
-          if [[ "$HEAD_REPO" == "$BASE_REPO" ]]; then
-            echo "is-external=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "is-external=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  # Keep the protected Environment on the gate, not the OIDC credential job.
-  approval-gate:
-    name: OpenAI Approval Gate
-    needs: check-trust
-    if: needs.check-trust.outputs.is-external == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    environment: azure
-    steps:
-      - name: Approved
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          echo "Approving PR #$PR_NUMBER from $HEAD_REPO at $HEAD_SHA"
-          echo "Approval grants Azure credentials to this exact head SHA."
-
-  validate-openai:
-    name: OpenAI deployment tests
-    needs: [check-paths, check-trust, approval-gate]
-    if: |
-      !cancelled() &&
-      needs.check-paths.outputs.openai-changed == 'true' &&
-      (
-        (github.event_name == 'pull_request_target' &&
-         needs.check-trust.result == 'success' &&
-         (needs.approval-gate.result == 'success' ||
-          (needs.approval-gate.result == 'skipped' && needs.check-trust.outputs.is-external == 'false'))) ||
-        (github.event_name != 'pull_request_target' &&
-         needs.check-trust.result == 'skipped' &&
-         needs.approval-gate.result == 'skipped')
-      )
-    permissions:
-      id-token: write
       contents: read
-    uses: ./.github/workflows/test-azure-openai.yaml
-    with:
-      version: ${{ inputs.version || 'edge' }}
-      checkout_ref: ${{ github.event.pull_request.head.sha || github.sha }}
-    secrets: inherit
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          # The compare API caps its file list at 300. Treat a full page as affected.
+          changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD?per_page=1" | jq -r '
+            .files | if type != "array" then error("missing compare files") else
+              length >= 300 or any(.[] | (.filename, .previous_filename // empty);
+                test("^(AI/models/|Compute/containers/recipes/kubernetes/|Security/secrets/recipes/kubernetes/|recipe-packs/azure-aks/|\\.github/(scripts/|build/|workflows/([^/]*azure-openai[^/]*|release-candidate-recipe-pack-tests)\\.yaml$)|Makefile$)"))
+            end')
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
-  openai-validation-result:
+  offline:
+    name: OpenAI offline checks
+    needs: paths
+    if: needs.paths.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test-openai-isolation
+
+  gate:
     name: Validate Azure OpenAI Recipes
-    needs: [check-paths, validate-openai]
+    needs: [paths, offline]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
     steps:
-      - name: Report validation result
+      - name: Require live evidence for affected sources
         env:
-          PATH_RESULT: ${{ needs.check-paths.result }}
-          OPENAI_CHANGED: ${{ needs.check-paths.outputs.openai-changed }}
-          TEST_RESULT: ${{ needs.validate-openai.result }}
+          GH_TOKEN: ${{ github.token }}
+          OFFLINE: ${{ needs.offline.result }}
+          PATH_RESULT: ${{ needs.paths.result }}
+          CHANGED: ${{ needs.paths.outputs.changed }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          REPORTER_ID: ${{ vars.OPENAI_STATUS_BOT_ID }}
         run: |
           set -euo pipefail
-          if [[ "$PATH_RESULT" == success && "$OPENAI_CHANGED" == false ]]; then
-            echo "No OpenAI files changed; skipping OpenAI recipe validation."
-          elif [[ "$PATH_RESULT" == success && "$OPENAI_CHANGED" == true && "$TEST_RESULT" == success ]]; then
-            echo "OpenAI recipe validation passed."
-          else
-            echo "::error::OpenAI validation did not pass (paths=$PATH_RESULT, changed=$OPENAI_CHANGED, tests=$TEST_RESULT)."
-            exit 1
+          [[ "$PATH_RESULT" == success ]] || exit 1
+          if [[ "$CHANGED" == false && "$OFFLINE" == skipped ]]; then
+            echo "No OpenAI inputs changed."
+            exit 0
           fi
+          [[ "$OFFLINE" == success && "$CHANGED" == true && "$REPORTER_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            [[ "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[a-f0-9]{40}$ ]] || exit 1
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/${BASH_REMATCH[1]}")
+            HEAD=$(jq -er 'select(.state == "open" and .base.ref == "main") | .head.sha' <<< "$pr")
+            tree() { gh api "repos/$GITHUB_REPOSITORY/git/commits/$1" --jq .tree.sha; }
+            tested_tree=$(tree "$HEAD")
+            queued_tree=$(tree "$GITHUB_SHA")
+            if [[ ! "$tested_tree" =~ ^[0-9a-f]{40}$ || "$tested_tree" != "$queued_tree" ]]; then
+              echo "::error::Queue tree differs from the PR head. Update the PR against main and queue it separately."
+              exit 1
+            fi
+          fi
+          [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses?per_page=100" |
+            jq -se --argjson bot "$REPORTER_ID" '
+              add | map(select(.context == "Azure OpenAI live deployment" and .creator.id == $bot))
+              | first.state == "success"' || {
+                echo "::error::Missing successful Azure OpenAI deployment for $HEAD. Dispatch the reviewed SHA from main, then rerun this gate."
+                exit 1
+              }

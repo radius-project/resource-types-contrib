@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Publish reviewed OpenAI result
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+      state:
+        type: string
+        required: true
+
+permissions: {}
+jobs:
+  publish:
+    if: >-
+      github.workflow_ref == 'radius-project/resource-types-contrib/.github/workflows/live-azure-openai.yaml@refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: openai-status
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.OPENAI_STATUS_CLIENT_ID }}
+          private-key: ${{ secrets.OPENAI_STATUS_PRIVATE_KEY }}
+          permission-statuses: write
+      - env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          SHA: ${{ inputs.sha }}
+          STATE: ${{ inputs.state }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$STATE" =~ ^(success|failure|pending)$ ]] || exit 1
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f context='Azure OpenAI live deployment' -f state="$STATE" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            --silent

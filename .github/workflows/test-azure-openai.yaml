@@ -8,7 +8,7 @@ on:
       version:
         type: string
         default: edge
-      checkout_ref:
+      reviewed_sha:
         type: string
         default: ""
       release_candidate:
@@ -23,12 +23,19 @@ on:
         required: true
       TEST_AZURE_OIDC_JSON:
         required: true
+    outputs:
+      verified:
+        description: Both the deployment worker and fallback cleanup completed successfully
+        value: ${{ jobs.cleanup-openai-resources.outputs.verified }}
 
 permissions: {}
 
 jobs:
   test-openai:
     name: Test OpenAI Recipes
+    if: >-
+      github.repository == 'radius-project/resource-types-contrib' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     concurrency:
@@ -57,19 +64,29 @@ jobs:
       RTC_REPO_ROOT: ${{ github.workspace }}
     steps:
       - name: Require the CI repository before provisioning
+        env:
+          CALLER_REF: ${{ github.workflow_ref }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          DISPATCH_SHA: ${{ github.event.inputs.head_sha }}
         run: |
           if [[ "$GITHUB_REPOSITORY" != radius-project/resource-types-contrib ]]; then
             echo "::error::OpenAI provisioning and purge are restricted to the CI repository."
             exit 1
           fi
+          if [[ "$CALLER_REF" == "$GITHUB_REPOSITORY/.github/workflows/live-azure-openai.yaml@refs/heads/main" &&
+                "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ &&
+               "$REVIEWED_SHA" == "$DISPATCH_SHA" ]] || exit 1
+          else
+            [[ -z "$REVIEWED_SHA" ]] || exit 1
+          fi
 
-      # The CI caller must pass its trust and exact-head approval gates first.
+      # Only the protected-main live caller can select a reviewed PR revision.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.checkout_ref || github.sha }}
+          ref: ${{ inputs.reviewed_sha || github.sha }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: true
 
       - name: Checkout workflow cleanup and test tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,7 +122,12 @@ jobs:
       - name: Install Radius CLI
         env:
           RAD_VERSION: ${{ steps.rc.outputs.radius_version || inputs.version }}
-        run: make install-radius-cli RAD_VERSION="$RAD_VERSION"
+        run: |
+          if [[ "$RAD_VERSION" != edge && ! "$RAD_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Specify edge or a Radius release version."
+            exit 1
+          fi
+          make install-radius-cli RAD_VERSION="$RAD_VERSION"
 
       - name: Create Radius Cluster
         env:
@@ -240,7 +262,9 @@ jobs:
   cleanup-openai-resources:
     name: Fallback OpenAI resource cleanup
     needs: test-openai
-    if: always()
+    if: always() && needs.test-openai.result != 'skipped' && github.ref == 'refs/heads/main' && github.ref_protected
+    outputs:
+      verified: ${{ needs.test-openai.result == 'success' && steps.confirm.outcome == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -278,6 +302,7 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Confirm OpenAI purge, quota recovery, and resource-group deletion
+        id: confirm
         timeout-minutes: 30
         run: |
           set -euo pipefail

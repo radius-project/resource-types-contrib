@@ -1,0 +1,97 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Live Azure OpenAI validation
+run-name: OpenAI live test ${{ inputs.head_sha || github.sha }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "AI/models/**"
+      - "Compute/containers/recipes/kubernetes/**"
+      - "Security/secrets/recipes/kubernetes/**"
+      - "recipe-packs/azure-aks/**"
+      - ".github/workflows/*azure-openai*.yaml"
+      - ".github/workflows/release-candidate-recipe-pack-tests.yaml"
+      - ".github/scripts/**"
+      - ".github/build/**"
+      - "Makefile"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open PR number targeting main
+        required: true
+        type: string
+      head_sha:
+        description: Full 40-character PR head SHA reviewed for execution with Azure access
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: openai-live-${{ inputs.head_sha || github.sha }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  authorize:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'radius-project/resource-types-contrib' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
+    environment: openai-review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.review.outputs.sha }}
+    steps:
+      - name: Bind maintainer approval to the current PR head
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$GITHUB_ACTOR" == "$GITHUB_TRIGGERING_ACTOR" ]] || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" |
+            jq -e '.user.permissions | .maintain or .admin' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -e --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .state == "open" and .base.repo.full_name == $repo and .base.ref == "main" and .head.sha == $sha' >/dev/null
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  pending:
+    needs: authorize
+    uses: ./.github/workflows/report-azure-openai.yaml
+    with:
+      sha: ${{ needs.authorize.outputs.sha }}
+      state: pending
+
+  deploy:
+    needs: [authorize, pending]
+    if: >-
+      !cancelled() && github.repository == 'radius-project/resource-types-contrib' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      (github.event_name == 'push' || (needs.authorize.result == 'success' && needs.pending.result == 'success'))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/test-azure-openai.yaml
+    with:
+      reviewed_sha: ${{ needs.authorize.outputs.sha }}
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TEST_AZURE_OIDC_JSON: ${{ secrets.TEST_AZURE_OIDC_JSON }}
+
+  report:
+    needs: [authorize, pending, deploy]
+    if: always() && needs.authorize.result == 'success' && needs.pending.result == 'success'
+    uses: ./.github/workflows/report-azure-openai.yaml
+    with:
+      sha: ${{ needs.authorize.outputs.sha }}
+      state: ${{ needs.deploy.result == 'success' && needs.deploy.outputs.verified == 'true' && 'success' || 'failure' }}

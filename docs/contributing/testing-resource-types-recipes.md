@@ -193,19 +193,63 @@ per-recipe and Recipe Pack entry tests.
 
 The general Azure CI, nightly, and release-candidate jobs exclude OpenAI
 deployments. OpenAI account or model quota failures no longer fail those jobs.
-`validate-azure-openai-recipes.yaml` runs the model tests as a separate check
-when model sources, their Kubernetes dependencies, Azure AKS packs, or shared
-test code change. External pull requests require approval for the exact head
-SHA before the job receives Azure credentials.
+`validate-azure-openai-recipes.yaml` runs read-only checks on pull requests
+and merge groups. Neither event deploys to Azure. Unrelated paths pass without
+a deployment. For model sources, their Kubernetes dependencies, Azure AKS packs
+and shared CI inputs, `Validate Azure OpenAI Recipes` requires **both** the
+offline suite and the latest successful `Azure OpenAI live deployment` status
+from the configured reporter on the exact PR head. A truncated file comparison
+is treated as affected. A new head has no credit for the previous deployment.
 
-For `pull_request_target`, GitHub loads the caller and its local reusable
-workflow from the base branch, even when the worker checks out the PR head.
-A rerun uses the same workflow revision. To test a workflow change before it
-merges, run `validate-azure-openai-recipes.yaml` with `workflow_dispatch` on the
-same-repository PR branch. Azure federated credentials must allow that branch's
-OIDC subject; main-only trust rejects the login before deployment. Do not broaden
-cloud trust to bypass this check. A workflow change on the base branch can still
-be needed for PR validation.
+**Review and dispatch.** For both fork and same-repository PRs, inspect the
+exact revision, including Makefiles, scripts, templates and dependencies: its
+code will execute on a runner with the CI Azure identity and main's cache scope.
+With repository Maintain or Admin permission, dispatch from **protected main**
+using the full SHA you actually reviewed, not a branch or a freshly resolved ref:
+
+```bash
+gh workflow run live-azure-openai.yaml --ref main -f pr=42 -f head_sha="$reviewed_sha"
+```
+
+The `openai-review` Environment reviewer verifies that SHA before authorizing. The job
+checks the dispatcher, open PR, base repository, base branch and current head.
+The deployment uses that immutable commit even if the PR moves while queued.
+A separate runner posts pending and final statuses linked to the dispatch;
+success includes deployment, assertions and cleanup. After success, rerun the
+failed PR gate (`gh run rerun <pr-workflow-run-id> --failed`). For a retry of
+the live test, make a **new dispatch**. A cancelled run can leave a pending
+status; investigate cleanup before retrying.
+
+A relevant merge group checks that its entire tree matches its tip PR's
+live-tested head. If they differ, update against `main`, review and validate the
+new head, and queue the PR alone. No synthetic queue ref receives credentials.
+Relevant pushes to protected `main` still run a real deployment.
+
+**Administrator prerequisites:**
+
+- Protect `main` and restrict edits to workflow and CI policy. Enforce the
+  read-only validation **workflow from trusted main** using an organization
+  ruleset; a required job name from the shared GitHub Actions integration alone
+  does not prevent a PR workflow from impersonating the gate. Retain the
+  `Validate Azure OpenAI Recipes` requirement; do not substitute the offline job.
+- Restrict the secret-free `openai-review` Environment to the `main` branch (no tags), require
+  trusted maintainer reviewers and prevent self-review/bypass. Scope Azure OIDC
+  federation to this repository's protected `refs/heads/main` identity (and
+  approved workflow identities where supported); never allow PR, queue, tag or
+  wildcard branch subjects. The Azure worker is not an Environment job. Scope
+  its identity to the CI subscription/resources; do not store long-lived Azure
+  credentials where branch workflows can read them.
+- Install a dedicated GitHub App on this repository only, with commit statuses
+  write and no other discretionary permissions. In the **main-branch-only**
+  `openai-status` Environment set `OPENAI_STATUS_CLIENT_ID` (variable) and
+  `OPENAI_STATUS_PRIVATE_KEY` (secret). Do not expose the key as a repository
+  secret or reuse the App in other workflows. Set the repository variable
+  `OPENAI_STATUS_BOT_ID` to the numeric user ID of `APP-SLUG[bot]` (not the
+  application or installation ID). The gate ignores other status writers.
+- Bootstrap through the repository's authorized policy-change process. Dispatch
+  and reusable workflow definitions come from protected `main`: this change
+  cannot validate itself live before landing. Do not dispatch a feature branch,
+  broaden cloud trust or interpret offline checks as pre-merge deployment proof.
 
 `nightly-azure-openai-tests.yaml` runs daily at 10:00 UTC. CI, nightly, and
 release-candidate OpenAI jobs test the checked-in model pack entry, which uses
@@ -239,10 +283,8 @@ These checks do not prove that the live approval gate, Azure OIDC trust, or
 shared concurrency group works. A maintainer must verify these after the new
 workflow is on the default branch. Live tests create billable Azure resources.
 
-Use an external pull request with a model change to check that no OpenAI
-credential job starts before approval. Review its exact head SHA, approve
-the Azure gate, then confirm that the worker checks out that SHA and Azure
-login succeeds without placing the credential job on the protected Environment.
+After rollout, use a reviewed external PR to confirm the head status links to
+the real deployment and a later push blocks again.
 Start a second OpenAI caller while the first worker runs. Confirm that it
 waits in the shared group until the first worker finishes resource-group
 deletion. Check that the normal cleanup and fallback cleanup both succeed,
@@ -252,7 +294,7 @@ slot can still be released; do not treat that as proof that quota is free.
 To run the daily tests manually:
 
 ```bash
-gh workflow run nightly-azure-openai-tests.yaml -f version=edge
+gh workflow run nightly-azure-openai-tests.yaml --ref main -f version=edge
 ```
 
 #### Azure Container Instance quota recovery
