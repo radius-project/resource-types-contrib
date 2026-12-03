@@ -13,6 +13,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
+const { createHash } = require('node:crypto');
 
 const root = path.resolve(__dirname, '../../..');
 const recipes = path.join(root, 'Messaging/kafka/recipes/kubernetes');
@@ -22,6 +23,14 @@ const run = (command, args, options = {}) => {
   assert.equal(result.status, 0, `${result.error || ''}\n${result.stdout}\n${result.stderr}`);
   return result.stdout;
 };
+
+function expectedName(id) {
+  const namespace = Buffer.from('11fb06fb712d4ddd98c7e71bbd588830', 'hex');
+  const hash = createHash('sha1').update(namespace).update(id.toLowerCase()).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  return `kafka-${hash.subarray(0, 16).toString('hex')}`;
+}
 
 test('Bicep snapshots preserve persistence, topic startup and advertised endpoints', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtc-kafka-bicep-'));
@@ -34,13 +43,24 @@ test('Bicep snapshots preserve persistence, topic startup and advertised endpoin
     assert.deepEqual(Object.keys(template.outputs.result.value.values), ['host']);
     assert.deepEqual(Object.keys(template.outputs.result.value.secrets), ['connectionString']);
     assert.equal(template.outputs.result.value.resources.length, 3);
-    for (const [topic, expected] of [['', 'events'], ["topic: null", 'events'], ["topic: 'order.events-1'", 'order.events-1']]) {
+    const baseId = '/planes/radius/local/resourceGroups/test/providers/Radius.Messaging/kafka/broker';
+    const longName = 'b'.repeat(100);
+    const cases = [
+      { topic: '', expected: 'events', id: baseId, name: 'broker' },
+      { topic: 'topic: null', expected: 'events', id: baseId, name: 'broker' },
+      { topic: "topic: 'order.events-1'", expected: 'order.events-1', id: baseId, name: 'broker' },
+      { topic: '', expected: 'events', id: baseId.replace('/test/', '/other/'), name: 'broker' },
+      { topic: '', expected: 'events', id: baseId.replace('/broker', `/${longName}`), name: longName },
+      { topic: '', expected: 'events', id: baseId.toUpperCase(), name: 'BROKER' }
+    ];
+    const identities = [];
+    for (const { topic, expected, id, name } of cases) {
       fs.writeFileSync(path.join(dir, 'test.bicepparam'), `using './kubernetes-kafka.bicep'
 param context = {
   runtime: { kubernetes: { namespace: 'kafka-test' } }
   resource: {
-    id: '/planes/radius/local/resourceGroups/test/providers/Radius.Messaging/kafka/broker'
-    name: 'broker'
+    id: '${id}'
+    name: '${name}'
     type: 'Radius.Messaging/kafka'
     properties: { ${topic} }
   }
@@ -54,8 +74,23 @@ param context = {
       const pvc = resources.find(r => r.type === 'core/PersistentVolumeClaim@v1').properties;
       const container = broker.spec.template.spec.containers[0];
       const env = Object.fromEntries(container.env.map(e => [e.name, e.value]));
+      const identity = expectedName(id);
+      identities.push(service.metadata.name);
+      assert.equal(service.metadata.name, identity, 'Use the full normalized Radius ID, not its display name');
+      assert.equal(broker.metadata.name, identity);
+      assert.equal(pvc.metadata.name, `${identity}-data`);
+      for (const object of [service, broker, pvc]) {
+        assert.match(object.metadata.name, /^[a-z][a-z0-9-]*[a-z0-9]$/);
+        assert.ok(object.metadata.name.length <= 63, 'Bound all generated names, including the PVC suffix');
+        assert.equal(object.metadata.labels['radapp.io/resource'], identity);
+      }
+      assert.deepEqual(service.spec.selector, { 'radapp.io/kafka-id': identity });
+      assert.deepEqual(broker.spec.selector.matchLabels, service.spec.selector);
+      assert.equal(broker.spec.template.metadata.labels['radapp.io/kafka-id'], identity);
+      assert.equal(broker.spec.template.spec.enableServiceLinks, false,
+        'Service-generated KAFKA_* variables must not enter broker configuration');
       assert.equal(env.RADIUS_KAFKA_TOPIC, expected);
-      assert.equal(env.KAFKA_ADVERTISED_LISTENERS, 'PLAINTEXT://broker.kafka-test.svc.cluster.local:9092,INTERNAL://127.0.0.1:19092');
+      assert.equal(env.KAFKA_ADVERTISED_LISTENERS, `PLAINTEXT://${identity}.kafka-test.svc.cluster.local:9092,INTERNAL://127.0.0.1:19092`);
       assert.ok(env.KAFKA_LISTENERS.split(',').includes('INTERNAL://127.0.0.1:19092'),
         'The startup client must get loopback metadata before Kubernetes publishes the Pod IP');
       assert.equal(env.KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT');
@@ -63,7 +98,7 @@ param context = {
       assert.equal(env.KAFKA_CONTROLLER_QUORUM_VOTERS, '1@localhost:9093');
       assert.equal(broker.spec.strategy.type, 'Recreate');
       assert.equal(broker.spec.replicas, 1);
-      assert.equal(broker.spec.template.spec.volumes[0].persistentVolumeClaim.claimName, 'broker-data');
+      assert.equal(broker.spec.template.spec.volumes[0].persistentVolumeClaim.claimName, `${identity}-data`);
       assert.equal(pvc.spec.resources.requests.storage, '1Gi');
       assert.equal(service.spec.publishNotReadyAddresses ?? false, false, 'Expose the broker only after topic readiness');
       assert.deepEqual(service.spec.ports, [{ name: 'kafka', port: 9092, targetPort: 'kafka' }],
@@ -73,6 +108,9 @@ param context = {
       assert.ok(container.readinessProbe.exec.command[2].includes('--bootstrap-server 127.0.0.1:19092'),
         'Readiness must not depend on its own Service endpoint');
     }
+    assert.equal(identities[0], identities[1], 'Repeated deployment must keep the same objects');
+    assert.notEqual(identities[0], identities[3], 'Same-name resources in different groups must not share objects or selectors');
+    assert.equal(identities[0], identities[5], 'Radius ID casing must not change identity');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

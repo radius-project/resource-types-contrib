@@ -42,7 +42,19 @@ readiness use a separate listener bound and advertised only on
 publishes the Pod IP. The Service exposes only ready client endpoints on port
 9092. Clients must retry connections during startup and updates.
 
-The broker advertises `<resource-name>.<namespace>.svc.cluster.local:9092`,
+Both formats derive the same fixed-length identity from the full, lowercased
+Radius resource ID: `kafka-` plus a 32-character UUIDv5 value without hyphens.
+Bicep uses `guid()`; Terraform uses `uuidv5()` with Bicep's namespace UUID
+`11fb06fb-712d-4ddd-98c7-e71bbd588830`. Deployment and Service names are 38
+characters; the PVC adds `-data` for 43 characters. Pod labels and both selectors
+use this identity, so resources with the same name in different Radius groups
+do not share objects or traffic in the same Kubernetes namespace. Service links
+are disabled to prevent injected `KAFKA_*` Service variables from becoming broker
+settings. These isolation measures adapt the work in
+[#361](https://github.com/radius-project/resource-types-contrib/pull/361), with
+bounded names and equivalent behavior in Terraform.
+
+The broker advertises `<generated-name>.<namespace>.svc.cluster.local:9092`,
 not localhost. Clients must run in the same cluster, with the `cluster.local`
 DNS domain. `values.host` is the Service FQDN. `secrets.connectionString` is
 `<host>:9092`, a native Kafka `bootstrap.servers` value. Radius delivers it through
@@ -64,6 +76,18 @@ brokers on the same data. The PVC preserves data across Pod replacement. Radius
 tracks the Deployment, Service, and PVC for cleanup. Deleting the Radius resource
 deletes the claim; the StorageClass reclaim policy controls whether the underlying
 volume is deleted or retained. This is not a backup.
+
+### Upgrading from bare resource names
+
+The identity change renames the Deployment, Service, and PVC. It does **not**
+move data from an earlier `<resource-name>-data` PVC. A new claim starts with
+empty Kafka storage, and the Service hostname changes. Do not apply this update
+to a deployment with data you need without a backup and a planned migration.
+Recipe replacement or Radius cleanup can delete the old claim; its reclaim
+policy controls whether the underlying volume survives. Stop writers, back up
+or export messages, and test restore into the new broker before removing the old
+deployment. Refresh clients from the Radius connection outputs rather than
+keeping the previous hostname. There is no automatic data migration.
 
 ### Validation
 

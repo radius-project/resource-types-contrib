@@ -20,9 +20,10 @@ run "defaults" {
   assert {
     condition = (
       local.broker_environment.RADIUS_KAFKA_TOPIC == "events" &&
-      local.broker_environment.KAFKA_ADVERTISED_LISTENERS == "PLAINTEXT://broker.kafka-test.svc.cluster.local:9092,INTERNAL://127.0.0.1:19092" &&
-      output.result.values.host == "broker.kafka-test.svc.cluster.local" &&
-      output.result.secrets.connectionString == "broker.kafka-test.svc.cluster.local:9092"
+      local.resource_name == "kafka-6f58dbd3557b573992d840841d809113" &&
+      local.broker_environment.KAFKA_ADVERTISED_LISTENERS == "PLAINTEXT://${local.host}:9092,INTERNAL://127.0.0.1:19092" &&
+      output.result.values.host == "${local.resource_name}.kafka-test.svc.cluster.local" &&
+      output.result.secrets.connectionString == "${local.host}:9092"
     )
     error_message = "Use native Kafka bootstrap addresses and the default topic, not Event Hubs settings."
   }
@@ -30,7 +31,7 @@ run "defaults" {
     condition = (
       kubernetes_deployment_v1.kafka.spec[0].replicas == "1" &&
       kubernetes_deployment_v1.kafka.spec[0].strategy[0].type == "Recreate" &&
-      kubernetes_deployment_v1.kafka.spec[0].template[0].spec[0].volume[0].persistent_volume_claim[0].claim_name == "broker-data" &&
+      kubernetes_deployment_v1.kafka.spec[0].template[0].spec[0].volume[0].persistent_volume_claim[0].claim_name == "${local.resource_name}-data" &&
       kubernetes_persistent_volume_claim_v1.data.spec[0].resources[0].requests.storage == "1Gi" &&
       !kubernetes_persistent_volume_claim_v1.data.wait_until_bound &&
       kubernetes_service_v1.kafka.spec[0].publish_not_ready_addresses != true
@@ -40,11 +41,23 @@ run "defaults" {
   assert {
     condition = (
       length(output.result.resources) == 3 &&
-      contains(output.result.resources, "/planes/kubernetes/local/namespaces/kafka-test/providers/core/PersistentVolumeClaim/broker-data") &&
-      contains(output.result.resources, "/planes/kubernetes/local/namespaces/kafka-test/providers/core/Service/broker") &&
-      contains(output.result.resources, "/planes/kubernetes/local/namespaces/kafka-test/providers/apps/Deployment/broker")
+      contains(output.result.resources, "/planes/kubernetes/local/namespaces/kafka-test/providers/core/PersistentVolumeClaim/${local.resource_name}-data") &&
+      contains(output.result.resources, "/planes/kubernetes/local/namespaces/kafka-test/providers/core/Service/${local.resource_name}") &&
+      contains(output.result.resources, "/planes/kubernetes/local/namespaces/kafka-test/providers/apps/Deployment/${local.resource_name}")
     )
     error_message = "Track every created resource, including the PVC, for Radius cleanup."
+  }
+  assert {
+    condition = (
+      kubernetes_deployment_v1.kafka.metadata[0].name == local.resource_name &&
+      kubernetes_service_v1.kafka.metadata[0].name == local.resource_name &&
+      kubernetes_persistent_volume_claim_v1.data.metadata[0].name == "${local.resource_name}-data" &&
+      kubernetes_deployment_v1.kafka.spec[0].selector[0].match_labels["radapp.io/kafka-id"] == local.resource_name &&
+      kubernetes_service_v1.kafka.spec[0].selector["radapp.io/kafka-id"] == local.resource_name &&
+      kubernetes_deployment_v1.kafka.spec[0].template[0].metadata[0].labels["radapp.io/kafka-id"] == local.resource_name &&
+      !kubernetes_deployment_v1.kafka.spec[0].template[0].spec[0].enable_service_links
+    )
+    error_message = "Use one full-ID identity for objects and selectors, and exclude Service-generated Kafka settings."
   }
   assert {
     condition = (
@@ -77,13 +90,77 @@ run "custom_topic" {
   assert {
     condition = (
       local.broker_environment.RADIUS_KAFKA_TOPIC == "order.events-1" &&
-      local.broker_environment.KAFKA_ADVERTISED_LISTENERS == "PLAINTEXT://custom.other.svc.cluster.local:9092,INTERNAL://127.0.0.1:19092" &&
+      local.broker_environment.KAFKA_ADVERTISED_LISTENERS == "PLAINTEXT://${local.resource_name}.other.svc.cluster.local:9092,INTERNAL://127.0.0.1:19092" &&
       local.labels["radapp.io/application"] == ""
     )
     error_message = "Honor the requested topic and namespace when optional application context is absent."
   }
 }
 
+run "same_name_other_group" {
+  command = plan
+  variables {
+    context = {
+      runtime = { kubernetes = { namespace = "kafka-test" } }
+      resource = {
+        id         = "/planes/radius/local/resourceGroups/other/providers/Radius.Messaging/kafka/broker"
+        name       = "broker"
+        type       = "Radius.Messaging/kafka"
+        properties = {}
+      }
+    }
+  }
+  assert {
+    condition     = output.result.values.host != run.defaults.result.values.host && can(regex("^kafka-[a-f0-9]{32}$", local.resource_name))
+    error_message = "Same-name resources in different Radius groups must have distinct bounded identities."
+  }
+}
+
+run "long_name" {
+  command = plan
+  variables {
+    context = {
+      runtime = { kubernetes = { namespace = "kafka-test" } }
+      resource = {
+        id         = "/planes/radius/local/resourceGroups/test/providers/Radius.Messaging/kafka/${join("", [for i in range(100) : "b"])}"
+        name       = join("", [for i in range(100) : "b"])
+        type       = "Radius.Messaging/kafka"
+        properties = {}
+      }
+    }
+  }
+  assert {
+    condition = (
+      length(kubernetes_service_v1.kafka.metadata[0].name) <= 63 &&
+      length(kubernetes_deployment_v1.kafka.metadata[0].name) <= 63 &&
+      length(kubernetes_persistent_volume_claim_v1.data.metadata[0].name) <= 63 &&
+      can(regex("^kafka-[a-f0-9]{32}$", local.resource_name)) &&
+      kubernetes_service_v1.kafka.spec[0].selector["radapp.io/kafka-id"] == local.resource_name &&
+      kubernetes_deployment_v1.kafka.spec[0].selector[0].match_labels["radapp.io/kafka-id"] == local.resource_name &&
+      kubernetes_deployment_v1.kafka.spec[0].template[0].metadata[0].labels["radapp.io/kafka-id"] == local.resource_name
+    )
+    error_message = "Long developer names must not exceed Kubernetes name or selector limits."
+  }
+}
+
+run "case_insensitive_identity" {
+  command = plan
+  variables {
+    context = {
+      runtime = { kubernetes = { namespace = "kafka-test" } }
+      resource = {
+        id         = "/PLANES/RADIUS/LOCAL/RESOURCEGROUPS/TEST/PROVIDERS/RADIUS.MESSAGING/KAFKA/BROKER"
+        name       = "BROKER"
+        type       = "Radius.Messaging/kafka"
+        properties = {}
+      }
+    }
+  }
+  assert {
+    condition     = output.result.values.host == run.defaults.result.values.host
+    error_message = "Changing Radius ID casing must not replace Kafka objects."
+  }
+}
 run "null_topic" {
   command = plan
   variables {

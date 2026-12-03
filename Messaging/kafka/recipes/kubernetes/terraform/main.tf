@@ -9,11 +9,13 @@ terraform {
 }
 
 locals {
-  resource_name = var.context.resource.name
+  # Match Bicep guid()'s UUIDv5 namespace and normalize case for Radius IDs.
+  resource_name = "kafka-${replace(uuidv5("11fb06fb-712d-4ddd-98c7-e71bbd588830", lower(var.context.resource.id)), "-", "")}"
   namespace     = var.context.runtime.kubernetes.namespace
   host          = "${local.resource_name}.${local.namespace}.svc.cluster.local"
   topic         = try(var.context.resource.properties.topic, null) != null ? var.context.resource.properties.topic : "events"
   labels = {
+    "radapp.io/kafka-id"       = local.resource_name
     "radapp.io/resource"       = local.resource_name
     "radapp.io/application"    = try(var.context.application.name, null) != null ? var.context.application.name : ""
     "radapp.io/environment"    = try(var.context.environment.name, null) != null ? var.context.environment.name : ""
@@ -65,7 +67,7 @@ resource "kubernetes_service_v1" "kafka" {
   }
   spec {
     type     = "ClusterIP"
-    selector = { "radapp.io/resource" = local.resource_name }
+    selector = { "radapp.io/kafka-id" = local.resource_name }
     port {
       name        = "kafka"
       port        = 9092
@@ -86,13 +88,15 @@ resource "kubernetes_deployment_v1" "kafka" {
       type = "Recreate"
     }
     selector {
-      match_labels = { "radapp.io/resource" = local.resource_name }
+      match_labels = { "radapp.io/kafka-id" = local.resource_name }
     }
     template {
       metadata {
         labels = local.labels
       }
       spec {
+        # Kafka converts KAFKA_* variables to broker settings, including Service links.
+        enable_service_links            = false
         automount_service_account_token = false
         security_context {
           run_as_user     = 1000
