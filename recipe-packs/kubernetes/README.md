@@ -35,13 +35,21 @@ In Radius 0.61 and earlier, `rad init` and `rad env create` target `Radius.Core`
 
 ```json
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "radius": "br:biceptypes.azurecr.io/radius:<rad-release-channel>"
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge"
   }
 }
 ```
 
-Replace `<rad-release-channel>` with the major and minor version of your `rad` CLI (for example `0.61` for `rad` 0.61.1), or `latest` for edge builds. A full version such as `0.61.1` is not a valid tag. `rad init` writes a similar file that also registers the `aws` extension.
+This example uses the development `edge` extension. For a released CLI, keep its
+working compatibility reference until the corresponding GHCR release tag has
+been published; do not substitute `edge` for a missing release tag. Future GHCR
+release tags are produced by the normal release workflow, not historical backfills.
+GHCR requires Bicep 0.45.6 or newer; check the actual compiler shown by `rad version`.
+Older `rad init` versions may still write ACR references. The repository's
+`./.github/scripts/update-bicepconfig.sh` migrates development `latest` references,
+preserves explicit release pins, and also registers the `aws` extension.
 
 ## Deploying
 

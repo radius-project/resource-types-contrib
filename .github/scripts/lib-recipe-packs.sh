@@ -323,8 +323,9 @@ rtc_build_recipe_pack() {
     cp "$bicep_file" "$work_dir/pack.bicep"
     cat >"$work_dir/bicepconfig.json" <<'EOF'
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "radius": "br:biceptypes.azurecr.io/radius:latest"
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge"
   }
 }
 EOF

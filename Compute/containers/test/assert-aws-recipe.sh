@@ -15,8 +15,9 @@ mkdir -p "$WORK_DIR/recipes"
 cp -R "$TEST_DIR/../recipes/aws" "$TEST_DIR/../recipes/kubernetes" "$WORK_DIR/recipes/"
 cat >"$WORK_DIR/bicepconfig.json" <<'JSON'
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "aws": "br:biceptypes.azurecr.io/aws:latest"
+    "aws": "br:ghcr.io/radius-project/bicep-types-aws:edge"
   }
 }
 JSON

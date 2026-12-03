@@ -31,8 +31,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 cp "$AWS_RECIPE_PATH" "$WORK_DIR/recipe.bicep"
 cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "aws": "br:biceptypes.azurecr.io/aws:latest"
+    "aws": "br:ghcr.io/radius-project/bicep-types-aws:edge"
   }
 }
 EOF

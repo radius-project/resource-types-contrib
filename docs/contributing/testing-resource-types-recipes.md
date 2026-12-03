@@ -13,6 +13,20 @@ Before testing, ensure you have:
 - `jq` installed (also required by the Recipe Pack unit tests)
 - `make` available in your environment
 
+GHCR Bicep extensions require a **released Radius CLI** that uses Bicep **0.45.6
+or newer** with `experimentalFeaturesEnabled.ociEnabled: true`. Check `rad version`;
+installing an older Radius release or using `edge` alone is not compatibility
+evidence. The PostgreSQL app and Azure harness compile with released Radius
+v0.62.0 and its downloaded Bicep 0.46.1. An existing compiler installation may
+still be older: check the actual Bicep version after installing or upgrading Radius.
+
+**Migration merge gates:** both `ghcr.io/radius-project/bicep-types-radius` and
+`ghcr.io/radius-project/bicep-types-aws` must contain anonymously pullable canonical
+`edge` artifacts used by this repository, and restore/compile must pass with a
+verified compatible released Radius CLI. Future release-channel and full-version
+GHCR references require publication through the normal release workflow; this
+consumer change does not require historical tag backfills or add an ACR fallback.
+
 ## Quick Start
 
 ### Offline Discovery Tests
@@ -33,8 +47,9 @@ those builds.
 Create a local Kubernetes cluster with Radius (and Dapr) installed:
 
 ```bash
-# Install Radius CLI (optional: specify version with RAD_VERSION=0.48.0)
+# Install Radius CLI (optionally select a verified compatible release with RAD_VERSION)
 make install-radius-cli
+rad version
 
 # Create kind cluster with Radius configured
 make create-radius-cluster
@@ -55,6 +70,16 @@ This command:
 - Generates a Bicep extension file (`.tgz`)
 - Updates `bicepconfig.json` to reference the extension
 - Enables IntelliSense and validation in your Bicep files
+
+The config updater uses `br:ghcr.io/radius-project/bicep-types-radius:edge` and
+`br:ghcr.io/radius-project/bicep-types-aws:edge` for new configs and enables OCI
+support. Existing legacy ACR Radius/AWS development `latest` references become
+GHCR `edge`. Explicit ACR channel/full-version compatibility pins stay at their
+original registry; select a published GHCR release tag explicitly when upgrading.
+Other settings, experimental flags, and custom extension references are retained;
+published local `*-extension.tgz` files are still merged. To refresh just the
+configuration, run `./.github/scripts/update-bicepconfig.sh` from the repository root.
+Run `make test-bicepconfig` for offline regression tests (no publish or deployment).
 
 The extension package is stored beside its schema. For example,
 `Data/mySqlDatabases/mySqlDatabases.yaml` produces
