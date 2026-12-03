@@ -171,7 +171,8 @@ assert "if:" not in deploy, "every OpenAI run must deploy the checked-in pack"
 assert "RECIPE_PACK_USE_LOCAL_RECIPES: ${{ !inputs.release_candidate && 'true' || 'false' }}" in worker
 step = worker.split("- name: Test checked-in OpenAI Recipe Pack entry", 1)[1].split("- name:", 1)[0]
 assert "if: steps.pack_deploy.outcome == 'success'" in step
-assert "make test-recipe-pack-entries PLATFORM_GROUP=azure" in step
+assert 'bash "$RTC_OPENAI_SCRIPTS_DIR/test-all-recipe-pack-entries.sh"' in step
+assert 'bash "$RTC_OPENAI_SCRIPTS_DIR/cleanup-openai-accounts.sh" true begin' in step
 assert "continue-on-error:" not in step
 assert "RTC_AZURE_TEST_STEP_DEADLINE_EPOCH" in step
 report = worker.split("- name: Report OpenAI test failures", 1)[1].split("- name:", 1)[0]
@@ -184,12 +185,43 @@ for deploy_outcome in ("success", "failure", "cancelled", "skipped"):
                  "PACK_TEST_OUTCOME": test_outcome})
         assert (result.returncode == 0) == (deploy_outcome == test_outcome == "success"), (
             deploy_outcome, test_outcome, result.stdout, result.stderr)
-assert re.search(r"name: Release OpenAI capacity.*?if: always\(\).*?run: make cleanup-azure-resources",
+assert re.search(r'name: Release OpenAI capacity.*?if: always\(\).*?bash "\$RTC_OPENAI_SCRIPTS_DIR/cleanup-azure-resources.sh"',
                  worker, re.S)
 assert "cleanup-openai-resources:" in worker
 fallback = worker.split("  cleanup-openai-resources:", 1)[1]
 assert "inputs.checkout_ref" not in fallback
 assert "if: always()" in fallback
+assert worker.count("RTC_PURGE_OPENAI_ACCOUNTS: \"true\"") == 2
+assert worker.count("AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'westus3' }}") == 2
+for tag in ("rtcRepository=$GITHUB_REPOSITORY", "rtcRunId=$GITHUB_RUN_ID",
+            "rtcRunAttempt=$GITHUB_RUN_ATTEMPT", "rtcPurpose=azure-openai-test"):
+    assert tag in worker, tag
+assert "Refusing to claim an existing or unverified resource group." in worker
+assert worker.index("Release OpenAI capacity") < worker.index("\n  cleanup-openai-resources:")
+assert worker.count("\n  cleanup-") == 1, "do not add a separate purge job"
+assert "timeout-minutes: 30" in worker.split("- name: Release OpenAI capacity", 1)[1].split(
+    "\n  cleanup-openai-resources:", 1)[0]
+assert "timeout-minutes: 35" in fallback.split("    steps:", 1)[0]
+assert "timeout-minutes: 30" in fallback.split("- name: Confirm OpenAI purge", 1)[1]
+assert "bash .github/scripts/cleanup-azure-resources.sh" in fallback
+assert worker.count("ref: ${{ github.workflow_sha }}") == 2
+assert "path: .openai-workflow" in worker
+assert "ref: ${{ inputs.checkout_ref || github.sha }}" in worker
+assert "cleanup_result: ${{ steps.openai_cleanup.outcome }}" in worker
+assert "cleanup_attempt: ${{ steps.openai_cleanup.outputs.attempt }}" in worker
+assert 'echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"' in worker
+assert "AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ needs.test-openai.outputs.cleanup_attempt }}-openai" in fallback
+assert "RTC_OPENAI_WORKER_ATTEMPT: ${{ needs.test-openai.outputs.cleanup_attempt }}" in fallback
+assert fallback.index("- name: Validate OpenAI worker attempt") < fallback.index("- name: Azure Login")
+validation = fallback.split("- name: Validate OpenAI worker attempt", 1)[1].split("- name:", 1)[0]
+assert 'RTC_OPENAI_WORKER_ATTEMPT > GITHUB_RUN_ATTEMPT' in validation
+assert 'AZURE_RESOURCE_GROUP" != "rrttest-$GITHUB_RUN_ID-$RTC_OPENAI_WORKER_ATTEMPT-openai"' in validation
+confirmation = fallback.split("- name: Confirm OpenAI purge", 1)[1]
+assert 'export GITHUB_RUN_ATTEMPT="$RTC_OPENAI_WORKER_ATTEMPT"' in confirmation
+assert "RTC_OPENAI_RELEASE_CONFIRMED: ${{ needs.test-openai.outputs.cleanup_result == 'success' && 'true' || 'false' }}" in fallback
+assert "RTC_REPO_ROOT: ${{ github.workspace }}" in worker
+assert 'export RTC_RECIPE_PACK_LIBRARY="$RTC_REPO_ROOT/.github/scripts/lib-recipe-packs.sh"' in step
+assert worker.index("Require the CI repository before provisioning") < worker.index("- name: Checkout")
 
 ci = (workflows / "validate-azure-openai-recipes.yaml").read_text()
 assert "pull_request_target:" in ci and "merge_group:" in ci
