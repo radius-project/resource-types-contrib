@@ -15,10 +15,12 @@ gibibytes
 gomod
 IMDS
 MYSQLDB
+Ollama
 oras
 ORAS
 PGDATA
 pgvector
+Qwen
 rrttest
 SLSA
 tmpfs
