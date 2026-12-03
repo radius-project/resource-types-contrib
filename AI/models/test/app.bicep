@@ -1,5 +1,4 @@
 extension radius
-extension models
 
 @description('The ID of your Radius Environment. Set automatically by the rad CLI.')
 param environment string
@@ -20,7 +19,7 @@ resource app 'Radius.Core/applications@2025-08-01-preview' = {
   }
 }
 
-resource model 'models:Radius.AI/models@2025-08-01-preview' = {
+resource model 'Radius.AI/models@2025-08-01-preview' = {
   name: 'model'
   properties: {
     environment: environment

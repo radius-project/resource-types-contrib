@@ -249,10 +249,10 @@ these parameters to `properties.model` and `properties.modelVersion`; the
 Azure pack passes both properties to the AVM deployment. The Resource Type
 defaults remain `gpt-5-mini` and `2025-08-07`. The worker's
 `make build-azure-recipes` step registers the checkout's updated model schema
-and publishes its local `models` Bicep extension before pack deployment. The
-test application uses that extension for the model resource, so compilation
-does not depend on the published Radius extension having the new property.
-This requires Radius v0.60.0 or later.
+before pack deployment. The test application uses `extension radius`, which
+must also include the `modelVersion` property. Building the local model schema
+does not update the published Radius extension. Tests require both the updated
+Radius extension and Radius v0.60.0 or later.
 
 Automated OpenAI test runs purge only accounts verified as owned by that run
 before deleting its resource group. This cleanup does not change manual recipe

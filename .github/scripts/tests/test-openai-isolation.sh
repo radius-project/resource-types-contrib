@@ -182,8 +182,8 @@ import textwrap
 root = pathlib.Path(sys.argv[1])
 workflows = root / ".github/workflows"
 app = (root / "AI/models/test/app.bicep").read_text()
-assert "extension models\n" in app
-assert "resource model 'models:Radius.AI/models@2025-08-01-preview'" in app
+assert re.findall(r"^extension .+$", app, re.M) == ["extension radius"]
+assert "resource model 'Radius.AI/models@2025-08-01-preview'" in app
 assert "param modelName string = 'gpt-5-mini'" in app
 assert "param modelVersion string = '2025-08-07'" in app
 assert re.search(r"^\s+model: modelName$", app, re.M)
