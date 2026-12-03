@@ -13,6 +13,20 @@ Before testing, ensure you have:
 - `jq` installed (also required by the Recipe Pack unit tests)
 - `make` available in your environment
 
+GHCR Bicep extensions require a **released Radius CLI** that uses Bicep **0.45.6
+or newer** with `experimentalFeaturesEnabled.ociEnabled: true`. Check `rad version`;
+installing an older Radius release or using `edge` alone is not compatibility
+evidence. The PostgreSQL app and Azure harness compile with released Radius
+v0.62.0 and its downloaded Bicep 0.46.1. An existing compiler installation may
+still be older: check the actual Bicep version after installing or upgrading Radius.
+
+**Migration merge gates:** both `ghcr.io/radius-project/bicep-types-radius` and
+`ghcr.io/radius-project/bicep-types-aws` must contain anonymously pullable canonical
+`edge` artifacts used by this repository, and restore/compile must pass with a
+verified compatible released Radius CLI. Future release-channel and full-version
+GHCR references require publication through the normal release workflow; this
+consumer change does not require historical tag backfills or add an ACR fallback.
+
 ## Quick Start
 
 ### Offline Discovery Tests
@@ -33,8 +47,9 @@ those builds.
 Create a local Kubernetes cluster with Radius (and Dapr) installed:
 
 ```bash
-# Install Radius CLI (optional: specify version with RAD_VERSION=0.48.0)
+# Install Radius CLI (optionally select a verified compatible release with RAD_VERSION)
 make install-radius-cli
+rad version
 
 # Create kind cluster with Radius configured
 make create-radius-cluster
@@ -55,6 +70,16 @@ This command:
 - Generates a Bicep extension file (`.tgz`)
 - Updates `bicepconfig.json` to reference the extension
 - Enables IntelliSense and validation in your Bicep files
+
+The config updater uses `br:ghcr.io/radius-project/bicep-types-radius:edge` and
+`br:ghcr.io/radius-project/bicep-types-aws:edge` for new configs and enables OCI
+support. Existing legacy ACR Radius/AWS development `latest` references become
+GHCR `edge`. Explicit ACR channel/full-version compatibility pins stay at their
+original registry; select a published GHCR release tag explicitly when upgrading.
+Other settings, experimental flags, and custom extension references are retained;
+published local `*-extension.tgz` files are still merged. To refresh just the
+configuration, run `./.github/scripts/update-bicepconfig.sh` from the repository root.
+Run `make test-bicepconfig` for offline regression tests (no publish or deployment).
 
 The extension package is stored beside its schema. For example,
 `Data/mySqlDatabases/mySqlDatabases.yaml` produces
@@ -168,6 +193,14 @@ seconds before retrying. Retries reuse the same application name and parameters;
 cleanup runs only after the final attempt. Other deployment errors, assertion
 failures, and cleanup failures still fail the test.
 
+The same retry limit and delays apply to
+`AzureContainerInstance/ContainerGroupTransitioning` errors for
+`Microsoft.ContainerInstance/ngroups` when the error confirms that the group is
+still transitioning. A standalone CLI `TraceId:` line with a 32-digit hexadecimal
+ID does not block a retry; spaces and tabs around the ID are allowed. The trace
+ID does not qualify an error for retry. Unknown errors and mixed failures still
+fail without a retry.
+
 The same retry limit and delays apply when `terraform init` fails to download
 a provider package from `releases.hashicorp.com` with `connection reset by peer`.
 This includes errors inside a Radius `RecipeDeploymentFailed` JSON response.
@@ -190,21 +223,48 @@ when model sources, their Kubernetes dependencies, Azure AKS packs, or shared
 test code change. External pull requests require approval for the exact head
 SHA before the job receives Azure credentials.
 
-`nightly-azure-openai-tests.yaml` runs daily at 10:00 UTC and also tests the
-checked-in model pack entry. Release candidates have a separate OpenAI job
-with the same pack coverage. All three use `test-azure-openai.yaml` and the
+For `pull_request_target`, GitHub loads the caller and its local reusable
+workflow from the base branch, even when the worker checks out the PR head.
+A rerun uses the same workflow revision. To test a workflow change before it
+merges, run `validate-azure-openai-recipes.yaml` with `workflow_dispatch` on the
+same-repository PR branch. Azure federated credentials must allow that branch's
+OIDC subject; main-only trust rejects the login before deployment. Do not broaden
+cloud trust to bypass this check. A workflow change on the base branch can still
+be needed for PR validation.
+
+`nightly-azure-openai-tests.yaml` runs daily at 10:00 UTC. CI, nightly, and
+release-candidate OpenAI jobs test the checked-in model pack entry, which uses
+the external AVM account module rather than a local wrapper Recipe.
+All three use `test-azure-openai.yaml` and the
 single shared job concurrency group `azure-openai-test-capacity`. One OpenAI
 test job runs at a time; up to 100 can wait. Other Azure tests do not wait for
 this slot. Cleanup runs before the job releases the slot, with a separate
 fallback cleanup job. A failed cleanup, cancellation, or lost runner can
 leave Azure resources behind.
 
+The shared test helper passes `--parameters modelName=gpt-4.1-mini` and
+`--parameters modelVersion=2025-04-14` to the model test application. Both
+per-recipe and Recipe Pack entry tests use this pair. The application maps
+these parameters to `properties.model` and `properties.modelVersion`; the
+Azure pack passes both properties to the AVM deployment. The Resource Type
+defaults remain `gpt-5-mini` and `2025-08-07`. The worker's
+`make build-azure-recipes` step registers the checkout's updated model schema
+before pack deployment. The test application uses `extension radius`, which
+must also include the `modelVersion` property. Building the local model schema
+does not update the published Radius extension. Tests require both the updated
+Radius extension and Radius v0.60.0 or later.
+
+Automated OpenAI test runs purge only accounts verified as owned by that run
+before deleting its resource group. This cleanup does not change manual recipe
+testing or purge unrelated accounts. Review failed cleanup before assuming that
+account quota is available for another run.
+
 `RTC_OPENAI_TEST_SCOPE=only` selects Azure `AI/models` recipes and model
 entries in checked-in Azure packs. `exclude` omits those tests but retains
 other entries in the same packs. Unset or `all` keeps the full test set;
 other values fail. An OpenAI-only test run fails if no model recipe or pack
 entry is found. Kubernetes-backed client containers and secrets remain in
-the generated OpenAI pack. The model connection and secret assertions do
+the checked-in Azure AKS pack. The model connection and secret assertions do
 not change.
 
 This separation limits concurrent tests; it does not increase Azure quota
@@ -360,6 +420,25 @@ After publishing the updated Recipe and attaching its Recipe Pack, run:
 Use an isolated Environment/resource group/namespace without an existing `postgresql` Deployment or `postgresql-tls` Secret. Pass the Environment name as the second argument if it is not `default`. The runner tests omitted policy, unchanged redeployment, optional, and explicit required with generated certificates, then repeats with an operator certificate. It checks empty-Secret fallback, encrypted TCP without trust enrollment, explicit public-certificate enrollment for verified identity, operator precedence, connection properties, container restart, and manual rotation. Cleanup deletes test-owned certificates, but application deletion must leave the operator Secret intact. Bicep tests also assert `initSql` execution.
 
 The ordinary Azure test path does not create Kubernetes database certificates. For manual database deployments outside this test runner, follow [PostgreSQL Kubernetes TLS](../../Data/postgreSqlDatabases/README.md#kubernetes-tls).
+
+The nightly workflow also sets `RTC_POSTGRES_FEATURE_TESTS=1` for the
+generated Recipes and checked-in packs. This enables live extension,
+server-setting, protected-port, and supported SQL initialization checks.
+See [nightly PostgreSQL checks](../../Data/postgreSqlDatabases/README.md#nightly-settings-and-initialization-checks)
+for the assertions and limits. To run these checks manually after building
+the Recipes and attaching the matching pack:
+
+```bash
+RTC_POSTGRES_FEATURE_TESTS=1 .github/scripts/test-recipe.sh Data/postgreSqlDatabases/recipes/kubernetes/bicep
+RTC_TEST_PLATFORM=azure RTC_POSTGRES_FEATURE_TESTS=1 \
+  make test-recipe-pack-entries PLATFORM_GROUP=azure WORKSPACE=default ENVIRONMENT=default
+```
+
+The Azure command uses the existing capacity preflight and needs the Azure
+subscription, resource group, and credentials described below. It runs live
+pack entry tests, not offline checks. The normal application deletion and
+strict Azure inventory checks still apply. The nightly workflow uses
+checkout-built Recipes; it does not require the new public Recipe tag.
 
 Partial and malformed operator material must produce a failed/restarting certificate init container, a certificate-specific diagnostic, and no ready replicas in a fresh deployment. Tests verify the current Deployment generation and ReplicaSet/Pod ownership; a Pending Pod, image-pull error, or timeout is not certificate-failure evidence. Production retains the normal rollout/provider deadlines. The runner observes failures while deployment is in flight, repairs the test Secret, replaces only the failed Pod to reset backoff, and waits for the original operation to settle before cleanup or any recovery redeploy. It does not require `ProgressDeadlineExceeded` or a prompt Terraform CLI failure. Bicep reports resource submission rather than workload readiness, so its CLI success is never the readiness assertion.
 
@@ -534,6 +613,32 @@ deadline bounds deployment and the existing one-size recovery attempt.
 CI opts in with `RTC_POSTGRES_RECIPE_SELECTION_FILE`. Other per-recipe runs
 keep their existing behavior and do not consume the pack-entry phase's selection
 deadline. Other recipe failures keep their failure status.
+
+After application cleanup, the shared test helper checks Azure resource IDs
+up to six times, with ten seconds between checks. Azure inventory can briefly
+show a resource after deletion completes. The helper must confirm that no new
+IDs remain before it passes the test or tries another size. An inventory error
+fails at once. IDs that remain after the final check also fail the test and are
+reported in the log. The helper does not delete untracked resources.
+
+Nightly and release-candidate generated Bicep recipe tests also set
+`RTC_POSTGRES_RECIPE_SELECTION_FILE`. Both test paths validate the probe-selected
+region, size, SKU, and tier. The selection record does not start a deployment
+deadline while cluster setup or unrelated tests run. Pack-entry tests use their
+step deadline; generated-recipe tests start a fresh 30-minute work deadline.
+An explicit deadline in a selection record is still enforced.
+
+The test log and `azure-test-diagnostics/postgres-test-events.jsonl` record
+`probe-selection-validated`, `mapped-deployment-request`, and `deployment-result`
+events. Each event includes the phase, region, logical size, SKU, tier, timestamp,
+and attempt. Result events include the test helper's return status
+(`0` for success, `42` for a confirmed capacity failure after cleanup).
+Mapped requests describe the size passed to the test harness and its validated
+recipe mapping, not an observed Azure PUT. Failure snapshots in `azure.json`
+also include the SKU name and tier of PostgreSQL servers returned by Azure.
+These are later resource-group snapshots, not proof of an individual request.
+A rejected create can leave no server to inspect. Neither record includes
+passwords, recipe context, or raw deployment parameters.
 
 CI keeps the sanitized selection record in `azure-test-diagnostics` and adds
 the attempt table to the job summary. The job limit is 150 minutes to include
