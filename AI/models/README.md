@@ -13,6 +13,7 @@ Developer documentation is embedded in the resource type definition YAML file an
 | `environment` | string | Required | The Radius Environment ID. Typically set by the `rad` CLI. |
 | `application` | string | Optional | The Radius Application ID. |
 | `model` | string | Optional | The model deployment to provision. Defaults to `gpt-5-mini`. |
+| `modelVersion` | string | Optional | The model version to provision. Defaults to `2025-08-07` for `gpt-5-mini`. Choose a version supported by the selected model and Azure region. |
 | `endpoint` | string | Read only | The base URL used to call the model inference endpoint. Set from the Recipe module's output. |
 | `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource; `secrets.apiKey` is the secret key (delivered via that managed secret, never stored on the resource). |
 
@@ -26,6 +27,37 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 
 Use account module `0.19.3` or later. Earlier versions read the account keys while the model deployment is still provisioning, which can fail with `RequestConflict` ([Azure/bicep-registry-modules#7612](https://github.com/Azure/bicep-registry-modules/issues/7612)).
 
+The Azure Recipe maps `model` and `modelVersion` to the deployment's model name
+and version. The version is not inferred from the model name. If you change
+`model`, also set a supported `modelVersion`.
+
+This mapping requires Radius v0.60.0 or later to apply schema defaults and a
+registered `Radius.AI` namespace that includes `modelVersion`. Register the
+updated namespace before deploying the updated pack, then redeploy existing
+applications to apply the default. The pack does not register Resource Types.
+
 ## Using the resource type
+
+To pass a version at deployment time, declare an application parameter and use
+it in the model resource:
+
+```bicep
+@description('Version of the selected model to provision.')
+param modelVersion string = '2025-08-07'
+
+resource model 'Radius.AI/models@2025-08-01-preview' = {
+  name: 'model'
+  properties: {
+    environment: environment
+    application: app.id
+    model: 'gpt-5-mini'
+    modelVersion: modelVersion
+  }
+}
+```
+
+For example, `rad deploy app.bicep --parameters modelVersion=2025-08-07`
+passes that value to the Recipe. If `modelVersion` is omitted from the resource,
+the schema default keeps the existing `gpt-5-mini` version, `2025-08-07`.
 
 Add a `models` resource to your application and connect a container to it. With Radius control-plane support from `radius-project/radius#12709` and Kubernetes Container Recipe support from `resource-types-contrib#300` or later, one connection named `llm` injects ordinary `CONNECTION_LLM_MODEL` and `CONNECTION_LLM_ENDPOINT` values plus the secret-backed `CONNECTION_LLM_APIKEY`. No second managed-Secret connection is needed on compatible Kubernetes versions. For custom or backward-compatible Kubernetes configuration, `model.properties.secrets.name` remains available as the `secretName` for an explicitly authored `secretKeyRef`. See [`test/app.bicep`](test/app.bicep) for the gradual-adoption example.

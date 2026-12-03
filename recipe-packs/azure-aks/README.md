@@ -85,6 +85,18 @@ still returns only `url` and needs no password.
 
 The `Radius.Data/mySqlDatabases` Recipe preserves the requested MySQL major version. The Resource Type's `8.0` value maps to the Azure module's `8.0.21` version token; `5.7` and `8.4` map directly to the corresponding Azure versions.
 
+### AI model versions
+
+The `Radius.AI/models` Recipe maps the resource's `model` and `modelVersion`
+properties to the Azure deployment. When omitted, they default to `gpt-5-mini`
+and `2025-08-07`. Set both properties when selecting another model; the version
+must be available for that model in the target Azure region.
+
+Register a `Radius.AI` namespace that includes `modelVersion` before deploying
+this pack. Radius v0.60.0 or later applies the schema default when an application
+is deployed again. See the [model resource documentation](../../AI/models/README.md)
+for an application parameter example.
+
 ### MySQL transport policy
 
 The `Radius.Data/mySqlDatabases` Recipe maps the resource's `tls` property onto the flexible server's `require_secure_transport` parameter, so the server rejects connections that do not use TLS unless the application sets `tls: 'optional'`. This relies on the Radius runtime materializing schema defaults into the resource's properties, so applications that omit `tls` still resolve to `required`.

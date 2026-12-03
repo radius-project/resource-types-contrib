@@ -64,7 +64,7 @@ resource azureAksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
               model: {
                 format: 'OpenAI'
                 name: '{{context.resource.properties.model}}'
-                version: '2025-08-07'
+                version: '{{context.resource.properties.modelVersion}}'
               }
               sku: {
                 name: 'GlobalStandard'
