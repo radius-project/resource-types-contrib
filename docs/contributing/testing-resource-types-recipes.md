@@ -217,6 +217,11 @@ this slot. Cleanup runs before the job releases the slot, with a separate
 fallback cleanup job. A failed cleanup, cancellation, or lost runner can
 leave Azure resources behind.
 
+Automated OpenAI test runs purge only accounts verified as owned by that run
+before deleting its resource group. This cleanup does not change manual recipe
+testing or purge unrelated accounts. Review failed cleanup before assuming that
+account quota is available for another run.
+
 `RTC_OPENAI_TEST_SCOPE=only` selects Azure `AI/models` recipes and model
 entries in checked-in Azure packs. `exclude` omits those tests but retains
 other entries in the same packs. Unset or `all` keeps the full test set;
