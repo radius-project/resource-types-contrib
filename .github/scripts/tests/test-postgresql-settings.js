@@ -81,8 +81,9 @@ test('Nightly app and adjacent Azure test harness compile with the current Postg
       '-f', path.join(root, 'Data/postgreSqlDatabases/postgreSqlDatabases.yaml'),
       '--target', path.join(dir, 'postgresql.tgz')]);
     fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
+      experimentalFeaturesEnabled: { ociEnabled: true },
       extensions: {
-        radius: 'br:biceptypes.azurecr.io/radius:latest',
+        radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge',
         postgreSqlDatabases: './postgresql.tgz',
       },
     }));

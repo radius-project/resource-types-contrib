@@ -67,6 +67,9 @@ jobs:
       - name: Run workspace bootstrap tests
         run: make test-workspace-bootstrap
 
+      - name: Run Bicep configuration tests
+        run: make test-bicepconfig
+
       - name: Run resource type extension tests
         run: make test-resource-type-extensions
 
