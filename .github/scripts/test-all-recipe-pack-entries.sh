@@ -81,6 +81,10 @@ skipped=0
 empty_packs=0
 
 skip_reason() {
+    if [[ "$pack_id" == kubernetes-terraform && "$1" == Data/sqlServerDatabases ]]; then
+        echo "requires explicit operator acceptance of the SQL Server license; unattended tests do not supply consent"
+        return 0
+    fi
     case "$1" in
         Compute/containerImages)
             echo "requires a registry-backed test application; tracked by #398"
@@ -200,7 +204,12 @@ for pack_id in "${packs[@]}"; do
             test_args+=("$mysql_test_mode")
         elif [[ "$resource_type_dir" == "Data/postgreSqlDatabases" && "$platform_group" == kubernetes ]]; then
             if [[ -f "$resource_type_dir/test/test-kubernetes.sh" ]]; then
-                test_args+=("verify-postgresql-transport")
+                recipe_kind=bicep
+                entry_body="$(rtc_recipe_pack_entry_body "$template" "Radius.$resource_type_dir")"
+                if grep -qE "^[[:space:]]*kind: 'terraform'[[:space:]]*$" <<<"$entry_body"; then
+                    recipe_kind=terraform
+                fi
+                test_args+=("verify-postgresql-transport" "$recipe_kind")
             else
                 echo "==> Pinned PostgreSQL sources have no transport lifecycle; running the legacy application test."
             fi

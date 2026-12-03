@@ -23,7 +23,7 @@
 # The script does not register or unregister an individual recipe. The active
 # pack must resolve the Resource Type.
 #
-# Usage: ./test-recipe-pack-entry.sh <resource-type-dir> <workspace-name> <environment-name> [test-mode]
+# Usage: ./test-recipe-pack-entry.sh <resource-type-dir> <workspace-name> <environment-name> [test-mode] [recipe-kind]
 # Example: ./test-recipe-pack-entry.sh Data/mySqlDatabases default default connection-only
 # =============================================================================
 
@@ -33,13 +33,14 @@ RESOURCE_TYPE_PATH="${1:-}"
 WORKSPACE_NAME="${2:-}"
 ENVIRONMENT_NAME="${3:-}"
 TEST_MODE="${4:-connection-only}"
+RECIPE_KIND="${5:-bicep}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/lib-recipe-test.sh
 source "$SCRIPT_DIR/lib-recipe-test.sh"
 
 if [[ -z "$RESOURCE_TYPE_PATH" || -z "$WORKSPACE_NAME" || -z "$ENVIRONMENT_NAME" ]]; then
-    echo "Usage: $0 <resource-type-dir> <workspace-name> <environment-name> [test-mode]" >&2
+    echo "Usage: $0 <resource-type-dir> <workspace-name> <environment-name> [test-mode] [recipe-kind]" >&2
     echo "Example: $0 Data/mySqlDatabases default default connection-only" >&2
     exit 1
 fi
@@ -91,7 +92,7 @@ if [[ "$RESOURCE_TYPE" == "Radius.Data/postgreSqlDatabases" && "$TEST_MODE" == "
         exit 1
     fi
     exec "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" \
-        "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" bicep
+        "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" "$RECIPE_KIND"
 elif [[ "$RESOURCE_TYPE" == "Radius.Data/mySqlDatabases" && "$TEST_MODE" == "verify-transport" ]]; then
     for tls_policy in required optional; do
         echo "==> Testing MySQL transport policy: $tls_policy"

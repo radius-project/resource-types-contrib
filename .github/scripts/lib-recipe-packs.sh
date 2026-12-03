@@ -81,7 +81,7 @@ source "$RTC_LIB_RECIPE_PACKS_DIR/lib-namespaces.sh"
 # in this family with that group name.
 rtc_recipe_pack_platform_group() {
     case "$1" in
-        kubernetes)
+        kubernetes | kubernetes-terraform)
             echo "kubernetes"
             ;;
         azure-aks | azure-aci)

@@ -367,6 +367,7 @@ chmod +x "$tmp/bin/rad"
         bash .github/scripts/test-recipe.sh "Data/postgreSqlDatabases/recipes/kubernetes/$kind" isolated
     done
     bash .github/scripts/test-recipe-pack-entry.sh Data/postgreSqlDatabases test-ws isolated verify-postgresql-transport
+    bash .github/scripts/test-recipe-pack-entry.sh Data/postgreSqlDatabases test-ws isolated verify-postgresql-transport terraform
     if LIFECYCLE_STATUS=1 bash .github/scripts/test-recipe-pack-entry.sh \
         Data/postgreSqlDatabases test-ws isolated verify-postgresql-transport; then
         echo "Error: dispatcher ignored the failed PostgreSQL lifecycle." >&2
@@ -386,5 +387,5 @@ rtc_deploy_and_assert_test_app() {
 EOF
     bash .github/scripts/test-recipe.sh Data/postgreSqlDatabases/recipes/kubernetes/bicep isolated
 )
-diff -u <(printf 'test-ws isolated bicep\ntest-ws isolated terraform\ntest-ws isolated bicep\ntest-ws isolated bicep\nlegacy\n') "$DISPATCH_LOG"
+diff -u <(printf 'test-ws isolated bicep\ntest-ws isolated terraform\ntest-ws isolated bicep\ntest-ws isolated terraform\ntest-ws isolated bicep\nlegacy\n') "$DISPATCH_LOG"
 echo "PostgreSQL recipe dispatch tests passed."

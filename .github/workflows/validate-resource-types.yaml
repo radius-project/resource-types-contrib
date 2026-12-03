@@ -176,6 +176,10 @@ jobs:
         if: matrix.recipe == 'terraform'
         run: Compute/containerImages/test/resolve-local-context-test.sh
 
+      - name: Validate Kubernetes Terraform Recipe Pack
+        if: matrix.recipe == 'terraform'
+        run: make test-kubernetes-terraform-pack
+
       # this setups a local k3d cluster for testing purposes, creates workspace, group and  env preview
       - name: Create Radius Cluster
         run: make create-radius-cluster

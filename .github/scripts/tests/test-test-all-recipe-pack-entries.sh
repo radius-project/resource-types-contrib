@@ -346,6 +346,43 @@ if grep -q '^probe-azure-postgres-capacity.sh' "$CALL_LOG"; then
     fail "the Azure PostgreSQL capacity probe must not run for Kubernetes"
 fi
 rm "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
+
+# The opt-in Terraform pack must select the Terraform lifecycle and must never
+# deploy SQL Server with automatic license acceptance.
+mkdir -p "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform"
+cat >"$FIXTURE_ROOT/recipe-packs/kubernetes-terraform/kubernetes-terraform.bicep" <<'EOF'
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'kubernetes-terraform'
+  properties: {
+    recipes: {
+      'Radius.Data/postgreSqlDatabases': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Data/postgreSqlDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Data/sqlServerDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+    }
+  }
+}
+EOF
+touch "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
+: >"$CALL_LOG"
+output="$(run_driver kubernetes kubernetes-ws kubernetes-env)" ||
+    fail "Terraform pack must run without accepting the SQL Server license"
+grep -q '^test-recipe-pack-entry.sh Data/postgreSqlDatabases kubernetes-ws kubernetes-env verify-postgresql-transport terraform$' "$CALL_LOG" ||
+    fail "Terraform pack must select the Terraform PostgreSQL lifecycle"
+grep -q '^test-recipe-pack-entry.sh Data/postgreSqlDatabases kubernetes-ws kubernetes-env verify-postgresql-transport bicep$' "$CALL_LOG" ||
+    fail "default pack must keep the Bicep PostgreSQL lifecycle"
+grep -q 'SKIPPED: Data/sqlServerDatabases.*explicit operator acceptance' <<<"$output" ||
+    fail "SQL Server must have an explicit consent skip"
+if grep -q '^test-recipe-pack-entry.sh Data/sqlServerDatabases' "$CALL_LOG"; then
+    fail "unattended tests must not deploy SQL Server"
+fi
+rm "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform/kubernetes-terraform.bicep"
+rmdir "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform"
+rm "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
 : >"$CALL_LOG"
 run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
     fail "expected legacy pinned PostgreSQL sources to retain the generic test"
