@@ -126,6 +126,16 @@ import textwrap
 
 root = pathlib.Path(sys.argv[1])
 workflows = root / ".github/workflows"
+schema = (root / "AI/models/models.yaml").read_text()
+version_property = re.search(
+    r"^            modelVersion:\n(.*?)(?=^            \w+:|\Z)",
+    schema, re.M | re.S)
+assert version_property, "models must expose modelVersion"
+assert re.search(r"^              type: string$", version_property.group(1), re.M)
+assert re.search(r'^              default: "2025-08-07"$', version_property.group(1), re.M), (
+    "omitting modelVersion must preserve the existing deployment version")
+assert "readOnly:" not in version_property.group(1), "applications must be able to set modelVersion"
+assert "required: [environment]" in schema, "modelVersion must remain optional"
 pack = (root / "recipe-packs/azure-aks/azure-aks.bicep").read_text()
 entry = re.search(r"'Radius\.AI/models': \{(.*?)\n      \}", pack, re.S).group(1)
 for setting in (
@@ -143,7 +153,8 @@ for setting in (
     assert setting in entry, setting
 assert re.search(
     r"deployments: \[\s*\{\s*name: 'chat'\s*model: \{\s*format: 'OpenAI'\s*"
-    r"name: '\{\{context.resource.properties.model\}\}'\s*version: '2025-08-07'\s*\}\s*"
+    r"name: '\{\{context.resource.properties.model\}\}'\s*"
+    r"version: '\{\{context.resource.properties.modelVersion\}\}'\s*\}\s*"
     r"sku: \{\s*name: 'GlobalStandard'\s*capacity: 1\s*\}\s*\}\s*\]", entry)
 assert re.search(
     r"outputs: \{\s*endpoint: 'endpoint'\s*secrets: \{\s*apiKey: 'primaryKey'\s*\}\s*\}", entry)
