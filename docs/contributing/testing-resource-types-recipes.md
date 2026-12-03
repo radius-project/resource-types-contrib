@@ -229,6 +229,17 @@ This separation limits concurrent tests; it does not increase Azure quota
 or guarantee model capacity. Quota errors still fail the OpenAI check.
 No automatic quota retry or alternate model is used.
 
+For PR and nightly tests, set repository variable `RTC_OPENAI_TEST_REGIONS` to
+an ordered, comma-separated list of policy-approved regions. If unset, only
+`AZURE_LOCATION` (default `westus3`) is considered. Before creating the resource
+group, CI selects the first region that lists the fixture's exact model version
+and deployment SKU and has at least one free model quota unit. The CI identity
+needs subscription-level access to read Cognitive Services regional models and
+usages. If no region qualifies or a quota read fails, the check fails. The
+preflight does not reserve capacity: the real deployment must still succeed.
+Release candidates keep `AZURE_LOCATION` and deploy their pinned fixtures
+without consulting quota for the current model.
+
 Run the offline selection and workflow checks with `make test-openai-isolation`.
 These checks do not prove that the live approval gate, Azure OIDC trust, or
 shared concurrency group works. A maintainer must verify these after the new

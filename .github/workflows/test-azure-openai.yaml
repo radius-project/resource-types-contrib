@@ -109,6 +109,17 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: bash .github/scripts/azure-cli-with-refresh.sh --install
 
+      - name: Select a region with OpenAI model quota
+        # Release candidates deploy independently pinned model and pack revisions.
+        if: ${{ !inputs.release_candidate }}
+        timeout-minutes: 5
+        env:
+          RTC_OPENAI_TEST_REGIONS: ${{ vars.RTC_OPENAI_TEST_REGIONS }}
+        run: |
+          set -euo pipefail
+          region=$(bash .github/scripts/select-openai-test-location.sh)
+          echo "AZURE_LOCATION=$region" >> "$GITHUB_ENV"
+
       - name: Create Azure Resource Group
         timeout-minutes: 5
         run: |

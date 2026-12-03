@@ -42,6 +42,40 @@ chmod +x "$FIXTURE/.github/scripts/"*.sh
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+(
+    export AZURE_SUBSCRIPTION_ID=test AZURE_LOCATION=westus3
+    unset RTC_OPENAI_TEST_REGIONS
+    # Exported for the selector's child Bash process.
+    # shellcheck disable=SC2329
+    az() {
+        [[ "$1 $3 $4 $5 $6 $8 $9" == 'cognitiveservices list --subscription test --location --output json' ]] || return 2
+        case "$2/$7" in
+            model/*)
+                local version=2025-08-07
+                [[ "$7" != oldversion ]] || version=2025-01-01
+                jq -n --arg version "$version" '[{kind:"OpenAI", skuName:"S0", model:{
+                    format:"OpenAI", name:"gpt-5-mini", version:$version,
+                    skus:[{name:"GlobalStandard",usageName:"modelQuota"}]}}]'
+                ;;
+            usage/westus3) echo '[{"name":{"value":"modelQuota"},"currentValue":6,"limit":0},
+                                   {"name":{"value":"otherQuota"},"currentValue":0,"limit":10}]' ;;
+            usage/eastus2) echo '[{"name":{"value":"modelQuota"},"currentValue":8,"limit":9}]' ;;
+            usage/missing) echo '[]' ;;
+            *) return 2 ;;
+        esac
+    }
+    export -f az
+    select_region() { bash "$REPO_ROOT/.github/scripts/select-openai-test-location.sh"; }
+    if select_region >"$TEST_ROOT/region" 2>"$TEST_ROOT/error"; then fail "over-limit default region selected"; fi
+    grep -q '0 available quota units; need 1' "$TEST_ROOT/error" || fail "missing quota diagnosis"
+    [[ ! -s "$TEST_ROOT/region" ]] || fail "exhaustion produced a region"
+    [[ "$(RTC_OPENAI_TEST_REGIONS=westus3,oldversion,eastus2 select_region)" == eastus2 ]] ||
+        fail "expected the first configured region with the exact SKU/version and one free unit"
+    for regions in missing,eastus2 denied,eastus2 'east us'; do
+        if RTC_OPENAI_TEST_REGIONS="$regions" select_region; then fail "invalid list or failed read accepted"; fi
+    done
+)
+
 discover() {
     RTC_OPENAI_TEST_SCOPE="$1" RECIPE_PLATFORM_FILTER=azure \
         bash "$FIXTURE/.github/scripts/list-recipe-folders.sh" "$FIXTURE" "${2:-bicep}"
@@ -159,6 +193,11 @@ for filename, job in (
     assert "test-azure-openai.yaml" not in body, filename
 
 worker = (workflows / "test-azure-openai.yaml").read_text()
+selection = worker.split("- name: Select a region with OpenAI model quota", 1)[1].split("- name:", 1)[0]
+assert "if: ${{ !inputs.release_candidate }}" in selection
+assert 'echo "AZURE_LOCATION=$region" >> "$GITHUB_ENV"' in selection
+assert worker.index(selection) < worker.index("- name: Create Azure Resource Group")
+assert "model: 'gpt-5-mini'" in (root / "AI/models/test/app.bicep").read_text()
 assert "group: azure-openai-test-capacity\n" in worker
 assert "cancel-in-progress: false\n      queue: max" in worker
 assert "RTC_OPENAI_TEST_SCOPE: only" in worker
