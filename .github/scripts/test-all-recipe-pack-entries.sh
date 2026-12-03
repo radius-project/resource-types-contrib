@@ -80,21 +80,6 @@ tested=0
 skipped=0
 empty_packs=0
 
-skip_reason() {
-    if [[ "$pack_id" == kubernetes-terraform && "$1" == Data/sqlServerDatabases ]]; then
-        echo "requires explicit operator acceptance of the SQL Server license; unattended tests do not supply consent"
-        return 0
-    fi
-    case "$1" in
-        Compute/containerImages)
-            echo "requires a registry-backed test application; tracked by #398"
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
-
 # Checks a cloud dependency immediately before its entry deploys, so a known
 # provider capacity limit is reported as such instead of as a recipe failure.
 preflight() {
@@ -180,7 +165,7 @@ for pack_id in "${packs[@]}"; do
 
     while IFS= read -r resource_type_dir; do
         [[ -z "$resource_type_dir" ]] && continue
-        if reason="$(skip_reason "$resource_type_dir")"; then
+        if reason="$(rtc_recipe_pack_entry_skip_reason "$pack_id" "$resource_type_dir")"; then
             echo "==> SKIPPED: $resource_type_dir from pack '$pack_id': $reason"
             skipped=$((skipped + 1))
             continue

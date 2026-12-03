@@ -58,6 +58,7 @@ fi
 
 failures=0
 tested=0
+skipped=0
 
 for pack_id in "${packs[@]}"; do
     direct_types="$(rtc_list_direct_module_types "$pack_id")"
@@ -72,6 +73,11 @@ for pack_id in "${packs[@]}"; do
 
     while IFS= read -r resource_type_dir; do
         [[ -z "$resource_type_dir" ]] && continue
+        if reason="$(rtc_recipe_pack_entry_skip_reason "$pack_id" "$resource_type_dir")"; then
+            echo "==> SKIPPED: $resource_type_dir from pack '$pack_id': $reason"
+            skipped=$((skipped + 1))
+            continue
+        fi
         tested=$((tested + 1))
 
         test_args=("$resource_type_dir" "$workspace_name" "$environment_name")
@@ -94,10 +100,10 @@ for pack_id in "${packs[@]}"; do
 done
 
 echo "=============================================================="
-echo "==> Direct-module tests complete: $tested tested, $failures failed"
+echo "==> Direct-module tests complete: $tested tested, $skipped skipped, $failures failed"
 echo "=============================================================="
 
-if [[ "$tested" -eq 0 ]]; then
+if [[ "$tested" -eq 0 && "$skipped" -eq 0 ]]; then
     echo "No direct-module Resource Types with test apps found for platform group '$platform_group'."
 fi
 

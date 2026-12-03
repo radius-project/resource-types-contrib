@@ -10,7 +10,7 @@ databases or messaging services.
 
 - A compatible Radius installation with `Radius.Core/recipePacks`, Terraform
   Recipe support, and the Resource Type schemas used below. Register missing
-  types with `rad resource-type create <schema.yaml>`. The pack does not
+  types with `rad resource-type create -f <schema.yaml>`. The pack does not
   register schemas.
 - A `bicepconfig.json` above this directory that registers the `radius`
   extension. Follow the [existing pack setup](../kubernetes/README.md#prerequisite-bicepconfigjson).
@@ -85,7 +85,8 @@ Review the [Microsoft SQL Server container license terms](https://go.microsoft.c
 before deploying SQL Server. This pack does not accept them for you. Only an
 operator who has accepted them can redeploy the pack with
 `--parameters sqlServerAcceptEula=Y`. Other types do not need this parameter.
-Unattended pack-entry tests skip SQL Server rather than supply consent.
+Unattended pack-entry and direct-module tests skip SQL Server rather than
+supply consent.
 An Environment or resource-level override must not be used to bypass review.
 
 ## Sources and release limits

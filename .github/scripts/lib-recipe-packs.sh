@@ -97,6 +97,22 @@ rtc_recipe_pack_platform_group() {
     esac
 }
 
+# Shared exclusions for unattended pack-entry and direct-module tests.
+rtc_recipe_pack_entry_skip_reason() {
+    if [[ "$1" == kubernetes-terraform && "$2" == Data/sqlServerDatabases ]]; then
+        echo "requires explicit operator acceptance of the SQL Server license; unattended tests do not supply consent"
+        return 0
+    fi
+    case "$2" in
+        Compute/containerImages)
+            echo "requires a registry-backed test application; tracked by #398"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 # Print every distinct platform group across all checked-in packs, one per
 # line, sorted. Used to drive CI matrices without hand-listing groups.
 rtc_list_platform_groups() {
