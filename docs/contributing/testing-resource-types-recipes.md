@@ -242,6 +242,18 @@ this slot. Cleanup runs before the job releases the slot, with a separate
 fallback cleanup job. A failed cleanup, cancellation, or lost runner can
 leave Azure resources behind.
 
+The shared test helper passes `--parameters modelName=gpt-4.1-mini` and
+`--parameters modelVersion=2025-04-14` to the model test application. Both
+per-recipe and Recipe Pack entry tests use this pair. The application maps
+these parameters to `properties.model` and `properties.modelVersion`; the
+Azure pack passes both properties to the AVM deployment. The Resource Type
+defaults remain `gpt-5-mini` and `2025-08-07`. The worker's
+`make build-azure-recipes` step registers the checkout's updated model schema
+and publishes its local `models` Bicep extension before pack deployment. The
+test application uses that extension for the model resource, so compilation
+does not depend on the published Radius extension having the new property.
+This requires Radius v0.60.0 or later.
+
 Automated OpenAI test runs purge only accounts verified as owned by that run
 before deleting its resource group. This cleanup does not change manual recipe
 testing or purge unrelated accounts. Review failed cleanup before assuming that

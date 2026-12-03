@@ -964,6 +964,9 @@ rtc_deploy_and_assert_test_app_once() {
         echo "==> Detected 'password' parameter in test template, auto-generating value"
     fi
     params+=(--parameters "applicationName=$app_name")
+    if [[ "$resource_type" == Radius.AI/models ]]; then
+        params+=(--parameters modelName=gpt-4.1-mini --parameters modelVersion=2025-04-14)
+    fi
     if [[ "$resource_type" == Radius.Data/postgreSqlDatabases &&
         "${RTC_TEST_PLATFORM:-}" == azure && "${RTC_POSTGRES_FEATURE_TESTS:-0}" == 1 ]]; then
         local script_dir feature_params
