@@ -23,19 +23,30 @@ run "generated_password" {
   command = apply
   assert {
     condition = alltrue([
-      for key, value in kubernetes_service_v1.rabbitmq.spec[0].selector :
-      kubernetes_deployment_v1.rabbitmq.spec[0].template[0].metadata[0].labels[key] == value
+      for selector in [
+        kubernetes_service_v1.rabbitmq.spec[0].selector,
+        kubernetes_deployment_v1.rabbitmq.spec[0].selector[0].match_labels
+      ] : alltrue([for key, value in selector : kubernetes_deployment_v1.rabbitmq.spec[0].template[0].metadata[0].labels[key] == value])
     ])
-    error_message = "The Service must select this broker's Pod."
+    error_message = "The Service and Deployment must select this broker's Pod."
   }
   assert {
     condition = alltrue([
       for labels in [
         merge(kubernetes_deployment_v1.rabbitmq.spec[0].template[0].metadata[0].labels, { "radapp.io/resource-type" = "Radius.Data-redisCaches" }),
         merge(kubernetes_deployment_v1.rabbitmq.spec[0].template[0].metadata[0].labels, { "radapp.io/resource-group" = "another-group" })
-      ] : !alltrue([for key, value in kubernetes_service_v1.rabbitmq.spec[0].selector : labels[key] == value])
+        ] : alltrue([
+          for selector in [
+            kubernetes_service_v1.rabbitmq.spec[0].selector,
+            kubernetes_deployment_v1.rabbitmq.spec[0].selector[0].match_labels
+          ] : !alltrue([for key, value in selector : labels[key] == value])
+      ])
     ])
-    error_message = "The Service must reject same-named Pods from other resource types or groups."
+    error_message = "Service and Deployment selectors must reject same-named Pods or orphaned ReplicaSets from other types or groups."
+  }
+  assert {
+    condition     = kubernetes_deployment_v1.rabbitmq.spec[0].template[0].spec[0].container[0].readiness_probe[0].timeout_seconds == 5
+    error_message = "Allow the readiness command five seconds to finish on busy nodes."
   }
   assert {
     condition     = output.result.secrets.password == "fixture-generated-password" && kubernetes_secret_v1.credentials[0].data.password == output.result.secrets.password
@@ -111,8 +122,57 @@ run "null_optional_properties" {
       })
     })
   }
+
   assert {
     condition     = local.username == "radius" && local.queue == "jobs" && !local.supplied_password
     error_message = "Explicit nulls must use the same defaults as omitted optional properties."
+  }
+}
+
+run "name_49_characters" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, {
+        name = join("", [for i in range(49) : "a"])
+        id   = "/planes/radius/local/resourceGroups/test/providers/Radius.Messaging/rabbitMQ/${join("", [for i in range(49) : "a"])}"
+      })
+    })
+  }
+  assert {
+    condition     = length(kubernetes_service_v1.rabbitmq.metadata[0].name) == 63
+    error_message = "A 49-character resource name must fit the Service name limit with the digest."
+  }
+}
+
+run "name_50_characters" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, {
+        name = "${join("", [for i in range(49) : "a"])}a"
+        id   = "/planes/radius/local/resourceGroups/test/providers/Radius.Messaging/rabbitMQ/${join("", [for i in range(49) : "a"])}a"
+      })
+    })
+  }
+  assert {
+    condition     = length(kubernetes_service_v1.rabbitmq.metadata[0].name) == 63
+    error_message = "Truncate the readable prefix of a 50-character name."
+  }
+}
+
+run "same_prefix_distinct_id" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, {
+        name = "${join("", [for i in range(49) : "a"])}b"
+        id   = "/planes/radius/local/resourceGroups/test/providers/Radius.Messaging/rabbitMQ/${join("", [for i in range(49) : "a"])}b"
+      })
+    })
+  }
+  assert {
+    condition     = length(kubernetes_service_v1.rabbitmq.metadata[0].name) == 63 && kubernetes_service_v1.rabbitmq.metadata[0].name != split(".", run.name_50_characters.result.values.host)[0]
+    error_message = "Hash the full ID so truncated prefixes do not cause Service name collisions."
   }
 }

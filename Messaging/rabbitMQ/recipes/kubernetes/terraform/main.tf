@@ -14,7 +14,7 @@ terraform {
 
 locals {
   resource_name     = var.context.resource.name
-  unique_name       = "${local.resource_name}-${substr(sha256(var.context.resource.id), 0, 13)}"
+  unique_name       = "${substr(local.resource_name, 0, 49)}-${substr(sha256(var.context.resource.id), 0, 13)}"
   application_name  = var.context.application != null ? var.context.application.name : ""
   environment_name  = var.context.environment != null ? var.context.environment.name : ""
   namespace         = var.context.runtime.kubernetes.namespace
@@ -87,7 +87,11 @@ resource "kubernetes_deployment_v1" "rabbitmq" {
       type = "Recreate"
     }
     selector {
-      match_labels = { "radapp.io/resource" = local.resource_name }
+      match_labels = {
+        "radapp.io/resource"       = local.resource_name
+        "radapp.io/resource-type"  = local.labels["radapp.io/resource-type"]
+        "radapp.io/resource-group" = local.labels["radapp.io/resource-group"]
+      }
     }
     template {
       metadata {
@@ -105,7 +109,8 @@ resource "kubernetes_deployment_v1" "rabbitmq" {
           # Kubelet must leave shell substitutions intact.
           command = ["sh", "-c", replace(<<-SCRIPT
             set -eu
-            HASH=$(rabbitmqctl hash_password "$RABBITMQ_PASSWORD" | tail -n1 | tr -d '[:space:]')
+            RAW_HASH=$(rabbitmqctl hash_password "$RABBITMQ_PASSWORD")
+            HASH=$(printf '%s\n' "$RAW_HASH" | tail -n1 | tr -d '[:space:]')
             test -n "$HASH"
             sed "s|\"password_hash\":\"\"|\"password_hash\":\"$HASH\"|" /etc/rabbitmq/bootstrap/definitions.json > /etc/rabbitmq/definitions/definitions.json
           SCRIPT
@@ -141,6 +146,7 @@ resource "kubernetes_deployment_v1" "rabbitmq" {
             }
             initial_delay_seconds = 10
             period_seconds        = 10
+            timeout_seconds       = 5
           }
           volume_mount {
             name       = "definitions"

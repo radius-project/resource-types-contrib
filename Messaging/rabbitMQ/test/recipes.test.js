@@ -20,8 +20,10 @@ test('Bicep keeps both credential contracts, queue JSON, and namespace ownership
     fs.writeFileSync(path.join(dir, 'recipe.bicep'), fs.readFileSync(
       path.join(recipes, 'bicep/kubernetes-rabbitmq.bicep'), 'utf8').replace('@secure()\n', '').replace('@secure()\r\n', ''));
     const definitionHashes = new Set();
-    for (const mode of ['defaults', 'supplied', 'nulls']) {
+    const longNames = new Set();
+    for (const mode of ['defaults', 'supplied', 'nulls', 'long49', 'long50a', 'long50b']) {
       const supplied = mode === 'supplied';
+      const name = mode.startsWith('long') ? 'a'.repeat(49) + (mode === 'long49' ? '' : mode.endsWith('a') ? 'a' : 'b') : 'broker';
       fs.writeFileSync(path.join(dir, 'test.bicepparam'), `using './recipe.bicep'
 param generatedPassword = 'fixture-password'
 param context = {
@@ -29,8 +31,8 @@ param context = {
   environment: null
   runtime: { kubernetes: { namespace: 'rabbitmq-fixture' } }
   resource: {
-    id: '/planes/radius/local/resourceGroups/test/providers/Radius.Messaging/rabbitMQ/broker'
-    name: 'broker'
+    id: '/planes/radius/local/resourceGroups/test/providers/Radius.Messaging/rabbitMQ/${name}'
+    name: '${name}'
     type: 'Radius.Messaging/rabbitMQ'
     properties: {
       ${supplied ? `username: 'user"\\\\\\n$(HOSTNAME)'\nqueue: 'queue"\\\\\\n$(HOSTNAME)'\npassword: '/planes/radius/local/resourceGroups/test/providers/Radius.Security/secrets/existing'` : mode === 'nulls' ? 'username: null\nqueue: null\npassword: null' : ''}
@@ -50,6 +52,8 @@ param context = {
       const deployment = resource('apps/Deployment@v1') || resource('apps/Deployment');
       const pod = deployment.properties.spec.template.spec;
       const service = resource('core/Service@v1') || resource('core/Service');
+      assert.ok(service.properties.metadata.name.length <= 63, 'Service names must fit the DNS label limit');
+      if (mode.startsWith('long')) longNames.add(service.properties.metadata.name);
       const podLabels = deployment.properties.spec.template.metadata.labels;
       const selector = service.properties.spec.selector;
       const matches = labels => Object.entries(selector).every(([key, value]) => labels[key] === value);
@@ -61,16 +65,18 @@ param context = {
       definitionHashes.add(deployment.properties.spec.template.metadata.annotations['radapp.io/definitions-hash']);
       assert.equal(deployment.properties.spec.strategy.type, 'Recreate');
       assert.deepEqual(pod.containers[0].readinessProbe.exec.command, ['rabbitmq-diagnostics', '-q', 'check_running']);
+      assert.equal(pod.containers[0].readinessProbe.timeoutSeconds, 5);
       const secret = resource('core/Secret@v1') || resource('core/Secret');
       assert.equal(Boolean(secret), !supplied);
       assert.equal(pod.initContainers[0].env[0].valueFrom.secretKeyRef.name, supplied ? 'existing' : secret.properties.metadata.name);
       for (const r of resources) assert.equal(r.properties.metadata.namespace, 'rabbitmq-fixture');
       const script = pod.initContainers[0].command[2];
-      assert.ok(script.includes('HASH=$$(rabbitmqctl'));
+      assert.ok(script.includes('RAW_HASH=$$(rabbitmqctl'));
       checkScript(dir, script.replaceAll('$$', '$'), config.properties.data['definitions.json']);
     }
     assert.equal(definitionHashes.size, 2, 'Changed definitions must restart the broker; omitted and null properties use the same defaults');
     assert.ok(!definitionHashes.has(undefined));
+    assert.equal(longNames.size, 3, 'Hash the full ID so names with a common truncated prefix remain distinct');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -95,7 +101,7 @@ function checkScript(dir, script, definitions) {
   assert.deepEqual(actual, expected);
   fs.rmSync(output);
   const failedHash = spawnSync('bash', ['-c',
-    `rabbitmqctl() { return 1; }; export -f rabbitmqctl; source "$1"`, 'test', shellPath(scriptFile)],
+    `rabbitmqctl() { printf '%s\\n' 'hash generation failed'; return 1; }; export -f rabbitmqctl; source "$1"`, 'test', shellPath(scriptFile)],
   { encoding: 'utf8', env: { ...process.env, RABBITMQ_PASSWORD: 'fixture-only' } });
   assert.notEqual(failedHash.status, 0, 'Hash generation failure must stop initialization');
   assert.equal(fs.existsSync(output), false, 'Do not write a definitions file with an empty password hash');

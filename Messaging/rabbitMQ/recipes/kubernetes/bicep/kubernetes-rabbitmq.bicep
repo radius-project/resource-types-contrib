@@ -18,7 +18,7 @@ param generatedPassword string = newGuid()
 var resourceName = context.resource.name
 // A unique per-resource name so two rabbitMQ resources that share a display name
 // (or the same name across recreates) never collide on their Kubernetes objects.
-var uniqueName = '${resourceName}-${uniqueString(context.resource.id)}'
+var uniqueName = '${take(resourceName, 49)}-${uniqueString(context.resource.id)}'
 var applicationName = context.application != null ? context.application.name : ''
 var environmentName = context.environment != null ? context.environment.name : ''
 var resourceGroupName = split(context.resource.id, '/')[5]
@@ -92,8 +92,9 @@ resource fallbackCredentials 'core/Secret@v1' = if (!usesSuppliedPassword) {
 //
 // Point the broker at a definitions file (written by the init container below) so it
 // imports the vhost, user, permissions, and the pre-provisioned queue on boot. The
-// file lives in a shared emptyDir; this ConfigMap only carries the small conf.d
-// snippet that enables the import.
+// hashed file lives in a shared emptyDir. This ConfigMap holds the conf.d import
+// snippet and the bootstrap JSON with an empty password_hash. The init container
+// reads the password from a Secret and writes the filled JSON only to emptyDir.
 //////////////////////////////////////////
 
 resource brokerConfig 'core/ConfigMap@v1' = {
@@ -158,7 +159,7 @@ resource rabbitmq 'apps/Deployment@v1' = {
               'sh'
               '-c'
               // Escape dollars for kubelet before the shell expands them.
-              replace('set -eu\nHASH=$(rabbitmqctl hash_password "$RABBITMQ_PASSWORD" | tail -n1 | tr -d \'[:space:]\')\ntest -n "$HASH"\nsed "s|\\"password_hash\\":\\"\\"|\\"password_hash\\":\\"$HASH\\"|" /etc/rabbitmq/bootstrap/definitions.json > /etc/rabbitmq/definitions/definitions.json', '$', '$$')
+              replace('set -eu\nRAW_HASH=$(rabbitmqctl hash_password "$RABBITMQ_PASSWORD")\nHASH=$(printf \'%s\\n\' "$RAW_HASH" | tail -n1 | tr -d \'[:space:]\')\ntest -n "$HASH"\nsed "s|\\"password_hash\\":\\"\\"|\\"password_hash\\":\\"$HASH\\"|" /etc/rabbitmq/bootstrap/definitions.json > /etc/rabbitmq/definitions/definitions.json', '$', '$$')
             ]
             env: [
               {
@@ -204,6 +205,7 @@ resource rabbitmq 'apps/Deployment@v1' = {
               }
               initialDelaySeconds: 10
               periodSeconds: 10
+              timeoutSeconds: 5
             }
             volumeMounts: [
               {

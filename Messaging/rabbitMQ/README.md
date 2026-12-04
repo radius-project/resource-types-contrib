@@ -68,16 +68,82 @@ the default Recipe Pack are maintained separately.
 
 Run these commands from the repository root. They require Node.js, the Radius
 Bicep compiler, Bash, ShellCheck, and Terraform 1.7 or later. Mock tests do not
-contact a cluster.
+contact a cluster. Run Terraform in a temporary module copy. The local build
+script archives the whole source directory; an in-place `terraform init` would
+include provider binaries and can exceed the ConfigMap size limit.
 
-```shell
-node --test Messaging/rabbitMQ/test/recipes.test.js
-terraform -chdir=Messaging/rabbitMQ/recipes/kubernetes/terraform init -backend=false
-terraform -chdir=Messaging/rabbitMQ/recipes/kubernetes/terraform validate
-terraform -chdir=Messaging/rabbitMQ/recipes/kubernetes/terraform test
+```bash
+(
+  set -euo pipefail
+  node --test Messaging/rabbitMQ/test/recipes.test.js
+  module=$(mktemp -d)
+  trap 'rm -rf -- "$module"' EXIT
+  cp -R Messaging/rabbitMQ/recipes/kubernetes/terraform/. "$module/"
+  cd "$module"
+  terraform init -backend=false -input=false
+  terraform fmt -check -recursive
+  terraform validate
+  terraform test
+)
 ```
 
-For deployment checks, use a dedicated test Environment and namespace. Build
-each recipe with the documented `make build-bicep-recipe` or
-`make build-terraform-recipe` command, then run `make test-recipe` with that
-recipe path. Do not run these deployment commands against a shared cluster.
+### Deployment checks
+
+Use an existing, dedicated preview Environment and its configured namespace.
+Do not run these commands against a shared cluster or change the Environment's
+namespace. The local registry and Terraform module server must already be set up
+as described in the [testing guide](../../docs/contributing/testing-resource-types-recipes.md).
+The selected kubectl context must point to the dedicated cluster, and the Radius
+workspace's default resource group must match `group` below.
+
+Run the following in Bash from the repository root, once with `kind=bicep` and
+then with `kind=terraform`. Set `workspace`, `environment`, and `group` to the
+dedicated test scope. Build all Kubernetes recipes so that the generated pack
+also has the Container and Secret recipes used by the existing test app.
+
+```bash
+set -euo pipefail
+export RADIUS_PREVIEW=true
+kind=bicep # Repeat with terraform.
+workspace=rabbitmq-test
+environment=rabbitmq-test
+group=rabbitmq-test
+pack="rabbitmq-${kind}-test"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+
+rad workspace switch "$workspace"
+RECIPE_PLATFORM_FILTER=kubernetes make build-kubernetes-recipes
+RECIPE_PLATFORM_FILTER=kubernetes bash .github/scripts/generate-recipe-pack.sh \
+  "$PWD" "$pack" "$scratch/pack.bicep"
+jq '{extensions: {radius: .extensions.radius}}' bicepconfig.json > "$scratch/bicepconfig.json"
+# The generator chooses Terraform when the pack name contains "terraform".
+rad deploy "$scratch/pack.bicep" --workspace "$workspace" --group "$group" \
+  --environment "$environment"
+rad env update "$environment" --preview --workspace "$workspace" --group "$group" \
+  --recipe-packs "$pack"
+rad env show "$environment" --preview --workspace "$workspace" --group "$group" -o json
+rad recipe-pack show "$pack" --workspace "$workspace" --group "$group" -o json
+```
+
+Before running the test, inspect the two `show` results. The Environment
+must reference only the selected test pack. Its `Radius.Messaging/rabbitMQ`
+entry must have the selected `kind` and the matching local source:
+
+| Kind | Expected RabbitMQ source |
+| --- | --- |
+| Bicep | `reciperegistry:5000/radius-recipes/messaging/rabbitmq/kubernetes/bicep/kubernetes-rabbitmq:latest` |
+| Terraform | `http://tf-module-server.radius-test-tf-module-server.svc.cluster.local/rabbitMQ-kubernetes.zip` |
+
+Stop if the source differs. A recipe directory argument alone does not select
+which implementation Radius deploys. After this check, run:
+
+```bash
+RADIUS_WORKSPACE_OVERRIDE="$workspace" bash .github/scripts/test-recipe.sh \
+  "Messaging/rabbitMQ/recipes/kubernetes/$kind" "$environment"
+```
+
+The script reuses `test/app.bicep`;
+there is no separate app for either language. Check the broker's readiness on
+a constrained test node as part of live validation; the CLI probe has a
+five-second timeout in both recipes.
