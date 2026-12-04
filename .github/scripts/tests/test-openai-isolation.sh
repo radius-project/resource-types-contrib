@@ -116,6 +116,61 @@ fi
 grep -q 'Error: no OpenAI recipes found to test.' "$TEST_ROOT/error" ||
     fail "empty OpenAI scope needs an explicit error"
 
+# Exercise the real runners and shared helper, replacing only external commands.
+cp "$REPO_ROOT/.github/scripts/"{test-recipe,test-recipe-pack-entry,lib-recipe-test}.sh \
+    "$FIXTURE/.github/scripts/"
+mkdir -p "$FIXTURE/AI/models/test" "$FIXTURE/Data/unrelated/test" "$TEST_ROOT/bin"
+cp "$REPO_ROOT/AI/models/test/app.bicep" "$FIXTURE/AI/models/test/app.bicep"
+printf 'param applicationName string\n' >"$FIXTURE/Data/unrelated/test/app.bicep"
+cat >"$TEST_ROOT/bin/rad" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+case "$1 $2" in
+    "workspace switch"|"app delete") ;;
+    "env show") echo '{"id":"/envs/test","properties":{"providers":{"kubernetes":{"namespace":"test-ns"}}}}' ;;
+    "deploy "*)
+        printf '%s\0' "$@" >>"$CALL_LOG"
+        ;;
+    *) echo "Unexpected rad command: $*" >&2; exit 99 ;;
+esac
+EOF
+cat >"$TEST_ROOT/bin/kubectl" <<'EOF'
+#!/bin/bash
+[[ "$1" == delete && "$*" == *"test-ns"* ]] || exit 99
+EOF
+chmod +x "$TEST_ROOT/bin/"*
+for runner in pack recipe; do
+    for resource_type in AI/models Data/unrelated; do
+        : >"$CALL_LOG"
+        (
+            cd "$FIXTURE"
+            export PATH="$TEST_ROOT/bin:$PATH"
+            export GITHUB_ACTIONS=false RTC_TEST_PLATFORM=azure
+            unset AZURE_RESOURCE_GROUP RTC_PURGE_OPENAI_ACCOUNTS RTC_AZURE_TEST_STEP_DEADLINE_EPOCH
+            if [[ "$runner" == pack ]]; then
+                bash .github/scripts/test-recipe-pack-entry.sh "$resource_type" default default
+            else
+                bash .github/scripts/test-recipe.sh "$resource_type/recipes/azure/bicep"
+            fi
+        ) >"$TEST_ROOT/output" 2>&1 || { cat "$TEST_ROOT/output" >&2; fail "$runner $resource_type"; }
+        python3 - "$CALL_LOG" "$resource_type" <<'PY'
+import pathlib
+import sys
+
+args = pathlib.Path(sys.argv[1]).read_bytes().decode().rstrip("\0").split("\0")
+assert args[:2] == ["deploy", f"{sys.argv[2]}/test/app.bicep"], args
+assert args.count("deploy") == 1, args
+parameters = [args[i + 1] for i, arg in enumerate(args) if arg == "--parameters"]
+assert len([p for p in parameters if p.startswith("applicationName=")]) == 1, args
+if sys.argv[2] == "AI/models":
+    assert len(parameters) == 3, args
+    assert parameters[1:] == ["modelName=gpt-4.1-mini", "modelVersion=2025-04-14"], args
+else:
+    assert len(parameters) == 1, args
+PY
+    done
+done
+
 python3 - "$REPO_ROOT" <<'PY'
 import os
 import pathlib
@@ -126,6 +181,23 @@ import textwrap
 
 root = pathlib.Path(sys.argv[1])
 workflows = root / ".github/workflows"
+app = (root / "AI/models/test/app.bicep").read_text()
+assert re.findall(r"^extension .+$", app, re.M) == ["extension radius"]
+assert "resource model 'Radius.AI/models@2025-08-01-preview'" in app
+assert "param modelName string = 'gpt-5-mini'" in app
+assert "param modelVersion string = '2025-08-07'" in app
+assert re.search(r"^\s+model: modelName$", app, re.M)
+assert re.search(r"^\s+modelVersion: modelVersion$", app, re.M)
+schema = (root / "AI/models/models.yaml").read_text()
+version_property = re.search(
+    r"^            modelVersion:\n(.*?)(?=^            \w+:|\Z)",
+    schema, re.M | re.S)
+assert version_property, "models must expose modelVersion"
+assert re.search(r"^              type: string$", version_property.group(1), re.M)
+assert re.search(r'^              default: "2025-08-07"$', version_property.group(1), re.M), (
+    "omitting modelVersion must preserve the existing deployment version")
+assert "readOnly:" not in version_property.group(1), "applications must be able to set modelVersion"
+assert "required: [environment]" in schema, "modelVersion must remain optional"
 pack = (root / "recipe-packs/azure-aks/azure-aks.bicep").read_text()
 entry = re.search(r"'Radius\.AI/models': \{(.*?)\n      \}", pack, re.S).group(1)
 for setting in (
@@ -143,7 +215,8 @@ for setting in (
     assert setting in entry, setting
 assert re.search(
     r"deployments: \[\s*\{\s*name: 'chat'\s*model: \{\s*format: 'OpenAI'\s*"
-    r"name: '\{\{context.resource.properties.model\}\}'\s*version: '2025-08-07'\s*\}\s*"
+    r"name: '\{\{context.resource.properties.model\}\}'\s*"
+    r"version: '\{\{context.resource.properties.modelVersion\}\}'\s*\}\s*"
     r"sku: \{\s*name: 'GlobalStandard'\s*capacity: 1\s*\}\s*\}\s*\]", entry)
 assert re.search(
     r"outputs: \{\s*endpoint: 'endpoint'\s*secrets: \{\s*apiKey: 'primaryKey'\s*\}\s*\}", entry)
@@ -164,6 +237,7 @@ assert "cancel-in-progress: false\n      queue: max" in worker
 assert "RTC_OPENAI_TEST_SCOPE: only" in worker
 assert "RTC_ACI_TEST_SCOPE: exclude" in worker
 assert "make build-azure-recipes" in worker
+assert worker.index("make build-azure-recipes") < worker.index("- name: Deploy checked-in OpenAI Recipe Pack")
 assert "test_checked_in_pack" not in worker
 assert "Test generated OpenAI Bicep recipe" not in worker
 deploy = worker.split("- name: Deploy checked-in OpenAI Recipe Pack", 1)[1].split("- name:", 1)[0]
@@ -171,7 +245,8 @@ assert "if:" not in deploy, "every OpenAI run must deploy the checked-in pack"
 assert "RECIPE_PACK_USE_LOCAL_RECIPES: ${{ !inputs.release_candidate && 'true' || 'false' }}" in worker
 step = worker.split("- name: Test checked-in OpenAI Recipe Pack entry", 1)[1].split("- name:", 1)[0]
 assert "if: steps.pack_deploy.outcome == 'success'" in step
-assert "make test-recipe-pack-entries PLATFORM_GROUP=azure" in step
+assert 'bash "$RTC_OPENAI_SCRIPTS_DIR/test-all-recipe-pack-entries.sh"' in step
+assert 'bash "$RTC_OPENAI_SCRIPTS_DIR/cleanup-openai-accounts.sh" true begin' in step
 assert "continue-on-error:" not in step
 assert "RTC_AZURE_TEST_STEP_DEADLINE_EPOCH" in step
 report = worker.split("- name: Report OpenAI test failures", 1)[1].split("- name:", 1)[0]
@@ -184,12 +259,43 @@ for deploy_outcome in ("success", "failure", "cancelled", "skipped"):
                  "PACK_TEST_OUTCOME": test_outcome})
         assert (result.returncode == 0) == (deploy_outcome == test_outcome == "success"), (
             deploy_outcome, test_outcome, result.stdout, result.stderr)
-assert re.search(r"name: Release OpenAI capacity.*?if: always\(\).*?run: make cleanup-azure-resources",
+assert re.search(r'name: Release OpenAI capacity.*?if: always\(\).*?bash "\$RTC_OPENAI_SCRIPTS_DIR/cleanup-azure-resources.sh"',
                  worker, re.S)
 assert "cleanup-openai-resources:" in worker
 fallback = worker.split("  cleanup-openai-resources:", 1)[1]
 assert "inputs.checkout_ref" not in fallback
 assert "if: always()" in fallback
+assert worker.count("RTC_PURGE_OPENAI_ACCOUNTS: \"true\"") == 2
+assert worker.count("AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'westus3' }}") == 2
+for tag in ("rtcRepository=$GITHUB_REPOSITORY", "rtcRunId=$GITHUB_RUN_ID",
+            "rtcRunAttempt=$GITHUB_RUN_ATTEMPT", "rtcPurpose=azure-openai-test"):
+    assert tag in worker, tag
+assert "Refusing to claim an existing or unverified resource group." in worker
+assert worker.index("Release OpenAI capacity") < worker.index("\n  cleanup-openai-resources:")
+assert worker.count("\n  cleanup-") == 1, "do not add a separate purge job"
+assert "timeout-minutes: 30" in worker.split("- name: Release OpenAI capacity", 1)[1].split(
+    "\n  cleanup-openai-resources:", 1)[0]
+assert "timeout-minutes: 35" in fallback.split("    steps:", 1)[0]
+assert "timeout-minutes: 30" in fallback.split("- name: Confirm OpenAI purge", 1)[1]
+assert "bash .github/scripts/cleanup-azure-resources.sh" in fallback
+assert worker.count("ref: ${{ github.workflow_sha }}") == 2
+assert "path: .openai-workflow" in worker
+assert "ref: ${{ inputs.checkout_ref || github.sha }}" in worker
+assert "cleanup_result: ${{ steps.openai_cleanup.outcome }}" in worker
+assert "cleanup_attempt: ${{ steps.openai_cleanup.outputs.attempt }}" in worker
+assert 'echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"' in worker
+assert "AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ needs.test-openai.outputs.cleanup_attempt }}-openai" in fallback
+assert "RTC_OPENAI_WORKER_ATTEMPT: ${{ needs.test-openai.outputs.cleanup_attempt }}" in fallback
+assert fallback.index("- name: Validate OpenAI worker attempt") < fallback.index("- name: Azure Login")
+validation = fallback.split("- name: Validate OpenAI worker attempt", 1)[1].split("- name:", 1)[0]
+assert 'RTC_OPENAI_WORKER_ATTEMPT > GITHUB_RUN_ATTEMPT' in validation
+assert 'AZURE_RESOURCE_GROUP" != "rrttest-$GITHUB_RUN_ID-$RTC_OPENAI_WORKER_ATTEMPT-openai"' in validation
+confirmation = fallback.split("- name: Confirm OpenAI purge", 1)[1]
+assert 'export GITHUB_RUN_ATTEMPT="$RTC_OPENAI_WORKER_ATTEMPT"' in confirmation
+assert "RTC_OPENAI_RELEASE_CONFIRMED: ${{ needs.test-openai.outputs.cleanup_result == 'success' && 'true' || 'false' }}" in fallback
+assert "RTC_REPO_ROOT: ${{ github.workspace }}" in worker
+assert 'export RTC_RECIPE_PACK_LIBRARY="$RTC_REPO_ROOT/.github/scripts/lib-recipe-packs.sh"' in step
+assert worker.index("Require the CI repository before provisioning") < worker.index("- name: Checkout")
 
 ci = (workflows / "validate-azure-openai-recipes.yaml").read_text()
 assert "pull_request_target:" in ci and "merge_group:" in ci

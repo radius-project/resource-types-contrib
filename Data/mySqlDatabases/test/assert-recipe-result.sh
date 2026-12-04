@@ -31,8 +31,10 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 cp "$AWS_RECIPE_PATH" "$WORK_DIR/recipe.bicep"
 cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "aws": "br:biceptypes.azurecr.io/aws:latest"
+    "aws": "br:ghcr.io/radius-project/bicep-types-aws:edge",
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge"
   }
 }
 EOF
@@ -47,29 +49,162 @@ jq -e '
   ([.. | objects | keys[]] | index("password") == null)
 ' <<<"$AWS_TEMPLATE" >/dev/null
 
-# Radius resource IDs repeat across installations, so AWS names must also hash
-# the cluster and the Environment's Kubernetes namespace.
-jq -e '
-  (.variables.namespace | contains("runtime") and contains("kubernetes") and contains("namespace")) and
-  (.variables.name | contains("eksClusterName") and contains("variables('"'"'namespace'"'"')") and contains(".resource.id"))
-' <<<"$AWS_TEMPLATE" >/dev/null ||
-    { echo "AWS MySQL Recipe names must hash the cluster, namespace, and resource ID" >&2; exit 1; }
+# `bicep snapshot` needs a value for every required parameter, so give each
+# one that the samples below don't set a placeholder that its decorators
+# allow. Otherwise a new Recipe parameter would stop the snapshot before the
+# pack check runs.
+PLACEHOLDER_PARAMS="$(jq -r --arg q "'" '
+  def bicep_literal:
+    if type == "string" then
+      $q + (gsub("\\\\"; "\\\\") | gsub($q; "\\" + $q) | gsub("\\$\\{"; "\\${")
+        | gsub("\n"; "\\n") | gsub("\r"; "\\r") | gsub("\t"; "\\t")) + $q
+    elif type == "object" then "{ " + (to_entries | map((.key | bicep_literal) + ": " + (.value | bicep_literal)) | join(", ")) + " }"
+    elif type == "array" then "[" + (map(bicep_literal) | join(", ")) + "]"
+    else tojson end;
+  def unsupported: error("Add a sample value for the Recipe parameter \(.) to assert-recipe-result.sh");
+  .parameters | del(.context, .eksClusterName, .subnetIds) | to_entries[]
+  | select((.value | has("defaultValue") | not) and .value.nullable != true)
+  | .key as $name | .value as $param | ($param.type // "" | ascii_downcase) as $type
+  | if $type == "array" then
+      # For an array, allowedValues lists the allowed elements.
+      if ($param.minLength // 0) == 0 then []
+      elif $param.allowedValues then [range($param.minLength) | $param.allowedValues[0]]
+      else $name | unsupported end
+    elif $param.allowedValues then $param.allowedValues[0]
+    elif $type == "string" or $type == "securestring" then "x" * ([$param.minLength // 1, 1] | max)
+    elif $type == "int" then $param.minValue // ([$param.maxValue // 1, 1] | min)
+    elif $type == "bool" then false
+    elif ($type == "object" or $type == "secureobject") and ($param | has("properties") or has("discriminator") | not) then {}
+    else $name | unsupported
+    end
+  | "param \($name) = \(bicep_literal)"
+' <<<"$AWS_TEMPLATE")"
 
-# AWS can't change a parameter group's family, so its name must include the
-# version. Otherwise a group left by a failed deploy blocks other versions.
-# RDS allows only letters, digits, and hyphens, so drop the dot.
-jq -e \
-  --arg pg "[format('{0}-{1}', variables('name'), replace(variables('version'), '.', ''))]" \
-  --arg ref "[variables('parameterGroupName')]" '
-  .variables.parameterGroupName == $pg and
-  (.resources.parameterGroup.properties | .alias == $ref and .properties.DBParameterGroupName == $ref)
-' <<<"$AWS_TEMPLATE" >/dev/null ||
-    { echo "AWS MySQL Recipe parameter group name must end with the version without the dot" >&2; exit 1; }
+# Check names by evaluating the Recipe for sample inputs, so the checks hold
+# however the Bicep is written. Prints the AWS resources that a deploy would
+# send, keyed by resource type. An optional fifth argument sets
+# allocatedStorage.
+aws_resources() {
+    local cluster="$1" namespace="$2" resource_id="$3" version="$4" storage="${5:-}"
+    cat >"$WORK_DIR/recipe.bicepparam" <<EOF
+using './recipe.bicep'
+param context = {
+  application: null
+  environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test' }
+  runtime: { kubernetes: { namespace: '$namespace' } }
+  resource: {
+    id: '$resource_id'
+    name: 'db'
+    properties: { username: 'admin1', password: 'Passw0rd123', version: '$version' }
+  }
+}
+param eksClusterName = '$cluster'
+param subnetIds = 'subnet-0abc,subnet-0def'
+$PLACEHOLDER_PARAMS
+EOF
+    [[ -z "$storage" ]] || echo "param allocatedStorage = $storage" >>"$WORK_DIR/recipe.bicepparam"
+    # Command substitutions don't inherit set -e, so return on failure instead
+    # of reading the previous sample's snapshot.
+    rm -f "$WORK_DIR/recipe.snapshot.json"
+    "$BICEP" snapshot "$WORK_DIR/recipe.bicepparam" --mode Overwrite >/dev/null || return 1
+    jq -c '.predictedResources | map({key: (.type | sub("@.*$"; "")), value: .properties}) | from_entries' \
+        "$WORK_DIR/recipe.snapshot.json"
+}
+
+# Prints the DB instance name after checking that the subnet group and the
+# parameter group are named after it and that the DB instance uses both. The
+# parameter group name ends with the version without the dot.
+aws_name() {
+    local resources name pg
+    resources="$(aws_resources "$@")" || return 1
+    name="$(jq -r '."AWS.RDS/DBInstance".properties.DBInstanceIdentifier' <<<"$resources")" || return 1
+    pg="$name-${4//./}"
+    if ! jq -e --arg name "$name" --arg pg "$pg" '
+      (."AWS.RDS/DBInstance" | .alias == $name and .properties.DBSubnetGroupName == $name and .properties.DBParameterGroupName == $pg) and
+      (."AWS.RDS/DBSubnetGroup" | .alias == $name and .properties.DBSubnetGroupName == $name) and
+      (."AWS.RDS/DBParameterGroup" | .alias == $pg and .properties.DBParameterGroupName == $pg)
+    ' <<<"$resources" >/dev/null; then
+        echo "AWS MySQL Recipe must name the subnet group $name and the parameter group $pg, and the DB instance must use both" >&2
+        return 1
+    fi
+    echo "$name"
+}
+
+ID=/planes/radius/local/resourceGroups/test/providers/Radius.Data/mySqlDatabases/db
+name="$(aws_name cluster-a ns-a "$ID" 8.4)"
+
+# A different name makes the next deploy create a new DB instance and leave
+# the old one, so existing names must not change.
+[[ "$name" == mysql-7vm536dxwdw5m ]] ||
+    { echo "AWS MySQL Recipe names changed to $name, which would replace existing databases" >&2; exit 1; }
+
+# Radius resource IDs repeat across installations, so names must also hash the
+# cluster and the Environment's Kubernetes namespace. Cluster names and
+# namespaces can contain `-`, so moving one across the boundary must change
+# the name too.
+expect_other_name() {
+    local other
+    other="$(aws_name "$1" "$2" "$3" 8.4)"
+    [[ "$other" != "$name" ]] ||
+        { echo "AWS MySQL Recipe names must hash the cluster, namespace, and resource ID: $* also gives $name" >&2; exit 1; }
+}
+expect_other_name cluster-b ns-a "$ID"
+expect_other_name cluster-a ns-b "$ID"
+expect_other_name cluster-a ns-a "${ID}2"
+expect_other_name cluster a-ns-a "$ID"
+expect_other_name cluster-a-ns a "$ID"
+
+# AWS can't change a parameter group's family, so only the parameter group
+# name includes the version, which aws_name checks.
+name_80="$(aws_name cluster-a ns-a "$ID" 8.0)"
+[[ "$name_80" == "$name" ]] ||
+    { echo "AWS MySQL Recipe DB instance names must not depend on the version" >&2; exit 1; }
 
 # The aws-eks pack must pass every required Recipe parameter and nothing the
 # Recipe does not declare.
 # shellcheck source=.github/scripts/lib-recipe-packs.sh
 source "$REPO_ROOT/.github/scripts/lib-recipe-packs.sh"
-rtc_check_recipe_pack_params "$AWS_PACK_PATH" "Radius.Data/mySqlDatabases" "$AWS_TEMPLATE"
+AWS_PACK_TEMPLATE=$(rtc_build_recipe_pack "$AWS_PACK_PATH")
+rtc_check_recipe_pack_params "$AWS_PACK_TEMPLATE" "Radius.Data/mySqlDatabases" "$AWS_TEMPLATE"
+
+# RDS can't shrink storage, so after storage grows outside Radius, operators
+# set the pack's mySqlAllocatedStorage to the current size. Prints the
+# allocatedStorage that the pack passes to the MySQL Recipe, as JSON, for an
+# optional mySqlAllocatedStorage value.
+cp "$AWS_PACK_PATH" "$WORK_DIR/pack.bicep"
+pack_mysql_storage() {
+    local params param value
+    params="$(jq -r '.parameters | to_entries[] | select(.value | has("defaultValue") | not) | .key' <<<"$AWS_PACK_TEMPLATE")" || return 1
+    echo "using './pack.bicep'" >"$WORK_DIR/pack.bicepparam"
+    while IFS= read -r param; do
+        [[ -z "$param" ]] && continue
+        value="$(rtc_recipe_pack_param_value "$param")" || return 1
+        echo "param $param = '$value'" >>"$WORK_DIR/pack.bicepparam"
+    done <<<"$params"
+    [[ -z "${1:-}" ]] || echo "param mySqlAllocatedStorage = $1" >>"$WORK_DIR/pack.bicepparam"
+    rm -f "$WORK_DIR/pack.snapshot.json"
+    "$BICEP" snapshot "$WORK_DIR/pack.bicepparam" --mode Overwrite >/dev/null || return 1
+    jq -c '[.predictedResources[] | select(.type | startswith("Radius.Core/recipePacks@"))
+      | .properties.properties.recipes."Radius.Data/mySqlDatabases".parameters.allocatedStorage] | .[0]' \
+        "$WORK_DIR/pack.snapshot.json"
+}
+
+# Existing pack deployments set no value and must keep the Recipe's 20 GiB.
+storage="$(pack_mysql_storage)" || exit 1
+[[ "$storage" == 20 ]] ||
+    { echo "The aws-eks pack must pass allocatedStorage 20 to the MySQL Recipe by default, not $storage" >&2; exit 1; }
+
+storage="$(pack_mysql_storage 22)" || exit 1
+[[ "$storage" == 22 ]] ||
+    { echo "The aws-eks pack must pass mySqlAllocatedStorage to the MySQL Recipe as allocatedStorage, not $storage" >&2; exit 1; }
+# The Recipe rejects less than 20 GiB on every MySQL deploy, so the pack must
+# reject it when it is deployed.
+if pack_mysql_storage 19 >/dev/null 2>&1; then
+    echo "The aws-eks pack must reject mySqlAllocatedStorage below 20" >&2
+    exit 1
+fi
+resources="$(aws_resources cluster-a ns-a "$ID" 8.4 "$storage")" || exit 1
+jq -e '."AWS.RDS/DBInstance".properties.AllocatedStorage == "22"' <<<"$resources" >/dev/null ||
+    { echo "AWS MySQL Recipe must send allocatedStorage as the DB instance AllocatedStorage" >&2; exit 1; }
 
 echo "AWS MySQL Recipe result and pack parameter contract test passed"
