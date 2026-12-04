@@ -1,5 +1,5 @@
 mock_provider "kubernetes" {
-  mock_data "kubernetes_secret_v1" {
+  mock_data "kubernetes_secret" {
     defaults = {
       data = {
         password = "fixture @:/?#[]%&+ password"
@@ -26,15 +26,15 @@ run "generated_credentials" {
   command = apply
 
   assert {
-    condition     = length(random_password.mongo[0].result) == 32 && kubernetes_secret_v1.credentials[0].data.password == random_password.mongo[0].result
+    condition     = length(random_password.mongo[0].result) == 32 && kubernetes_secret.credentials[0].data.password == random_password.mongo[0].result
     error_message = "Generate a random password and store it in the Kubernetes Secret."
   }
   assert {
-    condition     = tonumber(kubernetes_deployment_v1.mongo.spec[0].replicas) == 1 && kubernetes_deployment_v1.mongo.spec[0].strategy[0].type == "Recreate" && kubernetes_persistent_volume_claim_v1.data.wait_until_bound == false
+    condition     = tonumber(kubernetes_deployment.mongo.spec[0].replicas) == 1 && kubernetes_deployment.mongo.spec[0].strategy[0].type == "Recreate" && kubernetes_persistent_volume_claim.data.wait_until_bound == false
     error_message = "Use one database process and allow delayed volume binding."
   }
   assert {
-    condition     = kubernetes_deployment_v1.mongo.spec[0].template[0].spec[0].container[0].env[1].value_from[0].secret_key_ref[0].name == "mongo-mongodb-credentials" && kubernetes_deployment_v1.mongo.spec[0].template[0].spec[0].volume[0].persistent_volume_claim[0].claim_name == "mongo-mongodb-data"
+    condition     = kubernetes_deployment.mongo.spec[0].template[0].spec[0].container[0].env[1].value_from[0].secret_key_ref[0].name == "mongo-mongodb-credentials" && kubernetes_deployment.mongo.spec[0].template[0].spec[0].volume[0].persistent_volume_claim[0].claim_name == "mongo-mongodb-data"
     error_message = "Wire the password Secret and persistent data volume into the Pod."
   }
   assert {
@@ -54,7 +54,7 @@ run "generated_credentials" {
     error_message = "Track all four Kubernetes objects for Radius cleanup."
   }
   assert {
-    condition     = kubernetes_deployment_v1.mongo.metadata[0].namespace == "mongo-test" && kubernetes_secret_v1.credentials[0].metadata[0].namespace == "mongo-test" && kubernetes_persistent_volume_claim_v1.data.metadata[0].namespace == "mongo-test" && kubernetes_service_v1.mongo.metadata[0].namespace == "mongo-test"
+    condition     = kubernetes_deployment.mongo.metadata[0].namespace == "mongo-test" && kubernetes_secret.credentials[0].metadata[0].namespace == "mongo-test" && kubernetes_persistent_volume_claim.data.metadata[0].namespace == "mongo-test" && kubernetes_service.mongo.metadata[0].namespace == "mongo-test"
     error_message = "Use the context namespace for every object."
   }
 }
@@ -85,11 +85,11 @@ run "existing_secret_and_database" {
   }
 
   assert {
-    condition     = length(random_password.mongo) == 0 && length(kubernetes_secret_v1.credentials) == 0 && data.kubernetes_secret_v1.credentials[0].metadata[0].namespace == "other-namespace"
+    condition     = length(random_password.mongo) == 0 && length(kubernetes_secret.credentials) == 0 && data.kubernetes_secret.credentials[0].metadata[0].namespace == "other-namespace"
     error_message = "Read the operator Secret without creating credentials."
   }
   assert {
-    condition     = length(output.result.resources) == 3 && !contains(output.result.resources, "/planes/kubernetes/local/namespaces/other-namespace/providers/core/Secret/operator-mongo-credentials") && kubernetes_deployment_v1.mongo.spec[0].template[0].spec[0].container[0].env[1].value_from[0].secret_key_ref[0].name == "operator-mongo-credentials"
+    condition     = length(output.result.resources) == 3 && !contains(output.result.resources, "/planes/kubernetes/local/namespaces/other-namespace/providers/core/Secret/operator-mongo-credentials") && kubernetes_deployment.mongo.spec[0].template[0].spec[0].container[0].env[1].value_from[0].secret_key_ref[0].name == "operator-mongo-credentials"
     error_message = "Use the operator Secret but never delete it with the recipe."
   }
   assert {
@@ -104,4 +104,65 @@ run "reject_empty_secret_name" {
     mongoCredentialsSecretName = ""
   }
   expect_failures = [var.mongoCredentialsSecretName]
+}
+
+run "mixed_case_names" {
+  command = plan
+  variables {
+    context = {
+      runtime = { kubernetes = { namespace = "mongo-test" } }
+      resource = {
+        id         = "/planes/radius/local/resourceGroups/test/providers/Radius.Data/mongoDatabases/OrdersDb"
+        name       = "OrdersDb"
+        type       = "Radius.Data/mongoDatabases"
+        properties = {}
+      }
+    }
+  }
+  assert {
+    condition     = can(regex("^[a-z][a-z0-9-]*[a-z0-9]$", kubernetes_service.mongo.metadata[0].name)) && startswith(kubernetes_service.mongo.metadata[0].name, "ordersdb-") && kubernetes_service.mongo.metadata[0].name != "ordersdb-mongodb"
+    error_message = "Normalize mixed-case names without merging their identity with a lowercase resource."
+  }
+}
+
+run "long_names" {
+  command = plan
+  variables {
+    context = {
+      runtime = { kubernetes = { namespace = "mongo-test" } }
+      resource = {
+        id         = "/planes/radius/local/resourceGroups/test/providers/Radius.Data/mongoDatabases/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        name       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        type       = "Radius.Data/mongoDatabases"
+        properties = {}
+      }
+    }
+  }
+  assert {
+    condition     = length(kubernetes_service.mongo.metadata[0].name) <= 63 && length(kubernetes_secret.credentials[0].metadata[0].name) <= 63 && length(kubernetes_persistent_volume_claim.data.metadata[0].name) <= 63 && length(kubernetes_deployment.mongo.metadata[0].name) <= 63
+    error_message = "Bound every generated Kubernetes name, including the credential Secret."
+  }
+  assert {
+    condition     = kubernetes_deployment.mongo.metadata[0].name == kubernetes_service.mongo.metadata[0].name && kubernetes_deployment.mongo.spec[0].template[0].spec[0].volume[0].persistent_volume_claim[0].claim_name == kubernetes_persistent_volume_claim.data.metadata[0].name && kubernetes_deployment.mongo.spec[0].template[0].spec[0].container[0].env[1].value_from[0].secret_key_ref[0].name == kubernetes_secret.credentials[0].metadata[0].name
+    error_message = "Use bounded names consistently in workload references."
+  }
+}
+
+run "distinct_long_names" {
+  command = plan
+  variables {
+    context = {
+      runtime = { kubernetes = { namespace = "mongo-test" } }
+      resource = {
+        id         = "/planes/radius/local/resourceGroups/test/providers/Radius.Data/mongoDatabases/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"
+        name       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"
+        type       = "Radius.Data/mongoDatabases"
+        properties = {}
+      }
+    }
+  }
+  assert {
+    condition     = output.result.values.endpoint != run.long_names.result.values.endpoint
+    error_message = "Long resource names with a common prefix must have distinct service names."
+  }
 }

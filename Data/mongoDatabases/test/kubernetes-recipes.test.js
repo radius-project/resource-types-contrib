@@ -113,3 +113,51 @@ param context = {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Bicep bounds Kubernetes names and preserves distinct mixed-case resource identities', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtc-mongodb-names-'));
+  try {
+    fs.copyFileSync(source, path.join(dir, 'recipe.bicep'));
+    const seen = new Set();
+    for (const name of ['OrdersDb', 'ordersdb', 'a'.repeat(56), `${'a'.repeat(55)}b`]) {
+      fs.writeFileSync(path.join(dir, 'fixture.bicepparam'), `using './recipe.bicep'
+param context = {
+  runtime: { kubernetes: { namespace: 'mongo-test' } }
+  resource: {
+    id: '/planes/radius/local/resourceGroups/test/providers/Radius.Data/mongoDatabases/${name}'
+    name: '${name}'
+    type: 'Radius.Data/mongoDatabases'
+    properties: {}
+  }
+}
+`);
+      run(['snapshot', path.join(dir, 'fixture.bicepparam'), '--mode', 'Overwrite']);
+      const resources = JSON.parse(fs.readFileSync(path.join(dir, 'fixture.snapshot.json'), 'utf8'))
+        .predictedResources.map(resource => ({ ...resource.properties, resourceType: resource.type }));
+      const deployment = resources.find(resource => resource.resourceType === 'apps/Deployment@v1');
+      const service = resources.find(resource => resource.resourceType === 'core/Service@v1');
+      const pvc = resources.find(resource => resource.resourceType === 'core/PersistentVolumeClaim@v1');
+      const secret = deployment.spec.template.spec.containers[0].env
+        .find(env => env.name === 'MONGO_INITDB_ROOT_PASSWORD').valueFrom.secretKeyRef.name;
+      for (const value of [...resources.map(resource => resource.metadata.name), secret]) {
+        assert.ok(value.length <= 63, value);
+        assert.match(value, /^[a-z][a-z0-9-]*[a-z0-9]$/);
+      }
+      assert.equal(seen.has(service.metadata.name), false);
+      seen.add(service.metadata.name);
+      assert.equal(deployment.metadata.name, service.metadata.name);
+      assert.equal(deployment.spec.template.spec.volumes[0].persistentVolumeClaim.claimName, pvc.metadata.name);
+      assert.deepEqual(service.spec.selector, deployment.spec.selector.matchLabels);
+      assert.ok(deployment.metadata.labels['radapp.io/resource'].length <= 63);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Terraform resource types remain compatible with Radius inventory inference', () => {
+  // Radius removes the provider prefix and joins the remaining type segments.
+  const inferred = [...terraform.matchAll(/resource "(kubernetes_[^"]+)"/g)]
+    .map(match => match[1].split('_').slice(1).join('')).sort();
+  assert.deepEqual(inferred, ['deployment', 'persistentvolumeclaim', 'secret', 'service']);
+});

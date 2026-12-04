@@ -22,6 +22,10 @@ if [[ "$1" == create ]]; then
     cat >"$SECRET_INPUT"
     [[ "${FAIL_CREATE:-0}" != 1 ]]
 elif [[ "$1" == wait ]]; then
+    if [[ "$*" == *radapp.io/component=mongodb* ]]; then
+        [[ "${FAIL_DATABASE_READY:-0}" != 1 ]]
+        exit $?
+    fi
     [[ "${FAIL_READY:-0}" != 1 ]]
 elif [[ "$1 $2" == "get deployment" ]]; then
     echo '{"items":[{"metadata":{"name":"democontainer"}}]}'
@@ -48,7 +52,9 @@ export PATH="$TEST_ROOT/bin:$PATH"
 
 run_setup() {
     : >"$CALLS"
-    bash "$SCRIPT_DIR/test-kubernetes.sh" fixture test >"$TEST_ROOT/output" 2>&1
+    RADIUS_WORKSPACE_OVERRIDE=fixture RADIUS_ENVIRONMENT_OVERRIDE=test \
+        bash "$SCRIPT_DIR/../../../.github/scripts/test-recipe.sh" \
+        "$SCRIPT_DIR/../recipes/kubernetes/${RECIPE_TYPE:-bicep}" >"$TEST_ROOT/output" 2>&1
 }
 
 run_setup
@@ -60,6 +66,10 @@ if grep -q '/test/kubernetes/app.bicep' "$CALLS"; then
     exit 1
 fi
 grep -q '^kubectl wait deployment .*radapp.io/resource=democontainer .*--timeout=180s' "$CALLS"
+grep -q '^kubectl wait deployment .*radapp.io/component=mongodb .*--timeout=360s' "$CALLS"
+database_wait=$(grep -n '^kubectl wait deployment .*radapp.io/component=mongodb' "$CALLS" | cut -d: -f1)
+client_wait=$(grep -n '^kubectl wait deployment .*radapp.io/resource=democontainer' "$CALLS" | cut -d: -f1)
+[[ "$database_wait" -lt "$client_wait" ]]
 grep -q '^kubectl exec .*deployment/democontainer -c demo -- node -e ' "$CALLS"
 grep -qx 'kubectl delete secret mongo-abcdef123456-mongodb-credentials -n mongo-test --ignore-not-found' "$CALLS"
 password="$(printf '%064d' 7)"
@@ -151,6 +161,28 @@ if FAIL_PROBE=1 run_setup; then
     exit 1
 fi
 grep -qx 'kubectl delete secret mongo-abcdef123456-mongodb-credentials -n mongo-test --ignore-not-found' "$CALLS"
+grep -q '^rad app delete ' "$CALLS"
+
+if FAIL_DATABASE_READY=1 run_setup; then
+    echo "Error: Unavailable MongoDB reported success." >&2
+    exit 1
+fi
+if grep -q '^kubectl exec \|^kubectl wait deployment .*radapp.io/resource=democontainer' "$CALLS"; then
+    echo "Error: Wait for authenticated database readiness before checking the client." >&2
+    exit 1
+fi
+grep -qx 'kubectl delete secret mongo-abcdef123456-mongodb-credentials -n mongo-test --ignore-not-found' "$CALLS"
+
+RECIPE_TYPE=terraform run_setup
+grep -q '^kubectl exec .*deployment/democontainer -c demo -- node -e ' "$CALLS"
+if grep -q '^kubectl create \|^kubectl delete secret ' "$CALLS"; then
+    echo "Error: Terraform must own its generated credentials without Bicep test setup." >&2
+    exit 1
+fi
+if RECIPE_TYPE=terraform FAIL_PROBE=1 run_setup; then
+    echo "Error: Terraform must fail on an unsuccessful authenticated write/read." >&2
+    exit 1
+fi
 grep -q '^rad app delete ' "$CALLS"
 
 mkdir -p "$TEST_ROOT/repo/Data/mongoDatabases/recipes/kubernetes/bicep"

@@ -8,13 +8,18 @@ source "$REPO_ROOT/.github/scripts/lib-recipe-test.sh"
 
 workspace="${1:-default}"
 environment="${2:-default}"
+recipe_type="${3:-bicep}"
+case "$recipe_type" in
+    bicep|terraform) ;;
+    *) echo "Error: Unsupported MongoDB recipe kind: $recipe_type." >&2; exit 1 ;;
+esac
 rtc_ensure_workspace_context "$workspace"
 if ! resolved=$(rtc_resolve_environment_path "$environment" "$workspace"); then
     exit 1
 fi
 IFS=$'\t' read -r environment_path namespace <<<"$resolved"
-if ! suffix=$(openssl rand -hex 6) || ! password=$(openssl rand -hex 32); then
-    echo "Error: Could not generate MongoDB test credentials." >&2
+if ! suffix=$(openssl rand -hex 6); then
+    echo "Error: Could not generate a MongoDB test resource name." >&2
     exit 1
 fi
 resource_name="mongo-$suffix"
@@ -34,20 +39,32 @@ cleanup() {
 trap cleanup EXIT
 
 # Send the password over stdin, never through resource parameters or argv.
-if ! printf '%s' "$password" |
+if [[ "$recipe_type" == bicep ]]; then
+    if ! password=$(openssl rand -hex 32); then
+        echo "Error: Could not generate MongoDB test credentials." >&2
+        exit 1
+    fi
+    if ! printf '%s' "$password" |
     jq -Rs --arg name "$secret_name" --arg namespace "$namespace" \
         '{apiVersion:"v1",kind:"Secret",metadata:{name:$name,namespace:$namespace},type:"Opaque",stringData:{password:.}}' |
     kubectl create -f - >/dev/null; then
-    echo "Error: Could not create MongoDB test credential Secret $secret_name." >&2
-    exit 1
+        echo "Error: Could not create MongoDB test credential Secret $secret_name." >&2
+        exit 1
+    fi
+    created=true
+    unset password
 fi
-created=true
-unset password
 
 # The shared runner calls this assertion before deleting the test application.
 rtc_assert_recipe_result() {
     local app_name="$2" namespace="$4" deployment
     local selector="radapp.io/application=$app_name,radapp.io/resource=democontainer"
+    if ! kubectl wait deployment -n "$namespace" \
+        -l "radapp.io/application=$app_name,radapp.io/resource=$resource_name,radapp.io/component=mongodb" \
+        --for=condition=Available --timeout=360s; then
+        echo "Error: MongoDB did not pass its authenticated readiness probe." >&2
+        return 1
+    fi
     if ! kubectl wait deployment -n "$namespace" -l "$selector" \
         --for=condition=Available --timeout=180s; then
         echo "Error: MongoDB demo client is not available." >&2

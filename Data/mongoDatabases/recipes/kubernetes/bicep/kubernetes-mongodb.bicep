@@ -8,9 +8,12 @@ param context object
 
 @description('Name of an existing Kubernetes Secret in the context namespace with a password key for the radius administrator. Keep the Secret and password stable while retaining the data volume.')
 @minLength(1)
-param mongoCredentialsSecretName string = '${context.resource.name}-mongodb-credentials'
+param mongoCredentialsSecretName string = '${length(context.resource.name) <= 43 && context.resource.name == toLower(context.resource.name) ? context.resource.name : '${toLower(take(context.resource.name, 29))}-${uniqueString(context.resource.name)}'}-mongodb-credentials'
 
-var resourceName = context.resource.name
+// Keep existing short names; reserve room for the longest suffix on other names.
+var resourceName = length(context.resource.name) <= 43 && context.resource.name == toLower(context.resource.name)
+  ? context.resource.name
+  : '${toLower(take(context.resource.name, 29))}-${uniqueString(context.resource.name)}'
 var namespace = context.runtime.kubernetes.namespace
 var database = context.resource.properties.?database ?? 'mongo_db'
 var port = 27017

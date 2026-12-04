@@ -3,7 +3,7 @@ terraform {
   required_providers {
     kubernetes = {
       source  = "hashicorp/kubernetes"
-      version = ">= 2.37.1"
+      version = ">= 2.37.1, < 3.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -13,15 +13,15 @@ terraform {
 }
 
 locals {
-  resource_name = var.context.resource.name
+  resource_name = length(var.context.resource.name) <= 43 && var.context.resource.name == lower(var.context.resource.name) ? var.context.resource.name : "${lower(substr(var.context.resource.name, 0, 29))}-${substr(sha256(var.context.resource.name), 0, 13)}"
   namespace     = var.context.runtime.kubernetes.namespace
   database      = coalesce(try(var.context.resource.properties.database, null), "mongo_db")
   username      = "radius"
   port          = 27017
-  password      = var.mongoCredentialsSecretName != null ? data.kubernetes_secret_v1.credentials[0].data.password : random_password.mongo[0].result
-  secret_name   = var.mongoCredentialsSecretName != null ? var.mongoCredentialsSecretName : kubernetes_secret_v1.credentials[0].metadata[0].name
+  password      = var.mongoCredentialsSecretName != null ? data.kubernetes_secret.credentials[0].data.password : random_password.mongo[0].result
+  secret_name   = var.mongoCredentialsSecretName != null ? var.mongoCredentialsSecretName : kubernetes_secret.credentials[0].metadata[0].name
   probe         = "const admin = db.getSiblingDB(\"admin\"); if (!admin.auth(process.env.MONGO_INITDB_ROOT_USERNAME, process.env.MONGO_INITDB_ROOT_PASSWORD).ok) { quit(1); } quit(admin.runCommand({ping: 1}).ok ? 0 : 1);"
-  endpoint      = "mongodb://${kubernetes_service_v1.mongo.metadata[0].name}.${local.namespace}.svc.cluster.local:${local.port}"
+  endpoint      = "mongodb://${kubernetes_service.mongo.metadata[0].name}.${local.namespace}.svc.cluster.local:${local.port}"
 
   labels = {
     "radapp.io/resource"       = local.resource_name
@@ -42,7 +42,7 @@ resource "random_password" "mongo" {
   special = false
 }
 
-resource "kubernetes_secret_v1" "credentials" {
+resource "kubernetes_secret" "credentials" {
   count = var.mongoCredentialsSecretName == null ? 1 : 0
 
   metadata {
@@ -56,7 +56,7 @@ resource "kubernetes_secret_v1" "credentials" {
   }
 }
 
-data "kubernetes_secret_v1" "credentials" {
+data "kubernetes_secret" "credentials" {
   count = var.mongoCredentialsSecretName != null ? 1 : 0
 
   metadata {
@@ -65,7 +65,7 @@ data "kubernetes_secret_v1" "credentials" {
   }
 }
 
-resource "kubernetes_persistent_volume_claim_v1" "data" {
+resource "kubernetes_persistent_volume_claim" "data" {
   metadata {
     name      = "${local.resource_name}-mongodb-data"
     namespace = local.namespace
@@ -83,7 +83,7 @@ resource "kubernetes_persistent_volume_claim_v1" "data" {
   }
 }
 
-resource "kubernetes_deployment_v1" "mongo" {
+resource "kubernetes_deployment" "mongo" {
   metadata {
     name      = "${local.resource_name}-mongodb"
     namespace = local.namespace
@@ -169,7 +169,7 @@ resource "kubernetes_deployment_v1" "mongo" {
         volume {
           name = "data"
           persistent_volume_claim {
-            claim_name = kubernetes_persistent_volume_claim_v1.data.metadata[0].name
+            claim_name = kubernetes_persistent_volume_claim.data.metadata[0].name
           }
         }
       }
@@ -177,7 +177,7 @@ resource "kubernetes_deployment_v1" "mongo" {
   }
 }
 
-resource "kubernetes_service_v1" "mongo" {
+resource "kubernetes_service" "mongo" {
   metadata {
     name      = "${local.resource_name}-mongodb"
     namespace = local.namespace
@@ -196,11 +196,11 @@ resource "kubernetes_service_v1" "mongo" {
 output "result" {
   value = {
     resources = concat(
-      [for secret in kubernetes_secret_v1.credentials : "/planes/kubernetes/local/namespaces/${local.namespace}/providers/core/Secret/${secret.metadata[0].name}"],
+      [for secret in kubernetes_secret.credentials : "/planes/kubernetes/local/namespaces/${local.namespace}/providers/core/Secret/${secret.metadata[0].name}"],
       [
-        "/planes/kubernetes/local/namespaces/${local.namespace}/providers/core/PersistentVolumeClaim/${kubernetes_persistent_volume_claim_v1.data.metadata[0].name}",
-        "/planes/kubernetes/local/namespaces/${local.namespace}/providers/apps/Deployment/${kubernetes_deployment_v1.mongo.metadata[0].name}",
-        "/planes/kubernetes/local/namespaces/${local.namespace}/providers/core/Service/${kubernetes_service_v1.mongo.metadata[0].name}"
+        "/planes/kubernetes/local/namespaces/${local.namespace}/providers/core/PersistentVolumeClaim/${kubernetes_persistent_volume_claim.data.metadata[0].name}",
+        "/planes/kubernetes/local/namespaces/${local.namespace}/providers/apps/Deployment/${kubernetes_deployment.mongo.metadata[0].name}",
+        "/planes/kubernetes/local/namespaces/${local.namespace}/providers/core/Service/${kubernetes_service.mongo.metadata[0].name}"
       ]
     )
     values = {
@@ -208,7 +208,7 @@ output "result" {
       endpoint = local.endpoint
     }
     secrets = {
-      connectionString = "mongodb://${local.username}:${replace(urlencode(local.password), "+", "%20")}@${kubernetes_service_v1.mongo.metadata[0].name}.${local.namespace}.svc.cluster.local:${local.port}/${replace(urlencode(local.database), "+", "%20")}?authSource=admin"
+      connectionString = "mongodb://${local.username}:${replace(urlencode(local.password), "+", "%20")}@${kubernetes_service.mongo.metadata[0].name}.${local.namespace}.svc.cluster.local:${local.port}/${replace(urlencode(local.database), "+", "%20")}?authSource=admin"
     }
   }
   sensitive = true

@@ -34,6 +34,12 @@ The Deployment uses `Recreate` so an update cannot start two database processes
 against the volume. Startup and readiness probes authenticate before they report
 success.
 
+Lowercase resource names of at most 43 characters keep their existing Kubernetes
+names. For mixed-case or longer resource names, each recipe uses a lowercase
+prefix of at most 29 characters and a stable 13-character hash. This keeps all
+names within 63 characters, including the credential Secret. The hash algorithms
+differ between Bicep and Terraform; do not switch recipes while retaining data.
+
 These are development recipes, not a production database service. They do not
 configure TLS, replication, backups, or network policy. The generated connection
 uses the `radius` administrator account. Use a managed database or a hardened
@@ -43,7 +49,10 @@ operator deployment for production.
 
 The Bicep recipe reads an existing Kubernetes Secret in the context namespace.
 Its `mongoCredentialsSecretName` parameter defaults to
-`<resource-name>-mongodb-credentials`. The Secret must have a `password` key
+`<resource-name>-mongodb-credentials` for lowercase names of at most 43 characters.
+Other names use the bounded name described above. For those resources, set
+`mongoCredentialsSecretName` explicitly to the name of your operator-created
+Secret. The Secret must have a `password` key
 for the fixed `radius` administrator account. Create it once before deployment,
 then keep it stable while retaining the data volume. The Radius deployment
 identity needs permission to read that Secret.
@@ -129,7 +138,9 @@ bash Data/mongoDatabases/test/test-kubernetes-setup.sh
 The Bicep test uses the Radius-bundled compiler at `~/.rad/bin/bicep`; set
 `BICEP_CLI` to override it. The Terraform tests mock Kubernetes and use the real
 local random provider. They check credential reuse, password URI escaping, the
-namespace, persistent storage, and cleanup IDs without contacting a cluster.
+namespace, persistent storage, bounded names, and cleanup IDs without contacting
+a cluster. Terraform uses Kubernetes provider 2.x and unversioned resource types
+so Radius can infer the correct Kubernetes cleanup kinds.
 
 For deployment checks, use a dedicated test cluster and follow the
 [testing guide](../../docs/contributing/testing-resource-types-recipes.md).
@@ -139,11 +150,14 @@ Environment or generate and attach its Recipe Pack before deploying
 test runner calls [`test/test-kubernetes.sh`](test/test-kubernetes.sh), which
 creates a uniquely named test Secret directly in the test namespace and passes
 only the matching `mongoResourceName` to the test app. Before application cleanup,
-the helper runs an authenticated write/read in the existing demo container,
+the helper waits for MongoDB's authenticated readiness probe, then runs an
+authenticated write/read in the existing demo container,
 using its MongoDB driver and managed connection-string Secret. It deletes the test
 Secret after the application test, including when deployment fails. It never
 writes the password to a Recipe Pack or Environment. Terraform tests use the
-recipe's state-backed password generation. The shared app's demo behavior and
+recipe's state-backed password generation and the same authenticated write/read
+helper, without creating an external credential Secret.
+The shared app's demo behavior and
 default resource name are unchanged for Azure and Terraform.
 
 ```bash
