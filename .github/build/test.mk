@@ -163,6 +163,17 @@ test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provi
 	terraform -chdir="$$test_dir" init -backend=false -input=false; \
 	terraform -chdir="$$test_dir" test -no-color
 
+.PHONY: test-sqlserver-inputs
+test-sqlserver-inputs: ## Test SQL Server in a temporary module (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-sqlserver-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp Data/sqlServerDatabases/recipes/kubernetes/terraform/main.tf Data/sqlServerDatabases/recipes/kubernetes/terraform/bootstrap.sh "$$test_dir/"; \
+	cp -R Data/sqlServerDatabases/recipes/kubernetes/terraform/tests "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color
+
 .PHONY: test-kafka-inputs
 test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out of Recipe archives (requires Terraform 1.7+)
 	@set -eu; \

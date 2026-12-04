@@ -118,6 +118,9 @@ bash .github/scripts/tests/test-sqlserver-eula.sh
 Terraform checks use a temporary module copy. This keeps downloaded providers,
 lock files and state out of the source directory that the publishing script
 includes in its ZIP archive. The temporary copy is removed on exit.
+CI runs the Node bootstrap/Bicep suite after installing Radius and runs the
+Terraform mock-provider suite through `make test-sqlserver-inputs`, which also
+uses a temporary module copy. These checks do not start a live SQL Server.
 
 See the [testing guide](../../docs/contributing/testing-resource-types-recipes.md)
 for local publishing and Recipe Pack registration. In a **dedicated** test
