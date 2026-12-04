@@ -35,7 +35,7 @@ function expectedName(id) {
 test('Bicep snapshots preserve persistence, topic startup and advertised endpoints', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtc-kafka-bicep-'));
   try {
-    for (const file of ['kubernetes-kafka.bicep', 'create-topic.sh']) {
+    for (const file of ['kubernetes-kafka.bicep', 'create-topic.sh', 'check-topic.sh']) {
       fs.copyFileSync(path.join(recipes, 'bicep', file), path.join(dir, file));
     }
     run(bicep, ['build', path.join(dir, 'kubernetes-kafka.bicep'), '--outfile', path.join(dir, 'recipe.json')]);
@@ -51,7 +51,9 @@ test('Bicep snapshots preserve persistence, topic startup and advertised endpoin
       { topic: "topic: 'order.events-1'", expected: 'order.events-1', id: baseId, name: 'broker' },
       { topic: '', expected: 'events', id: baseId.replace('/test/', '/other/'), name: 'broker' },
       { topic: '', expected: 'events', id: baseId.replace('/broker', `/${longName}`), name: longName },
-      { topic: '', expected: 'events', id: baseId.toUpperCase(), name: 'BROKER' }
+      { topic: '', expected: 'events', id: baseId.toUpperCase(), name: 'BROKER' },
+      { topic: "topic: '__orders'", expected: '__orders', id: baseId, name: 'broker' },
+      { topic: `topic: '${'a'.repeat(249)}'`, expected: 'a'.repeat(249), id: baseId, name: 'broker' }
     ];
     const identities = [];
     for (const { topic, expected, id, name } of cases) {
@@ -75,6 +77,9 @@ param context = {
       const container = broker.spec.template.spec.containers[0];
       const env = Object.fromEntries(container.env.map(e => [e.name, e.value]));
       const identity = expectedName(id);
+      const expectedCluster = Buffer.from(identity.slice(6), 'hex').toString('base64url');
+      assert.equal(env.CLUSTER_ID, expectedCluster, 'Encode the full stable resource UUID in Kafka UUID format');
+      assert.equal(Buffer.from(env.CLUSTER_ID, 'base64url').length, 16);
       identities.push(service.metadata.name);
       assert.equal(service.metadata.name, identity, 'Use the full normalized Radius ID, not its display name');
       assert.equal(broker.metadata.name, identity);
@@ -95,7 +100,13 @@ param context = {
         'The startup client must get loopback metadata before Kubernetes publishes the Pod IP');
       assert.equal(env.KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT');
       assert.equal(env.KAFKA_INTER_BROKER_LISTENER_NAME, 'INTERNAL');
-      assert.equal(env.KAFKA_CONTROLLER_QUORUM_VOTERS, '1@localhost:9093');
+      assert.equal(env.KAFKA_LISTENERS, 'PLAINTEXT://:9092,INTERNAL://127.0.0.1:19092,CONTROLLER://127.0.0.1:9093');
+      assert.equal(env.KAFKA_CONTROLLER_QUORUM_VOTERS, '1@127.0.0.1:9093');
+      assert.ok(Number(env.KAFKA_LOG_SEGMENT_BYTES) < Number(env.KAFKA_LOG_RETENTION_BYTES));
+      assert.ok(Number(env.KAFKA_LOG_RETENTION_BYTES) + 2 * Number(env.KAFKA_LOG_SEGMENT_BYTES) +
+        Number(env.KAFKA_METADATA_MAX_RETENTION_BYTES) < 512 * 1024 * 1024, 'Leave over half the 1 GiB volume for internal logs and cleanup');
+      assert.equal(env.KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS, '1');
+      assert.equal(env.KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS, '1');
       assert.equal(broker.spec.strategy.type, 'Recreate');
       assert.equal(broker.spec.replicas, 1);
       assert.equal(broker.spec.template.spec.volumes[0].persistentVolumeClaim.claimName, `${identity}-data`);
@@ -104,13 +115,32 @@ param context = {
       assert.deepEqual(service.spec.ports, [{ name: 'kafka', port: 9092, targetPort: 'kafka' }],
         'Do not expose the loopback or controller listener');
       assert.equal(container.lifecycle.postStart.exec.command[2], fs.readFileSync(path.join(recipes, 'bicep/create-topic.sh'), 'utf8'));
-      assert.ok(container.readinessProbe.exec.command[2].includes('--describe --topic "$RADIUS_KAFKA_TOPIC"'));
+      assert.equal(container.readinessProbe.exec.command[2], fs.readFileSync(path.join(recipes, 'bicep/check-topic.sh'), 'utf8'));
       assert.ok(container.readinessProbe.exec.command[2].includes('--bootstrap-server 127.0.0.1:19092'),
         'Readiness must not depend on its own Service endpoint');
     }
     assert.equal(identities[0], identities[1], 'Repeated deployment must keep the same objects');
     assert.notEqual(identities[0], identities[3], 'Same-name resources in different groups must not share objects or selectors');
     assert.equal(identities[0], identities[5], 'Radius ID casing must not change identity');
+    for (const topic of ['', '.', '..', '__consumer_offsets', '__transaction_state', '__cluster_metadata',
+      'a'.repeat(250), 'bad topic', '$(KAFKA_NODE_ID)', 'bad;topic', 'caf\u00e9']) {
+      fs.writeFileSync(path.join(dir, 'invalid.bicepparam'), `using './kubernetes-kafka.bicep'
+param context = {
+  runtime: { kubernetes: { namespace: 'kafka-test' } }
+  resource: {
+    id: '${baseId}'
+    name: 'broker'
+    type: 'Radius.Messaging/kafka'
+    properties: { topic: '${topic}' }
+  }
+}
+`);
+      const rejected = spawnSync(bicep, ['snapshot', path.join(dir, 'invalid.bicepparam'), '--mode', 'Overwrite',
+        '--subscription-id', '00000000-0000-0000-0000-000000000000', '--resource-group', 'test', '--location', 'westus3'],
+      { encoding: 'utf8' });
+      assert.notEqual(rejected.status, 0, `Reject raw topic ${JSON.stringify(topic)} before provider execution`);
+      assert.match(rejected.stdout + rejected.stderr, /Invalid Kafka topic/);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -149,15 +179,40 @@ ${source.replaceAll('/opt/kafka/bin/kafka-topics.sh', 'kafka_cli')}
       '--topic', 'order.events-1', '--partitions', '1', '--replication-factor', '1'
     ]);
     assert.notEqual(execute('events', 'create-failed').status, 0);
+    assert.equal(execute('__orders').status, 0, 'A double underscore prefix alone is valid Kafka syntax');
     const unavailable = execute('events', 'unavailable');
     assert.notEqual(unavailable.status, 0);
     assert.match(unavailable.stderr, /did not become available/);
-    for (const invalid of ['', '.', '..', '__consumer_offsets', 'a'.repeat(250), 'bad topic', '$(touch injected)', 'bad;topic']) {
+    for (const invalid of ['', '.', '..', '__consumer_offsets', '__transaction_state', '__cluster_metadata', 'a'.repeat(250), 'bad topic', '$(touch injected)', 'bad;topic']) {
       const result = execute(invalid);
       assert.notEqual(result.status, 0, `Reject ${JSON.stringify(invalid)}`);
       assert.match(result.stderr, /non-internal Kafka topic name/);
       assert.equal(result.stdout, '');
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readiness compares literal topic names and propagates Kafka errors', () => {
+  const source = fs.readFileSync(path.join(recipes, 'bicep/check-topic.sh'), 'utf8');
+  assert.equal(source, fs.readFileSync(path.join(recipes, 'terraform/check-topic.sh'), 'utf8'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtc-kafka-ready-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'check.sh'), `kafka_cli() {
+  [[ "$1" == --bootstrap-server && "$2" == 127.0.0.1:19092 && "$5" == --list ]] || return 2
+  [[ "$MODE" != failed ]] || return 1
+  printf '%s\\n' "$TOPICS"
+}
+${source.replaceAll('/opt/kafka/bin/kafka-topics.sh', 'kafka_cli')}
+`);
+    const execute = (topics, mode = 'ok') => spawnSync('bash', ['check.sh'], {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, RADIUS_KAFKA_TOPIC: 'order.events', TOPICS: topics, MODE: mode }
+    });
+    assert.notEqual(execute('orderXevents').status, 0, 'A regex near-match is not the requested topic');
+    assert.equal(execute('orderXevents\norder.events\nother').status, 0);
+    assert.notEqual(execute('').status, 0);
+    assert.notEqual(execute('order.events', 'failed').status, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

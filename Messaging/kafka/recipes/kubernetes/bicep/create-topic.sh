@@ -4,8 +4,10 @@ export LC_ALL=C
 
 if [[ ! "$RADIUS_KAFKA_TOPIC" =~ ^[a-zA-Z0-9._-]{1,249}$ ||
       "$RADIUS_KAFKA_TOPIC" == "." || "$RADIUS_KAFKA_TOPIC" == ".." ||
-      "$RADIUS_KAFKA_TOPIC" == __* ]]; then
-    echo "Error: topic must be a non-internal Kafka topic name (1-249 ASCII letters, digits, dots, underscores or hyphens; not . or ..)." >&2
+      "$RADIUS_KAFKA_TOPIC" == "__consumer_offsets" ||
+      "$RADIUS_KAFKA_TOPIC" == "__transaction_state" ||
+      "$RADIUS_KAFKA_TOPIC" == "__cluster_metadata" ]]; then
+    echo "Error: topic must be a non-internal Kafka topic name (1-249 ASCII letters, digits, dots, underscores or hyphens; not ., .., __consumer_offsets, __transaction_state or __cluster_metadata)." >&2
     exit 1
 fi
 

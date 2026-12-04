@@ -180,6 +180,10 @@ jobs:
         if: matrix.recipe == 'terraform'
         run: Compute/containerImages/test/resolve-local-context-test.sh
 
+      - name: Test Kafka Terraform inputs
+        if: matrix.recipe == 'terraform'
+        run: make test-kafka-inputs
+
       # this setups a local k3d cluster for testing purposes, creates workspace, group and  env preview
       - name: Create Radius Cluster
         run: make create-radius-cluster

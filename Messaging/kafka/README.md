@@ -36,7 +36,7 @@ and GID 1000; the storage driver must support `fsGroup: 1000`.
 These recipes are for development only. They use plaintext with no authentication,
 TLS, access control, or high availability. Use a private, trusted cluster and
 restrict network access. Do not use these recipes for sensitive or production data.
-The controller listener is not exposed by the Service. Topic creation and
+The controller listener binds only to `127.0.0.1:9093`, not the Pod IP. Topic creation and
 readiness use a separate listener bound and advertised only on
 `127.0.0.1:19092`. They do not need the Service endpoint before Kubernetes
 publishes the Pod IP. The Service exposes only ready client endpoints on port
@@ -64,12 +64,35 @@ Kafka protocol with `security.protocol=PLAINTEXT`, not the Event Hubs SDK or
 Event Hubs SASL settings. The existing Azure sample container is not a native
 Kafka round-trip test.
 
+Both recipes check the raw `topic` before Kubernetes writes: use 1-249 ASCII
+letters, digits, dots, underscores or hyphens, but not `.`, `..`,
+`__consumer_offsets`, `__transaction_state` or `__cluster_metadata`. Other
+double-underscore names, such as `__orders`, are valid. Invalid updates fail
+before the `Recreate` Deployment can stop a healthy broker. In particular,
+`$(KAFKA_NODE_ID)` is rejected before kubelet can expand it.
+
 The startup hook waits for Kafka, then creates `topic` (default `events`) with one
-partition and replication factor one. It rejects invalid and internal topic names,
-and does not recreate an existing topic. Readiness checks that the topic exists.
+partition and replication factor one. It also checks topic syntax as a safeguard,
+and does not recreate an existing topic. Readiness lists topics and checks the
+exact name, so `orderXevents` cannot satisfy readiness for `order.events`.
 Changing `topic` rolls the Pod and creates the new topic; it does not delete old
-topics. Automatic topic creation is disabled. The fixed KRaft cluster ID remains
-stable across restarts; each broker uses its own PVC and isolated controller quorum.
+topics. Automatic topic creation is disabled. Each resource's UUIDv5 identity is
+encoded as a 22-character base64url Kafka cluster ID. Both formats produce the
+same ID; it stays stable across restarts and differs between Radius resources.
+Kafka keeps the cluster ID stored on an existing PVC: this update does not
+reformat or rewrite stored metadata. A volume first formatted by the earlier
+fixed-ID recipe keeps that old ID. To give such a broker a distinct cluster ID,
+export its messages and restore them into a new volume; do not edit `meta.properties`.
+
+The requested topic uses 16 MiB log segments, a 128 MiB retention budget per
+partition and 24-hour retention. The roll interval is five minutes; Kafka checks
+retention every 30 seconds. Metadata uses 8 MiB segments and a 32 MiB retention
+budget. The offsets and transaction logs each use one partition. These settings
+leave room on the 1 GiB claim for active segments, internal logs and cleanup.
+Retention is asynchronous, not a hard disk quota: extra topics, changed topic
+settings, many consumer groups or compaction can still fill the disk. Monitor
+free space and remove unneeded data. Use a sized, managed Kafka service for larger
+workloads rather than treating this development recipe as a capacity guarantee.
 
 The Deployment uses `Recreate`, so updates cause downtime but do not start two
 brokers on the same data. The PVC preserves data across Pod replacement. Radius
@@ -95,11 +118,17 @@ Run these checks from the repository root:
 
 ```bash
 node --test .github/scripts/tests/test-kafka-kubernetes.js
-terraform -chdir=Messaging/kafka/recipes/kubernetes/terraform init -backend=false
-terraform -chdir=Messaging/kafka/recipes/kubernetes/terraform validate
-terraform -chdir=Messaging/kafka/recipes/kubernetes/terraform test
-shellcheck Messaging/kafka/recipes/kubernetes/{bicep,terraform}/create-topic.sh
+make test-kafka-inputs
+shellcheck Messaging/kafka/recipes/kubernetes/{bicep,terraform}/{create-topic,check-topic}.sh
 ```
+
+The Terraform module supports 1.5 or later; the mock tests require 1.7 or later.
+The Make target copies the module to a temporary directory, then runs `init`,
+`validate`, and `test -test-directory=contract-tests`. The tests are outside the
+default `tests` directory so older Terraform versions can initialize the module.
+Do not run `terraform init` in the source recipe directory: publication archives
+the whole directory, and provider binaries in `.terraform` can exceed the
+Kubernetes ConfigMap size limit.
 
 In a dedicated local test environment with an OCI registry on port 5000, publish
 the Bicep recipe using the Radius-bundled compiler:
@@ -114,8 +143,20 @@ Environment. Deploy a `Radius.Messaging/kafka@2025-08-01-preview` resource with
 `topic: 'events'`. From a separate Pod using `apache/kafka:3.9.1`, use
 `/opt/kafka/bin/kafka-console-producer.sh` and
 `/opt/kafka/bin/kafka-console-consumer.sh` with `--bootstrap-server <host>:9092`
-and `--topic events` to send and read a unique message. Replace the broker Pod,
-then read the message again with a new consumer group to check persistence.
+and `--topic events` to send and read a unique message. Record the message text,
+replace the broker Pod, and wait for readiness. Do not send another message
+after replacement. From the client Pod, read the stored message with:
+
+```bash
+/opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server <host>:9092 --topic events \
+  --group "persistence-$(date +%s)-$RANDOM" \
+  --from-beginning --timeout-ms 30000
+```
+
+Check that the output contains the exact recorded message. The fresh group and
+`--from-beginning` read existing records; a fresh group alone starts at the end.
+The consumer exits after 30 seconds with no new records, which bounds the check.
 Repeat deployment without changes to check idempotence. Delete the Radius
 resource and check that its Deployment, Service, and PVC are removed.
 

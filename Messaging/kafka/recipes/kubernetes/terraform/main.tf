@@ -10,10 +10,15 @@ terraform {
 
 locals {
   # Match Bicep guid()'s UUIDv5 namespace and normalize case for Radius IDs.
-  resource_name = "kafka-${replace(uuidv5("11fb06fb-712d-4ddd-98c7-e71bbd588830", lower(var.context.resource.id)), "-", "")}"
-  namespace     = var.context.runtime.kubernetes.namespace
-  host          = "${local.resource_name}.${local.namespace}.svc.cluster.local"
-  topic         = try(var.context.resource.properties.topic, null) != null ? var.context.resource.properties.topic : "events"
+  identity_hex  = replace(uuidv5("11fb06fb-712d-4ddd-98c7-e71bbd588830", lower(var.context.resource.id)), "-", "")
+  resource_name = "kafka-${local.identity_hex}"
+  # Encode UUID bytes as base64url, matching Bicep and Kafka's 16-byte UUID format.
+  base64url      = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+  cluster_chunks = [for i in range(11) : parseint(substr("${local.identity_hex}0", i * 3, 3), 16)]
+  cluster_id     = join("", [for chunk in local.cluster_chunks : "${substr(local.base64url, floor(chunk / 64), 1)}${substr(local.base64url, chunk % 64, 1)}"])
+  namespace      = var.context.runtime.kubernetes.namespace
+  host           = "${local.resource_name}.${local.namespace}.svc.cluster.local"
+  topic          = try(var.context.resource.properties.topic, null) != null ? var.context.resource.properties.topic : "events"
   labels = {
     "radapp.io/kafka-id"       = local.resource_name
     "radapp.io/resource"       = local.resource_name
@@ -23,24 +28,34 @@ locals {
     "radapp.io/resource-group" = split("/", var.context.resource.id)[5]
   }
   broker_environment = {
-    CLUSTER_ID          = "MkU3OEVBNTcwNTJENDM2Qk"
+    CLUSTER_ID          = local.cluster_id
     KAFKA_NODE_ID       = "1"
     KAFKA_PROCESS_ROLES = "broker,controller"
     # postStart must not wait for Kubernetes to publish this Pod's Service endpoint.
-    KAFKA_LISTENERS                                = "PLAINTEXT://:9092,INTERNAL://127.0.0.1:19092,CONTROLLER://:9093"
+    KAFKA_LISTENERS                                = "PLAINTEXT://:9092,INTERNAL://127.0.0.1:19092,CONTROLLER://127.0.0.1:9093"
     KAFKA_ADVERTISED_LISTENERS                     = "PLAINTEXT://${local.host}:9092,INTERNAL://127.0.0.1:19092"
     KAFKA_LISTENER_SECURITY_PROTOCOL_MAP           = "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT"
     KAFKA_CONTROLLER_LISTENER_NAMES                = "CONTROLLER"
-    KAFKA_CONTROLLER_QUORUM_VOTERS                 = "1@localhost:9093"
+    KAFKA_CONTROLLER_QUORUM_VOTERS                 = "1@127.0.0.1:9093"
     KAFKA_INTER_BROKER_LISTENER_NAME               = "INTERNAL"
     KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR         = "1"
+    KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS             = "1"
     KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR = "1"
+    KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS     = "1"
     KAFKA_TRANSACTION_STATE_LOG_MIN_ISR            = "1"
     KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS         = "0"
     KAFKA_AUTO_CREATE_TOPICS_ENABLE                = "false"
     KAFKA_LOG_DIRS                                 = "/var/lib/kafka/data/logs"
-    KAFKA_HEAP_OPTS                                = "-Xms256m -Xmx512m"
-    RADIUS_KAFKA_TOPIC                             = local.topic
+    # Leave room on the 1 GiB claim for active segments, internal logs and cleanup.
+    KAFKA_LOG_SEGMENT_BYTES               = "16777216"
+    KAFKA_LOG_RETENTION_BYTES             = "134217728"
+    KAFKA_LOG_RETENTION_HOURS             = "24"
+    KAFKA_LOG_ROLL_MS                     = "300000"
+    KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS = "30000"
+    KAFKA_METADATA_LOG_SEGMENT_BYTES      = "8388608"
+    KAFKA_METADATA_MAX_RETENTION_BYTES    = "33554432"
+    KAFKA_HEAP_OPTS                       = "-Xms256m -Xmx512m"
+    RADIUS_KAFKA_TOPIC                    = local.topic
   }
 }
 
@@ -127,7 +142,7 @@ resource "kubernetes_deployment_v1" "kafka" {
           }
           readiness_probe {
             exec {
-              command = ["/bin/bash", "-ec", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092 --describe --topic \"$RADIUS_KAFKA_TOPIC\""]
+              command = ["/bin/bash", "-ec", file("${path.module}/check-topic.sh")]
             }
             timeout_seconds = 15
             period_seconds  = 20

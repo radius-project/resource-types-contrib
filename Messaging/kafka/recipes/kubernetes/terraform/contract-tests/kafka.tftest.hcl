@@ -62,8 +62,9 @@ run "defaults" {
   assert {
     condition = (
       kubernetes_deployment_v1.kafka.spec[0].template[0].spec[0].container[0].lifecycle[0].post_start[0].exec[0].command[2] == file("${path.module}/create-topic.sh") &&
-      strcontains(kubernetes_deployment_v1.kafka.spec[0].template[0].spec[0].container[0].readiness_probe[0].exec[0].command[2], "--bootstrap-server 127.0.0.1:19092 --describe --topic") &&
-      strcontains(local.broker_environment.KAFKA_LISTENERS, "INTERNAL://127.0.0.1:19092") &&
+      kubernetes_deployment_v1.kafka.spec[0].template[0].spec[0].container[0].readiness_probe[0].exec[0].command[2] == file("${path.module}/check-topic.sh") &&
+      local.broker_environment.KAFKA_LISTENERS == "PLAINTEXT://:9092,INTERNAL://127.0.0.1:19092,CONTROLLER://127.0.0.1:9093" &&
+      local.broker_environment.KAFKA_CONTROLLER_QUORUM_VOTERS == "1@127.0.0.1:9093" &&
       local.broker_environment.KAFKA_INTER_BROKER_LISTENER_NAME == "INTERNAL" &&
       local.broker_environment.KAFKA_LISTENER_SECURITY_PROTOCOL_MAP == "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT" &&
       strcontains(file("${path.module}/create-topic.sh"), "--bootstrap-server 127.0.0.1:19092") &&
@@ -71,6 +72,16 @@ run "defaults" {
       kubernetes_service_v1.kafka.spec[0].port[0].port == 9092
     )
     error_message = "Startup and readiness must use loopback metadata before the Pod IP is published; expose only the client listener."
+  }
+  assert {
+    condition = (
+      local.cluster_id == "b1jb01V7VzmS2ECEHYCREw" &&
+      tonumber(local.broker_environment.KAFKA_LOG_SEGMENT_BYTES) < tonumber(local.broker_environment.KAFKA_LOG_RETENTION_BYTES) &&
+      tonumber(local.broker_environment.KAFKA_LOG_RETENTION_BYTES) + 2 * tonumber(local.broker_environment.KAFKA_LOG_SEGMENT_BYTES) + tonumber(local.broker_environment.KAFKA_METADATA_MAX_RETENTION_BYTES) < 536870912 &&
+      local.broker_environment.KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS == "1" &&
+      local.broker_environment.KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS == "1"
+    )
+    error_message = "Use a resource-specific valid Kafka UUID and bounded logs with headroom on the 1 GiB claim."
   }
 }
 
@@ -111,7 +122,7 @@ run "same_name_other_group" {
     }
   }
   assert {
-    condition     = output.result.values.host != run.defaults.result.values.host && can(regex("^kafka-[a-f0-9]{32}$", local.resource_name))
+    condition     = output.result.values.host != run.defaults.result.values.host && can(regex("^kafka-[a-f0-9]{32}$", local.resource_name)) && local.cluster_id != "b1jb01V7VzmS2ECEHYCREw"
     error_message = "Same-name resources in different Radius groups must have distinct bounded identities."
   }
 }
@@ -157,7 +168,7 @@ run "case_insensitive_identity" {
     }
   }
   assert {
-    condition     = output.result.values.host == run.defaults.result.values.host
+    condition     = output.result.values.host == run.defaults.result.values.host && local.cluster_id == "b1jb01V7VzmS2ECEHYCREw"
     error_message = "Changing Radius ID casing must not replace Kafka objects."
   }
 }
@@ -172,10 +183,64 @@ run "null_topic" {
         type       = "Radius.Messaging/kafka"
         properties = { topic = null }
       }
+
     }
   }
   assert {
     condition     = local.broker_environment.RADIUS_KAFKA_TOPIC == "events"
     error_message = "A null optional topic must use the same default as the Bicep recipe."
   }
+}
+
+run "valid_underscore_prefix" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, { properties = { topic = "__orders" } })
+    })
+  }
+  assert {
+    condition     = local.broker_environment.RADIUS_KAFKA_TOPIC == "__orders"
+    error_message = "Allow valid user topics with a double underscore prefix."
+  }
+}
+
+run "reject_kubelet_expansion" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, { properties = { topic = "$(KAFKA_NODE_ID)" } })
+    })
+  }
+  expect_failures = [var.context]
+}
+
+run "reject_reserved_internal" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, { properties = { topic = "__consumer_offsets" } })
+    })
+  }
+  expect_failures = [var.context]
+}
+
+run "reject_invalid_syntax" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, { properties = { topic = "bad topic" } })
+    })
+  }
+  expect_failures = [var.context]
+}
+
+run "reject_too_long" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, { properties = { topic = join("", [for i in range(250) : "a"]) } })
+    })
+  }
+  expect_failures = [var.context]
 }
