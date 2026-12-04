@@ -12,6 +12,7 @@ ORAS
 PGDATA
 pgvector
 rrttest
+rustfs
 SLSA
 tmpfs
 vnet

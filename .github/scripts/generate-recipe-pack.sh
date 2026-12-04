@@ -30,6 +30,12 @@ REPO_ROOT="${1:-$(pwd)}"
 PACK_NAME="${2:-biceprecipepack}"
 OUTPUT_FILE="${3:-recipe-pack.bicep}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OBJECT_STORAGE_PROTOCOL="${OBJECT_STORAGE_PROTOCOL:-azureBlob}"
+case "$OBJECT_STORAGE_PROTOCOL" in
+    azureBlob) STORAGE_PLATFORM=kubernetes ;;
+    s3) STORAGE_PLATFORM=kubernetes-rustfs ;;
+    *) echo "Error: OBJECT_STORAGE_PROTOCOL must be azureBlob or s3" >&2; exit 1 ;;
+esac
 
 # Determine recipe type from pack name
 if [[ "$PACK_NAME" == *"terraform"* ]]; then
@@ -44,13 +50,37 @@ echo "==> Generating recipe pack '$PACK_NAME' from $RECIPE_TYPE recipes in $REPO
 
 # Find recipe directories based on type
 RECIPE_DIRS=()
+SELECTED_TYPES=()
+SAW_KUBERNETES_STORAGE=false
+SELECTED_KUBERNETES_STORAGE=false
+RECIPE_INVENTORY=$("$SCRIPT_DIR"/list-recipe-folders.sh "$REPO_ROOT" "$RECIPE_TYPE")
 while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "$line" == */Storage/objectStorage/recipes/kubernetes*/* ]]; then
+        SAW_KUBERNETES_STORAGE=true
+        [[ "$line" == */Storage/objectStorage/recipes/"$STORAGE_PLATFORM"/"$RECIPE_TYPE" ]] || continue
+        SELECTED_KUBERNETES_STORAGE=true
+    fi
+    type_path="${line%/recipes/*}"
+    type_key="$(basename "$(dirname "$type_path")")/$(basename "$type_path")"
+    for selected_type in "${SELECTED_TYPES[@]}"; do
+        if [[ "$selected_type" == "$type_key" ]]; then
+            echo "Error: duplicate recipe for Radius.$type_key; select one platform/backend" >&2
+            exit 1
+        fi
+    done
+    SELECTED_TYPES+=("$type_key")
     if [[ "$RECIPE_TYPE" == "bicep" ]] && [[ "$line" == *"/bicep" ]] && ls "$line"/*.bicep &>/dev/null; then
         RECIPE_DIRS+=("$line")
     elif [[ "$RECIPE_TYPE" == "terraform" ]] && [[ "$line" == *"/terraform" ]] && [[ -f "$line/main.tf" ]]; then
         RECIPE_DIRS+=("$line")
     fi
-done < <("$SCRIPT_DIR"/list-recipe-folders.sh "$REPO_ROOT" "$RECIPE_TYPE")
+done <<< "$RECIPE_INVENTORY"
+
+if [[ ( "$SAW_KUBERNETES_STORAGE" == true || "$OBJECT_STORAGE_PROTOCOL" == s3 ) && "$SELECTED_KUBERNETES_STORAGE" != true ]]; then
+    echo "Error: no $RECIPE_TYPE objectStorage recipe for $OBJECT_STORAGE_PROTOCOL ($STORAGE_PLATFORM)" >&2
+    exit 1
+fi
 
 if [[ ${#RECIPE_DIRS[@]} -eq 0 ]]; then
     echo "==> No $RECIPE_TYPE recipes found"
@@ -87,7 +117,12 @@ for recipe_dir in "${RECIPE_DIRS[@]}"; do
     
     if [[ "$RECIPE_TYPE" == "bicep" ]]; then
         # Find the .bicep file in the recipe directory
-        BICEP_FILE=$(ls "$recipe_dir"/*.bicep 2>/dev/null | head -n 1)
+        bicep_files=("$recipe_dir"/*.bicep)
+        if [[ ${#bicep_files[@]} != 1 ]]; then
+            echo "Error: expected one Bicep recipe in $recipe_dir" >&2
+            exit 1
+        fi
+        BICEP_FILE="${bicep_files[0]}"
         RECIPE_FILENAME=$(basename "$BICEP_FILE" .bicep)
         # OCI registry path for bicep recipes
         TEMPLATE_PATH="reciperegistry:5000/radius-recipes/${CATEGORY_LOWER}/${RESOURCE_LOWER}/${RECIPES_SUBPATH}/${RECIPE_FILENAME}:latest"

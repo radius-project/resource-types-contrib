@@ -5,12 +5,9 @@ types:
       The Radius.Storage/objectStorage Resource Type deploys an object storage
       container (an S3-style bucket / Azure Blob container / GCS bucket). To deploy
       one, add an objectStorage resource to the application definition Bicep file.
-      Unlike database types, no secret is required from the developer: Azure Storage
-      generates its own account keys, so the platform-engineer recipe needs no
-      injected credentials. On Kubernetes, the Kubernetes recipe runs a
-      single-node S3-compatible object store in the Environment's namespace,
-      creates the bucket named by `containerName`, and generates its own
-      secret key.
+      Developers do not supply account keys. Managed Azure Storage generates its
+      keys. For Kubernetes Bicep recipes, the platform engineer supplies an
+      existing Kubernetes Secret name; Terraform retains generated keys in state.
       ```bicep
       resource store 'Radius.Storage/objectStorage@2025-08-01-preview' = {
         name: 'store'
@@ -62,9 +59,11 @@ types:
       deployments, use `store.properties.secrets.name` as the `secretName` and the
       desired key in an explicitly authored `secretKeyRef`.
 
-      The schema is platform-neutral: the same developer-facing properties can be
-      backed by Azure Blob Storage, AWS S3, or a Kubernetes object-store recipe by
-      changing only the platform recipe's module source, parameters, and outputs.
+      Blob recipes expose the Azure Blob API. The explicit Kubernetes RustFS
+      alternative exposes S3 instead. Select one protocol per Environment.
+      S3 connections use endpoint, accessKeyId, region, forcePathStyle,
+      containerName and secrets.secretAccessKey, not Azure account fields.
+      A change of recipe does not translate API requests or migrate data.
 
     apiVersions:
       '2025-08-01-preview':
@@ -81,18 +80,35 @@ types:
               type: string
               default: data
               description: "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided."
+            protocol:
+              type: string
+              enum: [azureBlob, s3]
+              readOnly: true
+              description: "(Read Only) The API served by the recipe. Older Blob recipes can omit this property."
             endpoint:
               type: string
-              description: (Read Only) The object storage endpoint used to connect to the store. On Azure it is mapped from the recipe module's `primaryBlobEndpoint` output. For the Kubernetes recipe this is the in-cluster S3 endpoint, an `http` URL on port `9000` of the store's Service DNS name.
+              description: "(Read Only) The account endpoint, without credentials or a bucket. S3 recipes return an HTTP Service URL on port 9000. Blob recipes keep their Blob endpoint format."
               readOnly: true
             accountName:
               type: string
-              description: (Read Only) The storage account name. On Azure it is the Azure Storage account name, mapped from the recipe module's `name` output. The Kubernetes recipe sets it to the S3 access key ID.
+              description: "(Read Only) The Blob account name. Set by the recipe or mapped from the Azure module's name output. Absent for S3."
+              readOnly: true
+            accessKeyId:
+              type: string
+              description: "(Read Only) The S3 access key ID. Absent for Blob."
+              readOnly: true
+            region:
+              type: string
+              description: "(Read Only) The S3 signing region. RustFS uses us-east-1. Absent for Blob."
+              readOnly: true
+            forcePathStyle:
+              type: boolean
+              description: "(Read Only) Whether S3 clients must use path-style requests. True for RustFS. Absent for Blob."
               readOnly: true
             secrets:
               type: object
               description: >-
-                (Read-only) Recipe secrets. The reserved `name` sub-property references the managed
+                (Read Only) Recipe secrets. The reserved `name` sub-property references the managed
                 Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`;
                 the other sub-properties declare secret keys whose values are written only into that
                 managed secret (never onto this resource). Consumers bind a key into a container env var
@@ -101,13 +117,20 @@ types:
                 name:
                   type: string
                   readOnly: true
-                  description: (Reserved) Name of the managed Radius.Security/secrets resource. Use as `secretName` in a container `secretKeyRef`.
+                  description: "(Read Only) Reserved name of the managed Radius.Security/secrets resource. Use as secretName in a container secretKeyRef."
                 connectionString:
                   type: string
                   readOnly: true
-                  description: (Read Only) The connection string used to connect to the store. On Azure it is mapped from the recipe module's `primaryConnectionString` output. The Kubernetes recipe sets it to the endpoint URL with the access key ID and secret key embedded as user information. Delivered via the managed secret.
+                  x-radius-sensitive: true
+                  description: "(Read Only) The Azure Blob connection string, delivered through the managed secret. This is not an S3 connection string. Absent for S3."
                 accountKey:
                   type: string
                   readOnly: true
-                  description: (Read Only) The access key used to connect to the store. On Azure it is the Azure Storage account access key, mapped from the recipe module's `primaryAccessKey` output. The Kubernetes recipe sets it to the generated S3 secret access key. Delivered via the managed secret.
+                  x-radius-sensitive: true
+                  description: "(Read Only) The Blob account access key, delivered through the managed secret. Absent for S3."
+                secretAccessKey:
+                  type: string
+                  readOnly: true
+                  x-radius-sensitive: true
+                  description: "(Read Only) The S3 secret access key, delivered only through the managed secret. Absent for Blob."
           required: [environment]

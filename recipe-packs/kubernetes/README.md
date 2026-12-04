@@ -5,6 +5,12 @@ This folder contains the **Kubernetes Recipe Pack** — a collection of Recipes 
 | File | Description |
 | --- | --- |
 | `default.bicep` | Recipe Pack wiring the Bicep recipes for all Kubernetes-provisioned types. |
+| `s3.bicep` | Explicit RustFS S3 alternative with its own `kubernetes-s3` pack ID. Requires an immutable recipe source and an operator-owned credential Secret name. |
+
+The S3 alternative does not replace the Blob default or change cloud AWS/Azure
+packs. See the [object storage protocol and migration guide](../../Storage/objectStorage/README.md)
+before selection. It changes the API; it does not convert an application or
+copy data. This draft has no public Terraform source and does not publish artifacts.
 
 The pack declares one `Radius.Core/recipePacks` resource whose `recipes` map contains an entry for every Resource Type. It does not create or modify a `Radius.Core/environments` resource.
 

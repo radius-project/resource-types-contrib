@@ -1,50 +1,175 @@
 # Radius.Storage/objectStorage
 
-## Overview
+This type represents one object container. `containerName` defaults to `data`.
+`environment` is required; `application` is optional. The API version remains
+`2025-08-01-preview`.
 
-The **Radius.Storage/objectStorage** resource type represents an object storage container (an S3-style bucket / Azure Blob container / GCS bucket). It allows developers to create and easily connect to object storage as part of their Radius applications. Unlike database types, no secret is required from the developer — Azure Storage generates its own account keys, so the platform's Recipe provisions the account without any injected credentials. The Kubernetes Recipe likewise generates its own secret key.
+## Protocol contract
 
-Developer documentation is embedded in the resource type definition YAML file and is accessible via the `rad resource-type show Radius.Storage/objectStorage` command.
+Select one backend for this type in an Environment. Blob remains the default.
+Blob and S3 are different APIs. A recipe change does not convert an application
+or move its data.
 
-## Properties
-
-| Property | Type | Access | Description |
-| --- | --- | --- | --- |
-| `environment` | string | Required | The Radius Environment ID. Typically set by the `rad` CLI. |
-| `application` | string | Optional | The Radius Application ID. |
-| `containerName` | string | Optional | The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data`. |
-| `endpoint` | string | Read only | The object storage endpoint. On Azure, set from the Recipe module's `primaryBlobEndpoint` output. On Kubernetes, the in-cluster S3 endpoint. |
-| `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource; `secrets.connectionString`, `secrets.accountKey` are the secret keys (delivered via that managed secret, never stored on the resource). |
-| `accountName` | string | Read only | The storage account name. On Azure, the Azure Storage account name, set from the Recipe module's `name` output. On Kubernetes, the S3 access key ID. |
-
-The schema is platform-neutral: the same developer-facing properties can be backed by Azure Blob Storage, AWS S3, or a Kubernetes object-store recipe by changing only the platform recipe's module source, parameters, and outputs.
-
-## Recipe Packs
-
-Recipes for this resource type are provided through the platform Recipe Packs at the repository root under [`recipe-packs/`](../../recipe-packs/). A platform engineer configures an Environment by deploying the Recipe Pack for their target platform, which registers the Recipe for `Radius.Storage/objectStorage` along with the Recipes for every other Resource Type on that platform.
-
-| Platform | Recipe Pack | Recipe source |
+| Output | Blob recipes | Explicit RustFS recipes |
 | --- | --- | --- |
-| Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | Direct module — Azure Verified Module `mcr.microsoft.com/bicep/avm/res/storage/storage-account:0.32.1` |
-| Kubernetes | [`recipe-packs/kubernetes/default.bicep`](../../recipe-packs/kubernetes/default.bicep) | In-cluster RustFS `Deployment` + `Service` + `PersistentVolumeClaim` [`recipes/kubernetes`](recipes/kubernetes) |
+| `protocol` | `azureBlob` (older recipes can omit it) | `s3` |
+| `endpoint` | Blob account endpoint | `http://<service>.<namespace>.svc.cluster.local:9000` |
+| `accountName` | Blob account name | Absent |
+| `secrets.accountKey` | Blob account key | Absent |
+| `secrets.connectionString` | Azure Blob connection string | Absent |
+| `accessKeyId` | Absent | S3 access key ID |
+| `region` | Absent | `us-east-1` |
+| `forcePathStyle` | Absent | `true` |
+| `secrets.secretAccessKey` | Absent | S3 secret access key |
 
-### Kubernetes Recipe
+`secrets.name` is reserved for the Radius-managed Secret name. Secret outputs go
+only into that managed Secret. They are not ordinary resource properties.
+No S3 output contains a password in a URL or a fake Azure connection string.
+All protocol-specific outputs are optional in the shared schema.
 
-The Kubernetes Recipe ([`recipes/kubernetes/bicep/kubernetes-objectstorage.bicep`](recipes/kubernetes/bicep/kubernetes-objectstorage.bicep)) runs a single-node [RustFS](https://github.com/rustfs/rustfs) server, an S3-compatible object store, from the `rustfs/rustfs` image in the Environment's namespace. It is meant for development and testing:
+The Azure pack uses the Azure Verified Module for managed Blob Storage.
+The Kubernetes Blob recipes and default-pack integration are supplied by
+[PR517](https://github.com/radius-project/resource-types-contrib/pull/517).
+The RustFS alternative is in [`recipes/kubernetes-rustfs`](recipes/kubernetes-rustfs).
 
-- The Deployment, Service, Secret and `PersistentVolumeClaim` are named `<resource-name>-<suffix>`, where the suffix is derived from the resource ID, so two resources with the same name never share objects or data.
-- Objects are stored on a 1 GiB `ReadWriteOnce` `PersistentVolumeClaim` from the cluster's default StorageClass, so they survive Pod restarts. The claim is deleted with the resource.
-- Clients connect over plain HTTP on port `9000`. There is no TLS. Use path-style requests (`<endpoint>/<bucket>`); any region name works, for example `us-east-1`.
-- When the server starts, the Recipe creates the bucket named by `containerName`. The Pod reports ready only after the bucket exists. The name must follow the S3 bucket naming rules: 3 to 63 lowercase letters, digits, dots and hyphens, starting and ending with a letter or digit.
-- The credentials are the server's root credentials. The Recipe generates a new secret key on each deployment and restarts the server with it, like the generated password of the RabbitMQ Recipe. A container that reads the key from the managed secret picks up the new value when it restarts.
+## RustFS development backend
 
-| Output | Value |
-| --- | --- |
-| `endpoint` | The S3 endpoint, `http://<resource-name>-<suffix>.<namespace>.svc.cluster.local:9000`. |
-| `accountName` | The S3 access key ID, `radius`. |
-| `secrets.accountKey` | The S3 secret access key, generated by the Recipe. Delivered through the managed secret. |
-| `secrets.connectionString` | The endpoint with the credentials embedded, `http://<accountName>:<accountKey>@<resource-name>-<suffix>.<namespace>.svc.cluster.local:9000`. Delivered through the managed secret. |
+The paired Bicep and Terraform recipes use RustFS `1.0.0`, pinned to the same
+multi-platform image digest (Linux AMD64 and ARM64). A single `Recreate`
+Deployment uses a 1 GiB `ReadWriteOnce` PVC. The full Radius resource ID determines
+the object names and selectors. Equal display names do not share data or traffic.
+Both recipes track the owned Secret, PVC, Deployment and Service for cleanup.
 
-## Using the resource type
+This is a development server: plain HTTP, root credentials, one replica, no
+high availability, and no backup. Deleting the Radius resource deletes its PVC
+and data. A Pod restart keeps the PVC. Do not use this recipe for production data.
 
-Add an `objectStorage` resource to your application and connect a container to it. With Radius control-plane support from `radius-project/radius#12709` and Kubernetes Container Recipe support from `resource-types-contrib#300` or later, one connection named `storage` injects ordinary `CONNECTION_STORAGE_ENDPOINT`, `CONNECTION_STORAGE_ACCOUNTNAME`, and `CONNECTION_STORAGE_CONTAINERNAME` values plus secret-backed `CONNECTION_STORAGE_CONNECTIONSTRING` and `CONNECTION_STORAGE_ACCOUNTKEY`. No second managed-Secret connection is needed on compatible Kubernetes versions. For custom or backward-compatible Kubernetes configuration, `store.properties.secrets.name` remains available as the `secretName` for an explicitly authored `secretKeyRef`. See [`test/app.bicep`](test/app.bicep) for the gradual-adoption example.
+Bucket initialization uses signed S3 requests. Readiness requires authenticated
+access to the bucket. Initialization stops after at most 30 attempts. Each
+request has a three-second timeout. Permanent HTTP errors fail immediately;
+network errors, conflicts, throttling and server failures have bounded retries.
+Invalid bucket names or credentials fail without printing credential values.
+Kubernetes can restart a failed Pod; it does not mark a bad configuration ready.
+
+### Credential ownership
+
+Bicep takes only `objectStorageS3CredentialsSecretName`, default
+`<resource-name>-s3-credentials`. An operator creates this Secret in the existing
+runtime namespace with `data.accessKeyId` and `data.secretAccessKey` (base64-encoded
+Kubernetes Secret data). The access ID must contain 8-128 ASCII letters/digits;
+the secret must contain 32-128 ASCII letters/digits. Do not use `rustfsadmin`.
+Use a cryptographic generator for both values. Missing Secret/key access fails.
+The runtime must support reading an `existing core/Secret@v1`; compilation alone
+does not prove that operation works on a particular Radius installation.
+
+The recipe copies the keys to an owned Secret. It never writes or deletes the
+source Secret and never returns its ID for cleanup. Only the source name goes
+into Recipe Pack or Environment parameters, which are readable. `@secure()`
+does not protect a credential copied into those properties.
+
+Unchanged Bicep source credentials survive redeployment. A deliberate source
+Secret update changes the Pod template on the next deployment and restarts the
+server. Consumers must then restart to read the new managed Secret value.
+Terraform generates a stable ID from the full resource ID and retains a
+48-character cryptographic secret in random-provider state. The result is
+sensitive, but state still contains the secret: encrypt it and restrict access.
+Use deliberate random-resource replacement for Terraform key rotation.
+
+Both recipes accept `objectStorageS3StorageSize` (default `1Gi`) and
+`objectStorageS3StorageClassName` (Bicep empty / Terraform null uses the default).
+Changing recipe language is not a state or data migration.
+
+### Pack selection and delivery
+
+[`recipe-packs/kubernetes/s3.bicep`](../../recipe-packs/kubernetes/s3.bicep) creates
+the distinct `kubernetes-s3` pack. It includes the non-storage Kubernetes
+defaults; it is not an AWS or Azure managed-cloud pack. Supply the immutable
+RustFS recipe source and source Secret name. Attach it only to an Environment
+whose applications use S3.
+
+For generated local packs, set `RECIPE_PLATFORM_FILTER=kubernetes` and
+`OBJECT_STORAGE_PROTOCOL=s3`. The selector defaults to `azureBlob`, rejects an
+unknown protocol or missing selected backend, and rejects duplicate type entries.
+The Bicep publication input uses `objectstorage-rustfs`, not the legacy ambiguous
+`objectstorage` alias. Integration with PR517 must keep Blob publication separate.
+Do not move an existing Blob alias to S3.
+
+The local Terraform build script produces `objectStorage-kubernetes-rustfs.zip`
+for its cluster module server. This is not a public Terraform release or registry.
+No public Terraform source is claimed by this draft.
+
+## Application connection
+
+Use the existing [`test/app.bicep`](test/app.bicep), with
+`objectStorageProtocol=s3` for RustFS. The default remains Azure; the resource
+name `store`, bucket `data`, and default Blob Secret bindings do not change.
+The demo image is a wiring fixture, not an S3 client. Real API tests use a
+separate verifier process, not a second application.
+
+An AWS SDK for JavaScript v3 client uses:
+
+```javascript
+const client = new S3Client({
+  endpoint: process.env.STORAGE_ENDPOINT,
+  region: process.env.STORAGE_REGION,
+  forcePathStyle: process.env.STORAGE_FORCEPATHSTYLE === 'true',
+  credentials: {
+    accessKeyId: process.env.STORAGE_ACCESSKEYID,
+    secretAccessKey: process.env.STORAGE_SECRETACCESSKEY,
+  },
+});
+// Use STORAGE_CONTAINERNAME as Bucket in each operation.
+```
+
+Bind `STORAGE_SECRETACCESSKEY` with `secretKeyRef`, using
+`store.properties.secrets.name` and key `secretAccessKey`. On compatible
+Container Recipes, a connection named `storage` injects the corresponding
+`CONNECTION_STORAGE_*` variables, including the managed secret reference.
+Do not bind Blob secret keys for an S3 resource.
+
+## Migration and rollback
+
+Create a **new destination resource** with the chosen protocol and new storage.
+Update the application's SDK, endpoint, credentials, region and path-style
+settings. Copy objects explicitly with tools that support both source and
+destination APIs. Check object counts, contents and metadata. Pause writes,
+copy the final changes, then switch the application. Keep the source and its
+backup until the rollback window ends. To roll back, restore the application's
+old configuration and reconcile writes made after cutover.
+
+Never reuse the old PVC for a different protocol or assume automatic conversion.
+This draft also changes the object naming and credential contract from
+[PR366](https://github.com/radius-project/resource-types-contrib/pull/366).
+Do not apply it in place to an existing PR366 deployment with data. Create a
+new destination and use the copy and rollback process above.
+
+## Checks
+
+Run the focused checks from the repository root:
+
+```bash
+node --test .github/scripts/tests/test-rustfs-contract.js .github/scripts/tests/test-rustfs-local.js
+terraform -chdir=Storage/objectStorage/recipes/kubernetes-rustfs/terraform init -backend=false -input=false
+terraform -chdir=Storage/objectStorage/recipes/kubernetes-rustfs/terraform validate
+terraform -chdir=Storage/objectStorage/recipes/kubernetes-rustfs/terraform test
+bash .github/scripts/tests/test-objectstorage-pack-selection.sh
+```
+
+The Node tests need the Radius-bundled compiler at `~/.rad/bin/bicep` (or `BICEP`)
+and Docker. They use unique local containers and volumes, then remove them.
+Terraform mocks only Kubernetes; its real random provider proves state retains
+the secret across applies. Publish the updated object storage and containers
+schema extensions and register their local `objectStorage` and `containers`
+aliases before compiling the sole app. Keep the `radius` alias for Core types.
+
+`test/kubernetes-rustfs/test.sh` requires a dedicated
+Radius test Environment with the RustFS pack already selected. It never changes
+the namespace or pack of an existing Environment. Live checks must prove Secret
+GET, managed-secret projection, credentials on redeployment, PVC persistence,
+same-name resource isolation and cleanup on the target Radius version.
+Run it with `OBJECT_STORAGE_RUSTFS_DEDICATED_TEST=1` and five arguments: recipe
+directory, `bicep` or `terraform`, full Environment ID, workspace, and existing
+namespace. For Bicep, select the default source name `store-s3-credentials`.
+The hook creates that fixture through JSON on standard input and refuses to
+overwrite an existing Secret. It removes only its own fixture after it verifies
+Radius left it in place.
