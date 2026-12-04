@@ -76,7 +76,8 @@ if [[ "$RESOURCE_TYPE" == Radius.Data/sqlServerDatabases && "$PLATFORM" == kuber
     # shellcheck source=.github/scripts/lib-sqlserver-eula.sh
     source "$SCRIPT_DIR/lib-sqlserver-eula.sh"
     SQLSERVER_EULA="$(rtc_read_sqlserver_eula)"
-    [[ "$SQLSERVER_EULA" == Y ]] || exit 0
+    # Status 77 lets the suite distinguish an untested Recipe from a pass.
+    [[ "$SQLSERVER_EULA" == Y ]] || exit 77
 fi
 
 # Determine workspace and environment names based on platform (with overrides)

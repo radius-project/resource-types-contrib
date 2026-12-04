@@ -116,7 +116,7 @@ for kind in bicep terraform; do
                     grep -Fq 'Error: RTC_SQLSERVER_ACCEPT_EULA must be' "$TEST_ROOT/runner.log" || fail "Runner omitted the invalid-consent error"
                     ;;
                 *)
-                    [[ "$status" == 0 ]] || fail "Runner did not skip without consent"
+                    [[ "$status" == 77 ]] || fail "Runner did not return skip status 77 without consent"
                     [[ ! -s "$COMMAND_CALLS" ]] || fail "Runner accessed a cluster without consent"
                     grep -Fq 'Skipping SQL Server Kubernetes Recipe: no operator EULA consent' "$TEST_ROOT/runner.log" || fail "Runner did not explain the skip"
                     ;;
@@ -136,5 +136,57 @@ for recipe in Data/widgets/recipes/kubernetes/bicep Data/sqlServerDatabases/reci
         ! grep -q 'RTC_SQLSERVER_ACCEPT_EULA' "$TEST_ROOT/runner.log" || fail "Unrelated Recipe parsed Kubernetes SQL consent"
     )
 done
+
+# Exercise suite accounting with the real SQL consent gate and mocked other tests.
+suite="$TEST_ROOT/suite"
+mkdir -p "$suite/.github/scripts"
+cp "$REPO_ROOT/.github/scripts/"{test-all-recipes,list-recipe-folders,lib-recipe-platform-filter}.sh "$suite/.github/scripts/"
+cat >"$suite/.github/scripts/test-recipe.sh" <<'EOF'
+#!/bin/bash
+if [[ "$1" == */Data/sqlServerDatabases/recipes/kubernetes/* ]]; then
+    exec bash "$REAL_SQLSERVER_RUNNER" "$@"
+fi
+exit "${OTHER_RECIPE_STATUS:-0}"
+EOF
+chmod +x "$suite/.github/scripts/"*.sh
+export REAL_SQLSERVER_RUNNER="$RUNNER"
+for consent in unset N invalid; do
+    : >"$COMMAND_CALLS"
+    (
+        cd "$suite"
+        status=0
+        with_consent "$consent" env "PATH=$TEST_ROOT/bin:$PATH" RECIPE_PLATFORM_FILTER=kubernetes \
+            bash .github/scripts/test-all-recipes.sh "$FIXTURE_ROOT" default all >"$TEST_ROOT/suite.log" 2>&1 || status=$?
+        if [[ "$consent" == invalid ]]; then
+            [[ "$status" == 1 ]] || fail "Suite hid invalid consent failures"
+            grep -Fxq 'Failed: 2' "$TEST_ROOT/suite.log" || fail "Suite did not count invalid consent failures"
+        else
+            [[ "$status" == 0 ]] || fail "Skipped Recipes failed the suite"
+            grep -Fxq 'Passed: 2' "$TEST_ROOT/suite.log" || fail "Suite changed unrelated passes"
+            grep -Fxq 'Skipped: 2' "$TEST_ROOT/suite.log" || fail "Suite counted SQL Server skips as passes"
+            grep -Fxq 'Failed: 0' "$TEST_ROOT/suite.log" || fail "Suite counted skips as failures"
+        fi
+        [[ ! -s "$COMMAND_CALLS" ]] || fail "Suite accessed a cluster without consent"
+    )
+done
+(
+    cd "$suite"
+    RECIPE_PLATFORM_FILTER=kubernetes bash .github/scripts/test-all-recipes.sh \
+        "$TEST_ROOT/only-sql" default all >"$TEST_ROOT/suite.log" 2>&1 ||
+        fail "An all-skipped suite failed"
+    grep -Fxq 'Passed: 0' "$TEST_ROOT/suite.log" || fail "An all-skipped suite reported passes"
+    grep -Fxq 'Skipped: 2' "$TEST_ROOT/suite.log" || fail "An all-skipped suite lost skipped tests"
+    grep -Fxq 'Failed: 0' "$TEST_ROOT/suite.log" || fail "An all-skipped suite reported failures"
+)
+(
+    cd "$suite"
+    status=0
+    OTHER_RECIPE_STATUS=42 RECIPE_PLATFORM_FILTER=kubernetes bash .github/scripts/test-all-recipes.sh \
+        "$FIXTURE_ROOT" default all >"$TEST_ROOT/suite.log" 2>&1 || status=$?
+    [[ "$status" == 1 ]] || fail "Suite hid non-skip failures"
+    grep -Fxq 'Passed: 0' "$TEST_ROOT/suite.log" || fail "Suite counted failures as passes"
+    grep -Fxq 'Skipped: 2' "$TEST_ROOT/suite.log" || fail "Suite lost SQL Server skips"
+    grep -Fxq 'Failed: 2' "$TEST_ROOT/suite.log" || fail "Suite treated non-77 errors as skips"
+)
 
 echo "SQL Server EULA opt-in and skip tests passed (no cluster accessed)"

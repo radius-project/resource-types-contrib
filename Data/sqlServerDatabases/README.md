@@ -99,10 +99,22 @@ if that compiler is not at `~/.rad/bin/bicep` (`bicep.exe` on Windows).
 node --test .github/scripts/tests/test-sqlserver-kubernetes.js
 shellcheck Data/sqlServerDatabases/recipes/kubernetes/terraform/bootstrap.sh
 bash .github/scripts/tests/test-sqlserver-eula.sh
-terraform -chdir=Data/sqlServerDatabases/recipes/kubernetes/terraform init -backend=false
-terraform -chdir=Data/sqlServerDatabases/recipes/kubernetes/terraform validate
-terraform -chdir=Data/sqlServerDatabases/recipes/kubernetes/terraform test
+(
+  set -e
+  module_dir=$(mktemp -d)
+  trap 'rm -rf -- "$module_dir"' EXIT
+  recipe_dir=Data/sqlServerDatabases/recipes/kubernetes/terraform
+  cp "$recipe_dir/main.tf" "$recipe_dir/bootstrap.sh" "$module_dir/"
+  cp -R "$recipe_dir/tests" "$module_dir/"
+  terraform -chdir="$module_dir" init -backend=false
+  terraform -chdir="$module_dir" validate
+  terraform -chdir="$module_dir" test
+)
 ```
+
+Terraform checks use a temporary module copy. This keeps downloaded providers,
+lock files and state out of the source directory that the publishing script
+includes in its ZIP archive. The temporary copy is removed on exit.
 
 See the [testing guide](../../docs/contributing/testing-resource-types-recipes.md)
 for local publishing and Recipe Pack registration. In a **dedicated** test
@@ -118,7 +130,10 @@ make test-recipe RECIPE_PATH=Data/sqlServerDatabases/recipes/kubernetes/terrafor
 The generated test packs and the Recipe test runner also require that explicit
 opt-in. With `RTC_SQLSERVER_ACCEPT_EULA` unset, empty, or `N`, pack generation
 omits only the Kubernetes SQL Server entry and the runner prints a skip reason
-before any workspace or cluster command. An invalid value is an error. Azure SQL
+before any workspace or cluster command. The direct runner returns skip status
+`77`; the full test suite counts these Recipes as skipped, not passed, and still
+succeeds if no tests fail. A direct `make test-recipe` can report the nonzero skip
+status. An invalid consent value is an error. Azure SQL
 and other resource types are not affected. Ordinary CI has no license opt-in:
 it still builds both Recipes, but skips their live deployment tests.
 
