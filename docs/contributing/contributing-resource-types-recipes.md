@@ -362,6 +362,12 @@ resource recipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
 - Handle secrets securely: mark sensitive properties `x-radius-sensitive: true` on the Resource Type and never log or expose credentials.
 - The Kubernetes Recipe Pack should be self-contained (in-cluster, no cloud provider configuration) so it can serve as the zero-config `kubernetes/` pack.
 
+### Namespace and Recipe Pack release tags
+
+**Release Namespace** and **Release Recipe Pack** create lightweight Git tags at the workflow's exact source commit. Before creating a tag or GitHub Release, both workflows require GitHub's commit API to return that SHA with `commit.verification.verified: true` and `reason: valid`. This gives the tag GitHub's **Verified** badge through its commit; artifact provenance attestations are separate and still required.
+
+An unsigned or unverified commit, a mismatched or malformed response, or an API failure stops release creation. An existing tag must point directly to the same commit, never an annotated tag object or a different SHA. Resolve verification or API access failures before retrying; do not move existing tags or replace a frozen source SHA. Choose a GitHub-verified source when planning a release. Dry runs skip these checks and still preview the version and bundle without creating tags, releases, or attestations.
+
 ### Publishing for a Radius release
 
 After a stable Radius release is public, Radius dispatches **Publish Bicep Recipes** on `main`. The run title is `bicep-recipes / <release_identifier>`.

@@ -322,6 +322,106 @@ test_namespace_release_choices() {
     assert_eq "$discovered" "$choices" "namespace release choices"
 }
 
+test_release_tag_verification() {
+    local fixture="$TEST_ROOT/release-verification" workflow script condition filter mode prerelease
+    local sha="0123456789abcdef0123456789abcdef01234567" tag
+    mkdir -p "$fixture/bin"
+    cat >"$fixture/bin/gh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+case "$1 $2" in
+    "api repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA")
+        cat "$FIXTURE/commit"
+        [[ "$API_FAILURE" != commit ]]
+        ;;
+    "api repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG")
+        cat "$FIXTURE/refs"
+        [[ "$API_FAILURE" != refs ]]
+        ;;
+    "release create")
+        printf '%s\n' "$@" >"$FIXTURE/created"
+        ;;
+    *) echo "Unexpected gh request: $*" >&2; exit 1 ;;
+esac
+EOF
+    chmod +x "$fixture/bin/gh"
+    jq -n --arg sha "$sha" \
+        '{sha:$sha,commit:{verification:{verified:true,reason:"valid"}}}' >"$fixture/valid"
+
+    for workflow in "$NAMESPACE_WORKFLOW" "$REPO_ROOT/.github/workflows/release-recipe-pack.yaml"; do
+        script="$(yq -r '.jobs.release.steps[] | select(.name == "Create tag and GitHub Release") | .run' "$workflow")"
+        condition="$(yq -r '.jobs.release.steps[] | select(.run // "" | contains("rtc_verify_release_target")) | .if' "$workflow")"
+        # shellcheck disable=SC2016 # GitHub expression, not a shell expansion.
+        assert_eq '${{ !inputs.dry_run }}' "$condition" "verification must stay inside the non-dry-run release step"
+        tag="Radius.Data/v0.1.0"
+        [[ "$workflow" == "$NAMESPACE_WORKFLOW" ]] || tag="recipe-pack/kubernetes/v0.1.0"
+
+        # Execute each actual workflow body, with all GitHub operations mocked.
+        for prerelease in false true; do
+            cp "$fixture/valid" "$fixture/commit"
+            echo '[]' >"$fixture/refs"
+            rm -f "$fixture/created"
+            (cd "$REPO_ROOT" && PATH="$fixture/bin:$PATH" FIXTURE="$fixture" API_FAILURE='' \
+                GITHUB_REPOSITORY=radius-project/resource-types-contrib GITHUB_SHA="$sha" TAG="$tag" \
+                IS_PRERELEASE="$prerelease" ASSET=bundle.tar.gz CHECKSUMS=checksums.txt bash -c "$script") ||
+                fail "verified release target was rejected"
+            local expected
+            expected="$(
+                printf '%s\n' release create "$tag" --repo radius-project/resource-types-contrib \
+                    --target "$sha" --title "$tag" --notes-file dist/notes.md --latest=false
+                [[ "$prerelease" != true ]] || echo --prerelease
+                printf '%s\n' bundle.tar.gz checksums.txt
+            )"
+            assert_eq "$expected" "$(cat "$fixture/created")" "verified release creation arguments"
+        done
+
+        for mode in unsigned unverified wrong-reason missing-verification wrong-sha malformed commit-api refs-api conflicting-tag annotated-tag malformed-refs; do
+            cp "$fixture/valid" "$fixture/commit"
+            echo '[]' >"$fixture/refs"
+            rm -f "$fixture/created"
+            local api_failure=''
+            case "$mode" in
+                unsigned) filter='.commit.verification = {verified:false,reason:"unsigned"}' ;;
+                unverified) filter='.commit.verification.verified = false' ;;
+                wrong-reason) filter='.commit.verification.reason = "unknown_key"' ;;
+                missing-verification) filter='del(.commit.verification)' ;;
+                wrong-sha) filter='.sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' ;;
+                *) filter='.' ;;
+            esac
+            jq "$filter" "$fixture/valid" >"$fixture/commit"
+            case "$mode" in
+                malformed) echo 'not json' >"$fixture/commit" ;;
+                commit-api) api_failure=commit ;;
+                refs-api) api_failure=refs ;;
+                conflicting-tag | annotated-tag)
+                    jq -n --arg ref "refs/tags/$tag" --arg sha "$sha" --arg mode "$mode" \
+                        '[{ref:$ref,object:{type:(if $mode == "annotated-tag" then "tag" else "commit" end),
+                            sha:(if $mode == "conflicting-tag" then "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" else $sha end)}}]' >"$fixture/refs"
+                    ;;
+                malformed-refs) echo '{}' >"$fixture/refs" ;;
+            esac
+            if (cd "$REPO_ROOT" && PATH="$fixture/bin:$PATH" FIXTURE="$fixture" API_FAILURE="$api_failure" \
+                GITHUB_REPOSITORY=radius-project/resource-types-contrib GITHUB_SHA="$sha" TAG="$tag" \
+                IS_PRERELEASE=false ASSET=bundle.tar.gz CHECKSUMS=checksums.txt bash -c "$script") \
+                >"$fixture/output" 2>"$fixture/error"; then
+                fail "$mode was accepted by $workflow"
+            fi
+            [[ ! -e "$fixture/created" ]] || fail "$mode reached release creation"
+            grep -q '^Error:' "$fixture/error" || fail "$mode failed without an actionable error"
+        done
+
+        # An existing lightweight tag at the exact verified commit is safe.
+        cp "$fixture/valid" "$fixture/commit"
+        jq -n --arg ref "refs/tags/$tag" --arg sha "$sha" \
+            '[{ref:$ref,object:{type:"commit",sha:$sha}}]' >"$fixture/refs"
+        (cd "$REPO_ROOT" && PATH="$fixture/bin:$PATH" FIXTURE="$fixture" API_FAILURE='' \
+            GITHUB_REPOSITORY=radius-project/resource-types-contrib GITHUB_SHA="$sha" TAG="$tag" \
+            IS_PRERELEASE=false ASSET=bundle.tar.gz CHECKSUMS=checksums.txt bash -c "$script") ||
+            fail "matching lightweight tag was rejected"
+        [[ -s "$fixture/created" ]] || fail "matching lightweight tag did not reach release creation"
+    done
+}
+
 test_prerelease_labels() {
     local repo="$TEST_ROOT/prerelease" label
     create_repo "$repo" "Data"
@@ -747,6 +847,7 @@ test_edge_fallback_until_stable_release
 test_edge_fallback_push_transitions
 test_recipe_publication_requires_main
 test_namespace_release_choices
+test_release_tag_verification
 test_prerelease_labels
 test_recipe_pack_versioning
 test_recipe_pack_bundle

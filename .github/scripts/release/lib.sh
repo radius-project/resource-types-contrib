@@ -180,6 +180,43 @@ rtc_emit() {
     fi
 }
 
+# Lightweight tags inherit GitHub's verification badge from their commit.
+# Keep the exact source SHA: annotated tags would break namespace OCI pins.
+rtc_verify_release_target() {
+    local repository="$1" sha="$2" tag="$3" commit refs
+    if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "Error: release target must be a full lowercase commit SHA, not '$sha'." >&2
+        return 1
+    fi
+
+    if ! commit="$(gh api "repos/${repository}/commits/${sha}")"; then
+        echo "Error: cannot read release commit ${repository}@${sha}. Check GitHub API access and retry before creating ${tag}." >&2
+        return 1
+    fi
+    if ! jq -se --arg sha "$sha" '
+        length == 1 and (.[0] | .sha == $sha and
+            .commit.verification.verified == true and .commit.verification.reason == "valid")
+    ' <<<"$commit" >/dev/null; then
+        echo "Error: release target ${sha} must match the GitHub response exactly and have verified=true, reason=valid. Resolve commit verification before retrying; never replace a frozen source SHA." >&2
+        return 1
+    fi
+
+    # --target is ignored by gh release create when the tag already exists.
+    # matching-refs returns [] for an absent tag; a failed API call is not absence.
+    if ! refs="$(gh api "repos/${repository}/git/matching-refs/tags/${tag}")"; then
+        echo "Error: cannot check existing tag ${tag}. Check GitHub API access and retry before creating the release." >&2
+        return 1
+    fi
+    if ! jq -se --arg ref "refs/tags/${tag}" --arg sha "$sha" '
+        length == 1 and (.[0] | type == "array" and all(.[];
+            (.ref | type == "string") and
+            (.ref != $ref or (.object.type == "commit" and .object.sha == $sha))))
+    ' <<<"$refs" >/dev/null; then
+        echo "Error: cannot confirm ${tag} is absent or points directly to ${sha}. Refusing a conflicting or annotated tag; inspect the GitHub response and do not move existing tags." >&2
+        return 1
+    fi
+}
+
 # -----------------------------------------------------------------------------
 # Release bundles
 #

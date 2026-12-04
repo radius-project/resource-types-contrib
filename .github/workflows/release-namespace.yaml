@@ -316,7 +316,9 @@ jobs:
           CHECKSUMS: ${{ steps.bundle.outputs.checksums }}
         run: |
           set -euo pipefail
-          args=(--target "$GITHUB_SHA" --title "$TAG" --notes-file dist/notes.md --latest=false)
+          source .github/scripts/release/lib.sh
+          rtc_verify_release_target "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$TAG"
+          args=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --notes-file dist/notes.md --latest=false)
           if [ "$IS_PRERELEASE" = "true" ]; then
             args+=(--prerelease)
           fi
