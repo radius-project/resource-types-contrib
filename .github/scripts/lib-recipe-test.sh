@@ -535,6 +535,12 @@ rtc_delete_dapr_secret_reader() {
 rtc_assert_recipe_result() {
     local resource_type="$1" app_name="$2" workspace_name="$3"
     case "$resource_type" in
+        Radius.Storage/objectStorage)
+            if [[ "${RTC_TEST_PLATFORM:-}" == kubernetes ]]; then
+                bash "$(dirname "${BASH_SOURCE[0]}")/../../Storage/objectStorage/test/verify-consumer.sh" \
+                    "${4:?Object storage assertion requires a Kubernetes namespace}" "$app_name"
+            fi
+            ;;
         Radius.Data/mySqlDatabases|Radius.Data/redisCaches)
             local kubernetes_namespace="${4:-}"
             local client_resource
