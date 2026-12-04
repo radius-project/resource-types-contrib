@@ -22,7 +22,19 @@ if [[ "$1" == create ]]; then
     cat >"$SECRET_INPUT"
     [[ "${FAIL_CREATE:-0}" != 1 ]]
 elif [[ "$1" == wait ]]; then
-    if [[ "$*" == *radapp.io/component=mongodb* ]]; then
+    selector=""
+    while [[ $# -gt 0 ]]; do
+        if [[ "$1" == -l ]]; then selector="$2"; break; fi
+        shift
+    done
+    IFS=, read -ra filters <<<"$selector"
+    for filter in "${filters[@]}"; do
+        case "$filter" in
+            radapp.io/application=mongorecipetest-*|radapp.io/resource=mongo-abcdef123456|radapp.io/resource=democontainer) ;;
+            *) echo "No Deployment matches label $filter." >&2; exit 1 ;;
+        esac
+    done
+    if [[ "$selector" == *,radapp.io/resource=mongo-abcdef123456 ]]; then
         [[ "${FAIL_DATABASE_READY:-0}" != 1 ]]
         exit $?
     fi
@@ -66,8 +78,8 @@ if grep -q '/test/kubernetes/app.bicep' "$CALLS"; then
     exit 1
 fi
 grep -q '^kubectl wait deployment .*radapp.io/resource=democontainer .*--timeout=180s' "$CALLS"
-grep -q '^kubectl wait deployment .*radapp.io/component=mongodb .*--timeout=360s' "$CALLS"
-database_wait=$(grep -n '^kubectl wait deployment .*radapp.io/component=mongodb' "$CALLS" | cut -d: -f1)
+grep -q '^kubectl wait deployment .*radapp.io/resource=mongo-abcdef123456 --for=condition=Available --timeout=360s' "$CALLS"
+database_wait=$(grep -n '^kubectl wait deployment .*radapp.io/resource=mongo-abcdef123456 ' "$CALLS" | cut -d: -f1)
 client_wait=$(grep -n '^kubectl wait deployment .*radapp.io/resource=democontainer' "$CALLS" | cut -d: -f1)
 [[ "$database_wait" -lt "$client_wait" ]]
 grep -q '^kubectl exec .*deployment/democontainer -c demo -- node -e ' "$CALLS"

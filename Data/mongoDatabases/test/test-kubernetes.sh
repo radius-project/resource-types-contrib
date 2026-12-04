@@ -60,7 +60,7 @@ rtc_assert_recipe_result() {
     local app_name="$2" namespace="$4" deployment
     local selector="radapp.io/application=$app_name,radapp.io/resource=democontainer"
     if ! kubectl wait deployment -n "$namespace" \
-        -l "radapp.io/application=$app_name,radapp.io/resource=$resource_name,radapp.io/component=mongodb" \
+        -l "radapp.io/application=$app_name,radapp.io/resource=$resource_name" \
         --for=condition=Available --timeout=360s; then
         echo "Error: MongoDB did not pass its authenticated readiness probe." >&2
         return 1
