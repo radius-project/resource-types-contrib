@@ -115,7 +115,9 @@ Both variants name their managed Kubernetes objects `os-` followed by a
 35 characters long, including for long developer names. Stores in different
 resource groups have different names. A dedicated `radapp.io/objectstorage-id`
 label isolates Service and Deployment selectors from other resource types.
-The operator-owned source Secret name is unchanged.
+The operator-owned source Secret name is unchanged. If its name equals the
+generated managed name, Bicep adds `-managed` only to the copied credentials
+Secret. The source Secret is never included in cleanup IDs.
 
 The server loads the same custom key from a Kubernetes Secret. The connection
 string includes a path-style Blob endpoint; `--disableProductStyleUrl` prevents
@@ -153,12 +155,16 @@ Run local contract checks from the repository root with Radius Bicep, Node.js,
 Python 3, Bash, and Terraform 1.7 or later:
 
 ```bash
-node --test .github/scripts/tests/test-objectstorage.js
-bash .github/scripts/tests/test-objectstorage-secret.sh
-terraform -chdir=Storage/objectStorage/recipes/kubernetes/terraform init -backend=false -input=false
-terraform -chdir=Storage/objectStorage/recipes/kubernetes/terraform validate
-terraform -chdir=Storage/objectStorage/recipes/kubernetes/terraform test
+make test-objectstorage-contract
+make test-objectstorage-inputs
 ```
+
+The Terraform target copies the module to a temporary directory, runs init,
+format, validation and tests there, then removes the copy. Do not initialize
+providers in the recipe source directory: the module publisher archives that
+directory, so local provider files would be included in the published module.
+CI runs the contract target in the Bicep matrix leg and the Terraform target in
+the Terraform leg.
 
 The Node suite compiles the existing Secret reference and checks Bicep snapshots
 and probe parity with Terraform. Snapshots substitute only the external Secret
@@ -192,5 +198,10 @@ See the [testing guide](../../docs/contributing/testing-resource-types-recipes.m
 All platforms use the same `test/app.bicep`, which checks provisioning and consumer
 secret wiring with `containerName: 'data'`. Its storage resource name defaults to
 `store`, preserving Azure and Terraform defaults. The Kubernetes Bicep helper
-supplies a unique name to match its source Secret. The app does not perform Blob
-operations; the localhost Azurite test checks those operations.
+supplies a unique name to match its source Secret. Before the shared helper
+cleans up a Kubernetes test app, its object storage assertion copies the demo
+consumer's managed Secret references into a temporary verification Pod. A bounded
+Node client checks that its connection string and key agree, then writes, reads
+and deletes a Blob. It does not read or print credential values in the runner.
+The assertion applies to both recipe languages and removes only its owned Pod,
+including on failure. Azure test behavior is unchanged.

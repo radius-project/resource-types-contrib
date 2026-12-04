@@ -17,6 +17,7 @@ param objectStorageStorageSize string = '1Gi'
 param objectStorageStorageClassName string = ''
 
 var resourceName = 'os-${replace(guid(toLower(context.resource.id)), '-', '')}'
+var managedCredentialsName = objectStorageCredentialsSecretName == resourceName ? '${resourceName}-managed' : resourceName
 var namespace = context.runtime.kubernetes.namespace
 var accountName = 'radiusstorage'
 var objectStorageAccountKey = base64ToString(credentialSource.data.accountKey)
@@ -74,7 +75,7 @@ resource credentialSource 'core/Secret@v1' existing = {
 
 resource credentials 'core/Secret@v1' = {
   metadata: {
-    name: resourceName
+    name: managedCredentialsName
     namespace: namespace
     labels: labels
   }

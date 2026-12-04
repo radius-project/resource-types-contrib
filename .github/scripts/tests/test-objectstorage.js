@@ -25,6 +25,7 @@ const terraform = fs.readFileSync(path.join(recipes, 'terraform/main.tf'), 'utf8
 const script = source.match(/var initializeContainer = '''\n([\s\S]*?\n)'''/)[1];
 const key = crypto.randomBytes(64).toString('base64');
 const account = 'radiusstorage';
+const consumerScript = fs.readFileSync(path.join(root, 'Storage/objectStorage/test/verify-blob.js'), 'utf8');
 
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8' });
@@ -63,12 +64,13 @@ test('Bicep renders named-container initialization, persistent storage, credenti
     fs.writeFileSync(recipe, source.replace('credentialSource.data.accountKey',
       `'${Buffer.from(key).toString('base64')}'`));
     const names = new Map();
-    for (const [group, name, custom] of [
+    for (const [group, name, custom, collision] of [
       ['test', 'store', false],
       ['test', 'store', true],
       ['other', 'store', false],
       ['test', 'a'.repeat(100), false],
       ['test', 'store-blob', false],
+      ['test', 'store', false, true],
     ]) {
       const id = `/planes/radius/local/resourceGroups/${group}/providers/Radius.Storage/objectStorage/${name}`;
       const params = path.join(dir, 'test.bicepparam');
@@ -83,6 +85,7 @@ param context = {
   }
 }
 ${custom ? "param objectStorageStorageSize = '4Gi'\nparam objectStorageStorageClassName = 'fixture-class'" : ''}
+${collision ? "param objectStorageCredentialsSecretName = 'os-86714f77d094524c9728a373864ae138'" : ''}
 `);
       run(bicep, ['snapshot', params, '--mode', 'Overwrite', '--subscription-id',
         '00000000-0000-0000-0000-000000000000', '--resource-group', 'fixture', '--location', 'westus3']);
@@ -96,8 +99,10 @@ ${custom ? "param objectStorageStorageSize = '4Gi'\nparam objectStorageStorageCl
       hash[6] = (hash[6] & 0x0f) | 0x50;
       hash[8] = (hash[8] & 0x3f) | 0x80;
       const expectedName = `os-${hash.toString('hex')}`;
-      assert.equal(secret.metadata.name, expectedName);
+      assert.equal(secret.metadata.name, collision ? `${expectedName}-managed` : expectedName);
+      if (collision) assert.notEqual(secret.metadata.name, expectedName, 'Preserve the operator source Secret');
       for (const resource of resources) {
+        if (resource.type === 'core/Secret@v1') continue;
         assert.equal(resource.properties.metadata.name, expectedName);
       }
       if (names.has(id)) assert.equal(names.get(id), expectedName);
@@ -210,6 +215,19 @@ test('Azurite creates the named container, rejects bad credentials, and retains 
     const path = `/${account}/app-files/fixture.txt`;
     assert.equal((await blobRequest('PUT', path, 'persistent blob')).status, 201);
     assert.deepEqual(await blobRequest('GET', path), { status: 200, data: 'persistent blob' });
+    assert.equal((await probe('data')).code, 0);
+    const consumer = spawnSync(process.execPath, ['-e', consumerScript], {
+      encoding: 'utf8',
+      env: { ...process.env, STORAGE_ACCOUNTKEY: key,
+        STORAGE_CONNECTIONSTRING: `DefaultEndpointsProtocol=http;AccountName=${account};AccountKey=${key};BlobEndpoint=http://127.0.0.1:10000/${account};` },
+    });
+    assert.equal(consumer.status, 0, consumer.stderr);
+    const wrongConsumer = spawnSync(process.execPath, ['-e', consumerScript], {
+      encoding: 'utf8',
+      env: { ...process.env, STORAGE_ACCOUNTKEY: 'wrong', STORAGE_CONNECTIONSTRING: `AccountKey=${key};` },
+    });
+    assert.equal(wrongConsumer.status, 1);
+    assert.equal(wrongConsumer.stderr.includes(key), false);
     const listing = await blobRequest('GET', `/${account}/app-files?restype=container&comp=list`);
     assert.equal(listing.status, 200);
     assert.match(listing.data, /<Name>fixture\.txt<\/Name>/);
