@@ -100,7 +100,11 @@ Before deploying or releasing this pack, confirm every referenced Recipe is publ
 RECIPE_PACK=kubernetes bash .github/scripts/release/verify-recipe-pack-sources.sh
 ```
 
-The four new Recipe sources are `mongodatabases`, `sqlserverdatabases`, `kafka`, and `objectstorage`. Their source PRs must merge before the publication workflow can build them. A push to `main` publishes commit and `:edge` tags, not `:latest`. Stable publication must follow the [Recipe publication lifecycle](../README.md#release-readiness); a pack release or namespace release alone does not advance `:latest`. Verify that the MongoDB and objectStorage artifacts include the existing-Secret contract, not an earlier raw-credential input.
+Kafka (#514) and RabbitMQ (#513) are now on `main`. Kafka still needs the publication input added by this pack change. The MySQL Terraform pair (#512), MongoDB (#516), SQL Server (#515), Blob object storage (#517), and containerImages pack wiring (#359) remain prerequisites. This branch must not replace their reviewed recipe implementations with earlier copies. The exact 13-type coverage check stays strict: until #359 lands, this template has 12 entries and the check fails on the missing containerImages entry.
+
+The four new Recipe sources are `mongodatabases`, `sqlserverdatabases`, `kafka`, and `objectstorage`. On the latest anonymous source check, all four `:latest` aliases were unavailable; the eight other aliases in this template resolved. Merged source code alone does not make an artifact available. A push to `main` publishes commit and `:edge` tags, not `:latest`. Stable publication must follow the [Recipe publication lifecycle](../README.md#release-readiness); a pack release or namespace release alone does not advance `:latest`. Repeat the source check before use or release. Verify that MongoDB and objectStorage artifacts include the existing-Secret contract, not an earlier raw-credential input.
+
+The current template uses literal recipe definitions, as required by the Radius embedded-pack loader. The proposed containerImages wiring in #359 still needs a compatible literal configuration: its Bicep parameter references compile to ARM expressions, which the loader does not evaluate. Recheck that constraint when integrating #359. Blob storage remains the default here; an S3 pack is a separate choice, not a replacement for the Blob source.
 
 ## Prerequisite: `bicepconfig.json`
 
@@ -108,13 +112,21 @@ The four new Recipe sources are `mongodatabases`, `sqlserverdatabases`, `kafka`,
 
 ```json
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "radius": "br:biceptypes.azurecr.io/radius:<rad-release-channel>"
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge"
   }
 }
 ```
 
-Replace `<rad-release-channel>` with the major and minor version of your `rad` CLI (for example `0.61` for `rad` 0.61.1), or `latest` for edge builds. A full version such as `0.61.1` is not a valid tag. `rad init` writes a similar file that also registers the `aws` extension.
+This example uses the development `edge` extension. For a released CLI, keep its
+working compatibility reference until the corresponding GHCR release tag has
+been published; do not substitute `edge` for a missing release tag. Future GHCR
+release tags are produced by the normal release workflow, not historical backfills.
+GHCR requires Bicep 0.45.6 or newer; check the actual compiler shown by `rad version`.
+Older `rad init` versions may still write ACR references. The repository's
+`./.github/scripts/update-bicepconfig.sh` migrates development `latest` references,
+preserves explicit release pins, and also registers the `aws` extension.
 
 ## Deploying
 

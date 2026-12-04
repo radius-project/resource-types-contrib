@@ -6,6 +6,10 @@ param eksClusterName string
 @description('Comma-separated IDs of VPC subnets for AWS Recipes that need a subnet group, for example subnet-0abc,subnet-0def. Use subnets in the EKS cluster VPC that span at least two Availability Zones. A JSON array string is also accepted.')
 param subnetIds string
 
+@description('Storage in GiB for every Radius.Data/mySqlDatabases DB instance. RDS can\'t shrink storage, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
+@minValue(20)
+param mySqlAllocatedStorage int = 20
+
 @description('Name of the Kubernetes Gateway resource that Radius.Compute/routes attach to. Must already exist in the cluster.')
 param routesGatewayName string
 
@@ -18,6 +22,10 @@ param containerImagesRegistry string
 @description('Name of the Kubernetes Secret holding registry credentials for Radius.Compute/containerImages. Leave empty for an unauthenticated registry.')
 param containerImagesRegistrySecretName string = ''
 
+@description('ARN of the IAM managed policy that is the permissions boundary of the roles that Radius.Compute/containers creates. The roles use its path. See recipe-packs/aws-eks/README.md.')
+@minLength(1)
+param appPermissionsBoundaryArn string
+
 resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'aws-eks'
   properties: {
@@ -28,11 +36,16 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         parameters: {
           eksClusterName: eksClusterName
           subnetIds: subnetIds
+          allocatedStorage: mySqlAllocatedStorage
         }
       }
       'Radius.Compute/containers': {
         kind: 'bicep'
-        source: 'ghcr.io/radius-project/kube-recipes/containers:latest'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/containers:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          appPermissionsBoundaryArn: appPermissionsBoundaryArn
+        }
       }
       'Radius.Compute/persistentVolumes': {
         kind: 'bicep'
