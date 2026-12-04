@@ -2,7 +2,12 @@
 
 ## Overview
 
-The **Radius.Storage/objectStorage** resource type represents an object storage container (an S3-style bucket / Azure Blob container / GCS bucket). It allows developers to create and easily connect to object storage as part of their Radius applications. Unlike database types, no secret is required from the developer — Azure Storage generates its own account keys, so the platform's Recipe provisions the account without any injected credentials.
+The **Radius.Storage/objectStorage** resource type represents an object storage
+container. Current recipes support the Azure Blob API through managed
+Azure Storage or Azurite on Kubernetes. Developers do not supply account keys.
+Managed Azure Storage generates its keys. For the Kubernetes Bicep recipe, the
+platform engineer supplies an existing Secret name; Terraform retains generated
+keys in state.
 
 Developer documentation is embedded in the resource type definition YAML file and is accessible via the `rad resource-type show Radius.Storage/objectStorage` command.
 
@@ -13,11 +18,16 @@ Developer documentation is embedded in the resource type definition YAML file an
 | `environment` | string | Required | The Radius Environment ID. Typically set by the `rad` CLI. |
 | `application` | string | Optional | The Radius Application ID. |
 | `containerName` | string | Optional | The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data`. |
+| `protocol` | string | Read only | The API served by the recipe. Kubernetes Blob recipes return `azureBlob`. Older recipes can omit it. |
 | `endpoint` | string | Read only | The object storage endpoint. Set from the Recipe module's `primaryBlobEndpoint` output. |
 | `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource; `secrets.connectionString`, `secrets.accountKey` are the secret keys (delivered via that managed secret, never stored on the resource). |
 | `accountName` | string | Read only | The Azure Storage account name. Set from the Recipe module's `name` output. |
 
-The schema is platform-neutral: the same developer-facing properties can be backed by Azure Blob Storage, AWS S3, or a Kubernetes object-store recipe by changing only the platform recipe's module source, parameters, and outputs.
+S3 uses a different API. An S3 recipe needs an explicit S3 output contract and
+application code that uses an S3 client. Changing a pack does not translate API
+requests or move data. RustFS/S3 changes belong in a separate draft follow-up to
+[#366](https://github.com/radius-project/resource-types-contrib/pull/366), not in
+these Blob recipes. Neither in-cluster service is a managed cloud storage service.
 
 ## Recipe Packs
 
@@ -92,7 +102,7 @@ requirement**: platform setup must create it before the recipe can run.
 
 ### Output and storage contract
 
-`result.values` contains `accountName: radiusstorage` and
+`result.values` contains `protocol: azureBlob`, `accountName: radiusstorage`, and
 `endpoint: http://<generated-name>.<namespace>.svc.cluster.local:10000/radiusstorage`.
 `result.secrets` contains `accountKey` and
 `connectionString: DefaultEndpointsProtocol=http;AccountName=radiusstorage;AccountKey=<key>;BlobEndpoint=<endpoint>;`.
@@ -159,8 +169,9 @@ suite checks direct Secret setup, name-only app parameters, ownership-safe
 cleanup, and failure handling without a cluster. Terraform tests use mocked
 Kubernetes objects but the real random provider to check key persistence across
 repeated applies. To also
-test real container creation, Blob upload/download, invalid credentials, and
-data retention after an Azurite restart, install Azurite 3.35.0 in a temporary
+test real container creation, Blob upload/list/download/delete, anonymous access
+rejection, invalid credentials, and data retention after an Azurite restart,
+install Azurite 3.35.0 in a temporary
 directory and set `AZURITE_CLI` to its `node_modules/azurite/dist/src/blob/main.js`.
 Then run the same Node command. The service test binds localhost port `10000`;
 that port must be free. It removes its temporary data and stops its own process.

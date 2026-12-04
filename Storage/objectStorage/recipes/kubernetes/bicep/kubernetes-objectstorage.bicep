@@ -222,6 +222,7 @@ output result object = {
     '/planes/kubernetes/local/namespaces/${namespace}/providers/core/Service/${svc.metadata.name}'
   ]
   values: {
+    protocol: 'azureBlob'
     endpoint: endpoint
     accountName: accountName
   }

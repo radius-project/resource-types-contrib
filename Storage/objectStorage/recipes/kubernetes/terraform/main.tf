@@ -208,6 +208,7 @@ output "result" {
       "/planes/kubernetes/local/namespaces/${local.namespace}/providers/core/Service/${kubernetes_service_v1.blob.metadata[0].name}"
     ]
     values = {
+      protocol    = "azureBlob"
       endpoint    = local.endpoint
       accountName = local.account_name
     }

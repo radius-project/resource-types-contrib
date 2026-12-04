@@ -53,7 +53,8 @@ test('Bicep renders named-container initialization, persistent storage, credenti
     assert.ok(JSON.stringify(template.resources.credentials).includes("base64ToString(reference('credentialSource').data.accountKey)"));
     assert.ok(!JSON.stringify(template.outputs.result.value.resources).includes('credentialSource'),
       'An operator-owned Secret must not be deleted with the recipe');
-    assert.deepEqual(Object.keys(template.outputs.result.value.values).sort(), ['accountName', 'endpoint']);
+    assert.deepEqual(Object.keys(template.outputs.result.value.values).sort(), ['accountName', 'endpoint', 'protocol']);
+    assert.equal(template.outputs.result.value.values.protocol, 'azureBlob');
     assert.deepEqual(Object.keys(template.outputs.result.value.secrets).sort(), ['accountKey', 'connectionString']);
     assert.equal(template.outputs.result.value.resources.length, 4);
 
@@ -144,15 +145,20 @@ function probe(container = 'app-files', accountKey = key) {
   });
 }
 
-function blobRequest(method, requestPath, body = '') {
+function blobRequest(method, requestPath, body = '', authenticated = true) {
   const date = new Date().toUTCString();
   const contentType = body ? 'application/octet-stream' : '';
   const headers = { 'x-ms-date': date, 'x-ms-version': '2021-12-02' };
   if (method === 'PUT') headers['x-ms-blob-type'] = 'BlockBlob';
   const canonicalHeaders = Object.keys(headers).sort().map(name => `${name}:${headers[name]}\n`).join('');
+  const url = new URL(requestPath, 'http://localhost');
+  const canonicalQuery = [...new Set(url.searchParams.keys())].sort()
+    .map(name => `\n${name}:${url.searchParams.getAll(name).sort().join(',')}`).join('');
   const message = [method, '', '', body ? Buffer.byteLength(body) : '', '', contentType,
-    '', '', '', '', '', ''].join('\n') + '\n' + canonicalHeaders + `/${account}${requestPath}`;
-  headers.Authorization = `SharedKey ${account}:${crypto.createHmac('sha256', Buffer.from(key, 'base64')).update(message).digest('base64')}`;
+    '', '', '', '', '', ''].join('\n') + '\n' + canonicalHeaders + `/${account}${url.pathname}${canonicalQuery}`;
+  if (authenticated) {
+    headers.Authorization = `SharedKey ${account}:${crypto.createHmac('sha256', Buffer.from(key, 'base64')).update(message).digest('base64')}`;
+  }
   headers['Content-Length'] = Buffer.byteLength(body);
   if (contentType) headers['Content-Type'] = contentType;
   return new Promise((resolve, reject) => {
@@ -204,6 +210,11 @@ test('Azurite creates the named container, rejects bad credentials, and retains 
     const path = `/${account}/app-files/fixture.txt`;
     assert.equal((await blobRequest('PUT', path, 'persistent blob')).status, 201);
     assert.deepEqual(await blobRequest('GET', path), { status: 200, data: 'persistent blob' });
+    const listing = await blobRequest('GET', `/${account}/app-files?restype=container&comp=list`);
+    assert.equal(listing.status, 200);
+    assert.match(listing.data, /<Name>fixture\.txt<\/Name>/);
+    const anonymous = await blobRequest('GET', path, '', false);
+    assert.ok([403, 404].includes(anonymous.status), 'Private blobs must reject anonymous reads');
     const badKey = await probe('app-files', crypto.randomBytes(64).toString('base64'));
     assert.equal(badKey.code, 1);
     assert.match(badKey.stderr, /HTTP 403/);
@@ -217,6 +228,8 @@ test('Azurite creates the named container, rejects bad credentials, and retains 
     await stop();
     await start();
     assert.deepEqual(await blobRequest('GET', path), { status: 200, data: 'persistent blob' });
+    assert.equal((await blobRequest('DELETE', path)).status, 202);
+    assert.equal((await blobRequest('GET', path)).status, 404);
   } finally {
     await stop();
     fs.rmSync(dir, { recursive: true, force: true });

@@ -17,8 +17,8 @@ variables {
 run "defaults" {
   command = apply
   assert {
-    condition     = output.result.values.endpoint == "http://os-86714f77d094524c9728a373864ae138.storage-test.svc.cluster.local:10000/radiusstorage" && output.result.values.accountName == "radiusstorage"
-    error_message = "Use an in-namespace path-style Blob endpoint and the configured account."
+    condition     = output.result.values.protocol == "azureBlob" && output.result.values.endpoint == "http://os-86714f77d094524c9728a373864ae138.storage-test.svc.cluster.local:10000/radiusstorage" && output.result.values.accountName == "radiusstorage"
+    error_message = "Identify the Blob API and keep the in-namespace path-style endpoint and configured account."
   }
   assert {
     condition     = output.result.secrets.connectionString == "DefaultEndpointsProtocol=http;AccountName=radiusstorage;AccountKey=${random_bytes.account_key.base64};BlobEndpoint=${output.result.values.endpoint};" && output.result.secrets.accountKey == random_bytes.account_key.base64 && can(regex("^[A-Za-z0-9+/]{86}==$", output.result.secrets.accountKey))
