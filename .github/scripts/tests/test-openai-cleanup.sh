@@ -153,14 +153,14 @@ cat >"$TEST_ROOT/bin/timeout" <<'EOF'
 echo "timeout $*" >>"$CALL_LOG"
 if [[ "$2" == 16m ]]; then
     shift 2
-    exec /usr/bin/timeout --kill-after=1s 60s "$@"
+    exec /usr/bin/timeout --kill-after=1s 12s "$@"
 fi
 exec /usr/bin/timeout "$@"
 EOF
 cat >"$TEST_ROOT/bin/sleep" <<'EOF'
 #!/bin/bash
 # Stop after a complete poll, not during a cleanup state write.
-if [[ "${CLEANUP_TIMEOUT_AFTER_POLLS:-0}" != 0 && "$*" == 15 ]]; then
+if [[ "${CLEANUP_TIMEOUT_AFTER_POLLS:-0}" != 0 ]]; then
     echo "cleanup poll" >>"$CALL_LOG"
     if [[ "$(grep -c '^cleanup poll$' "$CALL_LOG")" == "$CLEANUP_TIMEOUT_AFTER_POLLS" ]]; then
         echo "cleanup poll timeout" >>"$CALL_LOG"
@@ -189,6 +189,15 @@ no_mutation() {
         fail "unverified ownership must prevent mutation"
     fi
 }
+
+for interval in 1 30; do
+    : >"$CALL_LOG"
+    CLEANUP_TIMEOUT_AFTER_POLLS=2 sleep "$interval" || fail "allow the first cleanup poll"
+    poll_status=0
+    CLEANUP_TIMEOUT_AFTER_POLLS=2 sleep "$interval" || poll_status=$?
+    [[ "$poll_status" == 124 ]] || fail "stop the second cleanup poll regardless of interval"
+    grep -q '^cleanup poll timeout$' "$CALL_LOG" || fail "record the cleanup poll timeout"
+done
 
 # Cleanup fixtures start from a saved pending request, not just matching group tags.
 unrecorded_group="$GROUP_JSON"
@@ -289,6 +298,7 @@ for control in DELETE_FAIL PURGE_FAIL; do
 done
 for control in ACTIVE_STUCK PURGE_STUCK TOMBSTONE_MISSING QUOTA_STUCK; do
     if (export "$control=1" CLEANUP_TIMEOUT_AFTER_POLLS=2; run_test); then fail "$control must time out"; fi
+    grep -q '^cleanup poll timeout$' "$CALL_LOG" || fail "$control must reach the cleanup poll timeout"
     if grep -q '^az group delete ' "$CALL_LOG"; then fail "retain group after $control"; fi
     grep -q 'cleanup failed or timed out' "$TEST_ROOT/output" || fail "explicit timeout report"
 done
