@@ -166,6 +166,17 @@ test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provi
 	terraform -chdir="$$test_dir" init -backend=false -input=false; \
 	terraform -chdir="$$test_dir" test -no-color
 
+.PHONY: test-kafka-inputs
+test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out of Recipe archives (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-kafka-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp -R Messaging/kafka/recipes/kubernetes/terraform/. "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color -test-directory=contract-tests
+	@bash ./.github/scripts/tests/test-kafka-packaging.sh
+
 .PHONY: test-bicepconfig
 test-bicepconfig: ## Run offline Bicep extension configuration tests
 	@./.github/scripts/tests/test-update-bicepconfig.sh
