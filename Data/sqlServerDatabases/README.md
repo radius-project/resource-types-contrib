@@ -53,6 +53,9 @@ this login for an untrusted application. Both `sa` and that login use the
 supplied password, which must meet SQL Server password policy. Login and database
 names must contain 1 to 128 UTF-16 code units. SQL identifiers and string
 literals are escaped; sqlcmd variable substitution is disabled.
+Database names, login names and passwords must not contain line breaks
+(CR or LF). The bootstrap rejects them before starting SQL Server without
+printing the supplied values.
 Literal dollar signs in the database environment value are escaped for the Kubernetes node agent,
 so names containing `$(MSSQL_TCP_PORT)` or `$$` match the returned database name.
 

@@ -12,7 +12,7 @@ const bashPath = value => process.platform === 'win32'
   ? value.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`).replaceAll('\\', '/')
   : value;
 
-function runBootstrap({ consent = 'Y', failSetup = false, failLogin = false } = {}) {
+function runBootstrap({ consent = 'Y', failSetup = false, failLogin = false, inputs = {} } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sqlserver-bootstrap-'));
   const shellDir = bashPath(dir);
   try {
@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 `, { mode: 0o755 });
-    writeFileSync(server, '#!/bin/bash\nsleep 1\n', { mode: 0o755 });
+    writeFileSync(server, '#!/bin/bash\nprintf started > "$FIXTURE_DIR/server-started"\nsleep 1\n', { mode: 0o755 });
     writeFileSync(path.join(dir, 'bootstrap.sh'), bootstrap
       .replace('/opt/mssql-tools18/bin/sqlcmd', `"${shellDir}/sqlcmd"`)
       .replace('/opt/mssql/bin/sqlservr', `"${shellDir}/sqlservr"`));
@@ -44,6 +44,7 @@ done
         RADIUS_DATABASE: "db]'; DROP DATABASE master;--$(UNCHANGED)",
         RADIUS_USERNAME: "admin]';--",
         MSSQL_SA_PASSWORD: "Fixture-only'$(UNCHANGED)42!",
+        ...inputs,
         FIXTURE_DIR: shellDir,
         FAIL_SETUP: String(failSetup),
         FAIL_LOGIN: String(failLogin),
@@ -54,7 +55,7 @@ done
       try { return readFileSync(path.join(dir, name), 'utf8'); }
       catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
     };
-    return { ...result, sql: read('setup.sql'), args: read('args') };
+    return { ...result, sql: read('setup.sql'), args: read('args'), started: read('server-started') };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -85,6 +86,21 @@ test('bootstrap rejects missing license consent before starting SQL Server', () 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /license terms/);
   assert.equal(result.args, '');
+});
+
+test('bootstrap rejects multiline SQL inputs before starting the server without logging their values', () => {
+  for (const name of ['RADIUS_DATABASE', 'RADIUS_USERNAME', 'MSSQL_SA_PASSWORD']) {
+    for (const value of ['Fixture-private\n', 'Fixture-private\n\n', 'Fixture\nprivate', 'Fixture-private\r\n']) {
+      const result = runBootstrap({ inputs: { [name]: value } });
+      assert.equal(result.status, 1, `${name}: ${JSON.stringify(value)}`);
+      assert.ok(result.stderr.includes(`${name} must not contain line breaks`));
+      assert.equal(result.started, '');
+      assert.equal(result.args, '');
+      assert.equal(result.sql, '');
+      assert.ok(!result.stdout.includes('Fixture'));
+      assert.ok(!result.stderr.includes('Fixture'));
+    }
+  }
 });
 
 test('database setup failure is fatal and does not print SQL containing credentials', () => {

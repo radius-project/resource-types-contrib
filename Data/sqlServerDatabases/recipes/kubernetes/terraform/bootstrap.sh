@@ -6,6 +6,16 @@ if [[ "$ACCEPT_EULA" != Y ]]; then
     exit 1
 fi
 
+# SQL setup and readiness must use identical single-line values.
+for input in RADIUS_DATABASE RADIUS_USERNAME MSSQL_SA_PASSWORD; do
+    case "${!input}" in
+        *$'\n'* | *$'\r'*)
+            echo "Error: $input must not contain line breaks." >&2
+            exit 1
+            ;;
+    esac
+done
+
 sqlcmd=/opt/mssql-tools18/bin/sqlcmd
 umask 077
 sql_file=$(mktemp)
