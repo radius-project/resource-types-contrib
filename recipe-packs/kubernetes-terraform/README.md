@@ -177,3 +177,8 @@ Terraform test mode, which does not claim `initSql` coverage. SQL Server is
 skipped without operator consent, and image builds retain the shared
 registry-test exclusion tracked in #398. No live deployment is implied by
 successful static checks or module downloads.
+
+Both outer test drivers count entry exit code `77` as skipped, not tested or
+failed, and continue with other entries. If every selected test is skipped
+and no setup or discovery error occurs, the driver also returns `77`, not
+success. Callers must preserve that skip result.

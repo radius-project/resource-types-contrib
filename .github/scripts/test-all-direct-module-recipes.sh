@@ -92,7 +92,16 @@ for pack_id in "${packs[@]}"; do
         echo "=============================================================="
         echo "==> Direct-module test: $resource_type_dir (from pack '$pack_id')"
         echo "=============================================================="
-        if ! RTC_TEST_PLATFORM="$platform_group" "$SCRIPT_DIR/test-direct-module-recipe.sh" "${test_args[@]}"; then
+        if RTC_TEST_PLATFORM="$platform_group" "$SCRIPT_DIR/test-direct-module-recipe.sh" "${test_args[@]}"; then
+            test_status=0
+        else
+            test_status=$?
+        fi
+        if [[ "$test_status" -eq 77 ]]; then
+            echo "==> SKIPPED: $resource_type_dir from pack '$pack_id': entry returned 77"
+            tested=$((tested - 1))
+            skipped=$((skipped + 1))
+        elif [[ "$test_status" -ne 0 ]]; then
             echo "==> FAILED: $resource_type_dir" >&2
             failures=$((failures + 1))
         fi
@@ -105,6 +114,10 @@ echo "=============================================================="
 
 if [[ "$tested" -eq 0 && "$skipped" -eq 0 ]]; then
     echo "No direct-module Resource Types with test apps found for platform group '$platform_group'."
+fi
+
+if [[ "$tested" -eq 0 && "$skipped" -gt 0 && "$failures" -eq 0 ]]; then
+    exit 77
 fi
 
 [[ "$failures" -eq 0 ]]

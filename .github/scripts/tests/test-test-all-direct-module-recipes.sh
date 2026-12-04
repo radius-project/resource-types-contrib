@@ -98,6 +98,7 @@ export FAIL_TYPE=""
 cat >"$TEST_ROOT/bin/test-direct-module-recipe.sh" <<'EOF'
 #!/bin/bash
 echo "test-direct-module-recipe.sh $* platform=${RTC_TEST_PLATFORM:-unset}" >>"$CALL_LOG"
+[[ "$1" == "${SKIP_TYPE:-}" || "${SKIP_TYPE:-}" == all ]] && exit 77
 [[ "$1" == "$FAIL_TYPE" ]] && exit 1
 exit 0
 EOF
@@ -146,6 +147,24 @@ grep -q "test-direct-module-recipe.sh Data/mySqlDatabases azure-ws azure-env ver
     fail "expected the active MySQL mapping to select transport verification"
 
 # --- a failing gap makes the driver exit non-zero, but still runs the rest -
+: >"$CALL_LOG"
+output="$(SKIP_TYPE=Data/redisCaches run_driver azure azure-ws azure-env)" ||
+    fail "entry exit 77 must not fail the direct-module driver"
+grep -q '1 tested, 2 skipped, 0 failed' <<<"$output" ||
+    fail "exit 77 entries must count only as skipped"
+grep -q 'SKIPPED: Data/redisCaches.*entry returned 77' <<<"$output" ||
+    fail "entry exit 77 must be reported as a skip"
+grep -q '^test-direct-module-recipe.sh Data/mySqlDatabases' "$CALL_LOG" ||
+    fail "other direct-module tests must still run after a skip"
+
+if output="$(SKIP_TYPE=all run_driver azure azure-ws azure-env)"; then
+    fail "an all-skipped direct-module run must not report success"
+else
+    [[ "$?" -eq 77 ]] || fail "an all-skipped direct-module run must return 77"
+fi
+grep -q '0 tested, 3 skipped, 0 failed' <<<"$output" ||
+    fail "an all-skipped direct-module run must not count tests or failures"
+
 : >"$CALL_LOG"
 if FAIL_TYPE="Data/redisCaches" run_driver azure azure-ws azure-env; then
     fail "expected a failing direct-module test to make the driver exit non-zero"

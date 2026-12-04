@@ -158,6 +158,7 @@ case "$2" in
     azure-ws) [[ "${RTC_TEST_PLATFORM:-}" == azure ]] || exit 97 ;;
     kubernetes-ws) [[ "${RTC_TEST_PLATFORM:-}" == kubernetes ]] || exit 98 ;;
 esac
+[[ "$1" == "${SKIP_TYPE:-}" || "${SKIP_TYPE:-}" == all ]] && exit 77
 [[ "$1" == "$FAIL_TYPE" ]] && exit 1
 exit 0
 EOF
@@ -225,6 +226,24 @@ grep -q "7 tested, 1 skipped, 0 failed" <<<"$output" ||
 if grep -q 'test-recipe-pack-entry.sh Compute/containerImages' "$CALL_LOG"; then
     fail "the explicitly excluded containerImages entry should not run"
 fi
+
+: >"$CALL_LOG"
+output="$(SKIP_TYPE=Data/redisCaches run_driver azure azure-ws azure-env)" ||
+    fail "entry exit 77 must not fail the pack-entry driver"
+grep -q '6 tested, 2 skipped, 0 failed' <<<"$output" ||
+    fail "exit 77 entries must count only as skipped"
+grep -q 'SKIPPED: Data/redisCaches.*entry returned 77' <<<"$output" ||
+    fail "entry exit 77 must be reported as a skip"
+grep -q '^test-recipe-pack-entry.sh Compute/routes' "$CALL_LOG" ||
+    fail "other pack entries must still run after a skip"
+
+if output="$(SKIP_TYPE=all run_driver azure azure-ws azure-env)"; then
+    fail "an all-skipped pack-entry run must not report success"
+else
+    [[ "$?" -eq 77 ]] || fail "an all-skipped pack-entry run must return 77"
+fi
+grep -q '0 tested, 8 skipped, 0 failed' <<<"$output" ||
+    fail "an all-skipped pack-entry run must not count tests or failures"
 
 : >"$CALL_LOG"
 RTC_ACI_TEST_SCOPE=only run_driver azure azure-ws azure-env >/dev/null ||

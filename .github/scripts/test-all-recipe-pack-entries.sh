@@ -208,10 +208,19 @@ for pack_id in "${packs[@]}"; do
             failures=$((failures + 1))
             continue
         fi
-        if ! RTC_TEST_PLATFORM="$platform_group" RTC_POSTGRES_TEST_SIZE="$postgres_test_size" \
+        if RTC_TEST_PLATFORM="$platform_group" RTC_POSTGRES_TEST_SIZE="$postgres_test_size" \
             RTC_POSTGRES_TEST_PHASE="recipe-pack:$pack_id" \
             RTC_POSTGRES_TEST_DEADLINE_EPOCH="$postgres_deadline" \
             "$SCRIPT_DIR/test-recipe-pack-entry.sh" "${test_args[@]}"; then
+            test_status=0
+        else
+            test_status=$?
+        fi
+        if [[ "$test_status" -eq 77 ]]; then
+            echo "==> SKIPPED: $resource_type_dir from pack '$pack_id': entry returned 77"
+            tested=$((tested - 1))
+            skipped=$((skipped + 1))
+        elif [[ "$test_status" -ne 0 ]]; then
             echo "==> FAILED: $resource_type_dir (from pack '$pack_id')" >&2
             failures=$((failures + 1))
         fi
@@ -226,5 +235,9 @@ done
 echo "=============================================================="
 echo "==> Recipe Pack entry tests complete: $tested tested, $skipped skipped, $failures failed"
 echo "=============================================================="
+
+if [[ "$tested" -eq 0 && "$skipped" -gt 0 && "$failures" -eq 0 && "$empty_packs" -eq 0 ]]; then
+    exit 77
+fi
 
 [[ "$tested" -gt 0 && "$failures" -eq 0 && "$empty_packs" -eq 0 ]]
