@@ -153,12 +153,20 @@ cat >"$TEST_ROOT/bin/timeout" <<'EOF'
 echo "timeout $*" >>"$CALL_LOG"
 if [[ "$2" == 16m ]]; then
     shift 2
-    exec /usr/bin/timeout --kill-after=1s "${HELPER_TIMEOUT:-12s}" "$@"
+    exec /usr/bin/timeout --kill-after=1s 60s "$@"
 fi
 exec /usr/bin/timeout "$@"
 EOF
 cat >"$TEST_ROOT/bin/sleep" <<'EOF'
 #!/bin/bash
+# Stop after a complete poll, not during a cleanup state write.
+if [[ "${CLEANUP_TIMEOUT_AFTER_POLLS:-0}" != 0 && "$*" == 15 ]]; then
+    echo "cleanup poll" >>"$CALL_LOG"
+    if [[ "$(grep -c '^cleanup poll$' "$CALL_LOG")" == "$CLEANUP_TIMEOUT_AFTER_POLLS" ]]; then
+        echo "cleanup poll timeout" >>"$CALL_LOG"
+        exit 124
+    fi
+fi
 /usr/bin/sleep 0.02
 EOF
 chmod +x "$TEST_ROOT/bin/"*
@@ -280,7 +288,7 @@ for control in DELETE_FAIL PURGE_FAIL; do
     done
 done
 for control in ACTIVE_STUCK PURGE_STUCK TOMBSTONE_MISSING QUOTA_STUCK; do
-    if (export "$control=1" HELPER_TIMEOUT=2s; run_test); then fail "$control must time out"; fi
+    if (export "$control=1" CLEANUP_TIMEOUT_AFTER_POLLS=2; run_test); then fail "$control must time out"; fi
     if grep -q '^az group delete ' "$CALL_LOG"; then fail "retain group after $control"; fi
     grep -q 'cleanup failed or timed out' "$TEST_ROOT/output" || fail "explicit timeout report"
 done
@@ -304,12 +312,12 @@ if grep -q '^az cognitiveservices ' "$CALL_LOG"; then fail "purge is opt-in"; fi
 # A fallback must keep the original target after the accounts have been purged.
 reset_test
 echo "$unrecorded_group" | jq '.tags.rtcOpenaiCleanup = "{\"target\":28,\"accounts\":{\"live\":false},\"recording\":false}"' >"$GROUP_STATE"
-if DELETED_JSON='[]' QUOTA_START=29 QUOTA_STUCK=1 HELPER_TIMEOUT=2s invoke_cleanup; then
+if DELETED_JSON='[]' QUOTA_START=29 QUOTA_STUCK=1 CLEANUP_TIMEOUT_AFTER_POLLS=2 invoke_cleanup; then
     fail "first invocation must retain the group while usage is 29, not 28"
 fi
 jq -e '.tags.rtcOpenaiCleanup | fromjson | .target == 28 and .accounts.live == true' "$GROUP_STATE" >/dev/null ||
     fail "save the original target and completed purge"
-if DELETED_JSON='[]' QUOTA_START=29 QUOTA_STUCK=1 HELPER_TIMEOUT=2s invoke_cleanup; then
+if DELETED_JSON='[]' QUOTA_START=29 QUOTA_STUCK=1 CLEANUP_TIMEOUT_AFTER_POLLS=1 invoke_cleanup; then
     fail "fallback must not raise the target to 29"
 fi
 if grep -q '^az group delete ' "$CALL_LOG"; then fail "fallback deleted the group before quota recovery"; fi
@@ -530,7 +538,7 @@ for operation in record cleanup; do
     grep -q 'Cannot verify final deleted account inventory' "$TEST_ROOT/output" ||
         fail "report deleted reread failure after saving the active identity"
     no_mutation
-    if ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=30 HELPER_TIMEOUT=2s invoke_cleanup; then
+    if ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=30 CLEANUP_TIMEOUT_AFTER_POLLS=1 invoke_cleanup; then
         fail "later empty lists must not release the group before the saved active identity is purged"
     fi
     no_mutation
@@ -569,13 +577,13 @@ ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" RESOURCES_JSON="$termin
 for status in Accepted Running Creating Updating Deleting; do
     deployments="$(jq -cn --arg status "$status" '[{properties:{provisioningState:$status}}]')"
     if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" DEPLOYMENTS_JSON="$deployments" \
-        HELPER_TIMEOUT=2s run_test; then fail "retain empty run with $status deployment"; fi
+        CLEANUP_TIMEOUT_AFTER_POLLS=1 run_test; then fail "retain empty run with $status deployment"; fi
     no_mutation
 done
 hidden_account="$(jq -cn --arg id "$GROUP_ID/providers/Microsoft.CognitiveServices/accounts/hidden" \
     '[{id:$id,provisioningState:"Succeeded"}]')"
 if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" RESOURCES_JSON="$hidden_account" \
-    HELPER_TIMEOUT=2s run_test; then fail "generic inventory account must prevent empty completion"; fi
+    CLEANUP_TIMEOUT_AFTER_POLLS=1 run_test; then fail "generic inventory account must prevent empty completion"; fi
 no_mutation
 jq -e '.tags.rtcOpenaiCleanup | fromjson | .unverifiedAccount and .recording and .completed' \
     "$GROUP_STATE" >/dev/null || fail "generic inventory observation must be durable without authorizing purge"
@@ -610,7 +618,7 @@ no_mutation
 resources="$(jq -cn --arg id "$GROUP_ID/providers/Microsoft.Storage/storageAccounts/test" \
     '[{id:$id,properties:{provisioningState:"Updating"}}]')"
 if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" RESOURCES_JSON="$resources" \
-    HELPER_TIMEOUT=2s run_test; then fail "retain empty run with an updating resource"; fi
+    CLEANUP_TIMEOUT_AFTER_POLLS=1 run_test; then fail "retain empty run with an updating resource"; fi
 no_mutation
 for control in DEPLOYMENT_LIST_FAIL RESOURCE_LIST_FAIL USAGE_FAIL; do
     if (export "$control=1"; ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" run_test); then
@@ -620,17 +628,20 @@ for control in DEPLOYMENT_LIST_FAIL RESOURCE_LIST_FAIL USAGE_FAIL; do
 done
 for bad in '{}' '[{}]'; do
     if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" DEPLOYMENTS_JSON="$bad" \
-        HELPER_TIMEOUT=2s run_test; then fail "unknown deployment states cannot prove empty completion"; fi
+        CLEANUP_TIMEOUT_AFTER_POLLS=1 run_test; then fail "unknown deployment states cannot prove empty completion"; fi
     no_mutation
     if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$pending" RESOURCES_JSON="$bad" \
-        HELPER_TIMEOUT=2s run_test; then fail "unknown resource states cannot prove empty completion"; fi
+        CLEANUP_TIMEOUT_AFTER_POLLS=1 run_test; then fail "unknown resource states cannot prove empty completion"; fi
     no_mutation
 done
 lower_baseline="$(jq -c '.tags.rtcOpenaiCleanup = "{\"target\":28,\"accounts\":{},\"recording\":true,\"completed\":true}"' <<<"$GROUP_JSON")"
 if ACTIVE_JSON='[]' DELETED_JSON='[]' GROUP_JSON="$lower_baseline" QUOTA_START=29 \
-    HELPER_TIMEOUT=2s run_test; then fail "empty inventory with elevated usage is not settled"; fi
+    CLEANUP_TIMEOUT_AFTER_POLLS=1 run_test; then fail "empty inventory with elevated usage is not settled"; fi
 no_mutation
 grep -q '^az cognitiveservices usage list ' "$CALL_LOG" || fail "completed target case must compare usage"
+grep -q '^cleanup poll timeout$' "$CALL_LOG" || fail "expire cleanup only after completing a poll"
+jq -e '.tags.rtcOpenaiCleanup | fromjson | .checkingAccounts != true' "$GROUP_STATE" >/dev/null ||
+    fail "poll timeout must not interrupt the provisional inventory state write"
 ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=28 invoke_cleanup || fail "saved target allows empty settlement at 28/30"
 grep -q '^az group delete ' "$CALL_LOG" || fail "delete after usage reaches the saved target"
 
@@ -641,7 +652,7 @@ for status in 124 137; do
     if ACTIVE_JSON='[]' DELETED_JSON='[]' QUOTA_START=29 DEPLOY_FAIL=1 DEPLOY_EXIT="$status" record_deployment \
         >"$TEST_ROOT/output" 2>&1; then fail "timed-out deployment must fail"; fi
     if grep -q '^rad app delete ' "$CALL_LOG"; then fail "timeout must retain app through empty interval"; fi
-    if ACTIVE_JSON='[]' DELETED_JSON='[]' HELPER_TIMEOUT=2s invoke_cleanup; then
+    if ACTIVE_JSON='[]' DELETED_JSON='[]' CLEANUP_TIMEOUT_AFTER_POLLS=1 invoke_cleanup; then
         fail "fallback must retain unknown deployment through empty interval"
     fi
     no_mutation
@@ -677,7 +688,7 @@ if DELETED_JSON='[]' INTERRUPT_IDENTITY_WRITE=1 \
 jq -e '.tags.rtcOpenaiCleanup | fromjson | .completed and .accounts.live == false' \
     "$GROUP_STATE" >/dev/null || fail "first completed write must also contain the observed identity"
 [[ "$(grep -c '^az tag update ' "$CALL_LOG")" == 1 ]] || fail "save completion and names atomically"
-if ACTIVE_JSON='[]' DELETED_JSON='[]' HELPER_TIMEOUT=2s invoke_cleanup; then
+if ACTIVE_JSON='[]' DELETED_JSON='[]' CLEANUP_TIMEOUT_AFTER_POLLS=1 invoke_cleanup; then
     fail "fallback must wait for the observed identity despite empty inventories and baseline usage"
 fi
 no_mutation
