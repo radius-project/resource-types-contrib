@@ -108,7 +108,7 @@ kind=bicep # Repeat with terraform.
 workspace=rabbitmq-test
 environment=rabbitmq-test
 group=rabbitmq-test
-pack="rabbitmq-${kind}-test"
+pack="rabbitmq${kind}test"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -116,7 +116,7 @@ rad workspace switch "$workspace"
 RECIPE_PLATFORM_FILTER=kubernetes make build-kubernetes-recipes
 RECIPE_PLATFORM_FILTER=kubernetes bash .github/scripts/generate-recipe-pack.sh \
   "$PWD" "$pack" "$scratch/pack.bicep"
-jq '{extensions: {radius: .extensions.radius}}' bicepconfig.json > "$scratch/bicepconfig.json"
+jq '.extensions = {radius: .extensions.radius}' bicepconfig.json > "$scratch/bicepconfig.json"
 # The generator chooses Terraform when the pack name contains "terraform".
 rad deploy "$scratch/pack.bicep" --workspace "$workspace" --group "$group" \
   --environment "$environment"
