@@ -164,6 +164,10 @@ jobs:
         if: matrix.recipe == 'bicep'
         run: make test-postgresql-settings
 
+      - name: Test Kafka startup settings
+        if: matrix.recipe == 'bicep'
+        run: node --test .github/scripts/tests/test-kafka-kubernetes.js
+
       - name: Test Redis client authentication
         if: matrix.recipe == 'bicep'
         run: make test-redis-connection-integration
@@ -175,6 +179,17 @@ jobs:
       - name: Validate containerImages local context resolver
         if: matrix.recipe == 'terraform'
         run: Compute/containerImages/test/resolve-local-context-test.sh
+
+      - name: Set up Terraform for Kafka input tests
+        if: matrix.recipe == 'terraform'
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.16.6"
+          terraform_wrapper: false
+
+      - name: Test Kafka Terraform inputs
+        if: matrix.recipe == 'terraform'
+        run: make test-kafka-inputs
 
       # this setups a local k3d cluster for testing purposes, creates workspace, group and  env preview
       - name: Create Radius Cluster
