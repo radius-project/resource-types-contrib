@@ -141,6 +141,18 @@ resource "kubernetes_deployment_v1" "mysql" {
 
 // Secret-backed environment variables are read only when a Pod starts.
 resource "terraform_data" "credentials" {
+  # Radius redacts passwords on deletion; preconditions skip destroy, unlike variable validation.
+  lifecycle {
+    precondition {
+      condition     = try(length(local.username) > 0 && lower(local.username) != "root", false)
+      error_message = "MySQL username must be nonempty and must not be root."
+    }
+    precondition {
+      condition     = try(length(sensitive(local.password)) > 0, false)
+      error_message = "MySQL password must be nonempty."
+    }
+  }
+
   triggers_replace = {
     username = sensitive(local.username)
     password = sensitive(local.password)

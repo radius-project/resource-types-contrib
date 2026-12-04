@@ -182,7 +182,7 @@ run "reject_root_update" {
       })
     })
   }
-  expect_failures = [var.context]
+  expect_failures = [terraform_data.credentials]
 }
 
 run "reject_empty_username_update" {
@@ -194,7 +194,7 @@ run "reject_empty_username_update" {
       })
     })
   }
-  expect_failures = [var.context]
+  expect_failures = [terraform_data.credentials]
 }
 
 run "reject_empty_password_update" {
@@ -206,7 +206,19 @@ run "reject_empty_password_update" {
       })
     })
   }
-  expect_failures = [var.context]
+  expect_failures = [terraform_data.credentials]
+}
+
+run "reject_null_password_update" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, {
+        properties = merge(var.context.resource.properties, { password = null })
+      })
+    })
+  }
+  expect_failures = [terraform_data.credentials]
 }
 
 run "updated_credentials" {

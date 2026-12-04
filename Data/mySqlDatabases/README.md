@@ -102,8 +102,10 @@ Never put this parameter in readable Recipe Pack or Environment parameters;
 use its generated default unless you deploy the Recipe directly.
 
 Terraform rejects empty usernames, empty passwords, and the username `root`
-during input validation. Failed validation prevents an update from being
-applied; its error messages do not print password values.
+during create/update plans. Credential preconditions prevent an invalid update
+from being applied; their error messages do not print password values. These
+checks do not run during destroy, because Radius redacts passwords on deletion
+and Terraform must use its saved state to remove the resources.
 
 The Terraform Recipe replaces the Deployment when an authored username or
 password changes. A built-in `terraform_data` resource tracks these inputs as

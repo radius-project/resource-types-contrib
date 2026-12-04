@@ -38,6 +38,22 @@ test('credential updates replace MySQL; invalid inputs cannot plan replacement',
     run(['init', '-backend=false', '-input=false', '-no-color']);
     run(['fmt', '-check', '-recursive']);
     run(['validate', '-no-color']);
+    const context = {
+      runtime: { kubernetes: { namespace: 'mysql-fixture' } },
+      resource: {
+        id: '/planes/radius/local/resourceGroups/test/providers/Radius.Data/mySqlDatabases/mysql',
+        name: 'mysql', type: 'Radius.Data/mySqlDatabases',
+        properties: { username: 'fixture', password: 'fixture-only' },
+      },
+    };
+    const variables = path.join(dir, 'context.tfvars.json');
+    fs.writeFileSync(variables, JSON.stringify({ context }));
+    // Apply only the built-in credential tracker; no Kubernetes API is contacted.
+    run(['apply', '-target=terraform_data.credentials', '-auto-approve', '-input=false', '-no-color', `-var-file=${variables}`]);
+    context.resource.properties.password = null;
+    fs.writeFileSync(variables, JSON.stringify({ context }));
+    assert.match(run(['destroy', '-auto-approve', '-input=false', '-no-color', `-var-file=${variables}`]),
+      /1 destroyed/, 'A redacted password must not block deletion of the saved credential tracker');
     const events = run(['test', '-json', '-verbose']).trim().split(/\r?\n/).map(line => JSON.parse(line));
     for (const name of ['updated_credentials', 'updated_password', 'updated_username', 'unchanged_credentials']) {
       const plan = events.find(event => event.type === 'test_plan' && event['@testrun'] === name)?.test_plan;
@@ -52,11 +68,11 @@ test('credential updates replace MySQL; invalid inputs cannot plan replacement',
       assert.equal(trigger.after_sensitive.triggers_replace.password, true);
       assert.equal(trigger.after_sensitive.triggers_replace.username, true);
     }
-    for (const name of ['reject_root_update', 'reject_empty_username_update', 'reject_empty_password_update']) {
+    for (const name of ['reject_root_update', 'reject_empty_username_update', 'reject_empty_password_update', 'reject_null_password_update']) {
       assert.equal(events.find(event => event.type === 'test_run' && event['@testrun'] === name && event.test_run.progress === 'complete')?.test_run.status, 'pass', name);
       assert.ok(events.some(event => event.type === 'diagnostic' && event['@testrun'] === name &&
-        event.diagnostic.summary === 'Invalid value for variable'),
-      'Invalid credentials must fail input validation rather than reach apply');
+        event.diagnostic.summary === 'Resource precondition failed'),
+      'Invalid credentials must fail the plan rather than reach apply');
     }
     for (const event of events.filter(event => event.type === 'diagnostic')) {
       assert.equal(JSON.stringify(event).includes('fixture-only'), false, 'Do not expose password values in errors');
