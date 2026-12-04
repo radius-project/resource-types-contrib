@@ -1,9 +1,13 @@
 terraform {
-  required_version = ">= 1.5"
+  required_version = ">= 1.7"
   required_providers {
     kubernetes = {
       source  = "hashicorp/kubernetes"
       version = ">= 2.37.1"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = ">= 3.6"
     }
   }
 }
@@ -30,6 +34,11 @@ locals {
   }
 }
 
+resource "random_password" "root" {
+  length  = 32
+  special = false
+}
+
 resource "kubernetes_secret_v1" "mysql" {
   metadata {
     name      = "${local.resource_name}-credentials"
@@ -38,8 +47,9 @@ resource "kubernetes_secret_v1" "mysql" {
   }
 
   data = {
-    USERNAME = local.username
-    PASSWORD = local.password
+    USERNAME      = local.username
+    PASSWORD      = local.password
+    ROOT_PASSWORD = random_password.root.result
   }
 }
 
@@ -81,8 +91,13 @@ resource "kubernetes_deployment_v1" "mysql" {
           }
 
           env {
-            name  = "MYSQL_RANDOM_ROOT_PASSWORD"
-            value = "yes"
+            name = "MYSQL_ROOT_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_secret_v1.mysql.metadata[0].name
+                key  = "ROOT_PASSWORD"
+              }
+            }
           }
 
           env {
@@ -107,7 +122,16 @@ resource "kubernetes_deployment_v1" "mysql" {
 
           env {
             name  = "MYSQL_DATABASE"
-            value = local.database
+            value = replace(local.database, "$", "$$")
+          }
+
+          readiness_probe {
+            exec {
+              command = ["/bin/sh", "-ec", "MYSQL_PWD=\"$MYSQL_PASSWORD\" mysql --protocol=TCP --host=127.0.0.1 --port=3306 --user=\"$MYSQL_USER\" --database=\"$MYSQL_DATABASE\" --ssl-mode=REQUIRED --connect-timeout=3 --batch --skip-column-names --execute='SELECT 1' >/dev/null"]
+            }
+            timeout_seconds   = 5
+            period_seconds    = 5
+            failure_threshold = 6
           }
         }
       }

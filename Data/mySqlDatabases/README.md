@@ -92,6 +92,19 @@ and `host`, `port`, and `database` in `result.values`. Neither returns
 The Pod reads them from a Kubernetes Secret. Protect Terraform state because
 the provider stores the Secret data there.
 
+Both Recipes supply an independent root password through the same Secret's
+`ROOT_PASSWORD` key. They do not use `MYSQL_RANDOM_ROOT_PASSWORD`, because
+the image logs that generated password. Terraform generates and retains a
+32-character password in sensitive state. Bicep's secure `mysqlRootPassword`
+parameter defaults to a new GUID on each deployment. Root credentials are
+initialization inputs, not managed outputs or a live password-rotation service.
+Never put this parameter in readable Recipe Pack or Environment parameters;
+use its generated default unless you deploy the Recipe directly.
+
+Terraform rejects empty usernames, empty passwords, and the username `root`
+during input validation. Failed validation prevents an update from being
+applied; its error messages do not print password values.
+
 The Terraform Recipe replaces the Deployment when an authored username or
 password changes. A built-in `terraform_data` resource tracks these inputs as
 sensitive state and triggers replacement; no credentials or password hashes
@@ -102,8 +115,11 @@ development database with the new credentials instead.
 
 These are development Recipes. They do not configure persistent storage or
 backups. Credential updates reset the database and lose all existing data.
-Terraform's `Recreate` strategy stops the old Pod before starting its replacement;
-clients lose service during this reset. Back up data before changing
+Credential changes replace the Deployment object. The provider waits for
+that object's deletion, not for all old Pods to stop, so old and new Pods can
+briefly overlap. `Recreate` controls Pod-template updates within an existing
+Deployment; it does not guarantee no overlap during Deployment replacement.
+Clients lose service during this reset. Back up data before changing
 credentials and update the database and client credentials together.
 Pod replacement can lose data. Applying the TLS change rolls the
 Deployment and rejects plaintext clients when `tls` is omitted or `required`.
@@ -120,28 +136,59 @@ does not publish the module or change an Environment's Recipe Pack.
 
 ### Offline validation
 
-Use the Radius-bundled Bicep CLI, Node.js, and Terraform 1.7+ (mock providers
-require 1.7). From the repository root:
+Use the Radius-bundled Bicep CLI, Node.js, and Terraform 1.7 or later.
+From the repository root:
 
 ```bash
 node --test Data/mySqlDatabases/test/kubernetes-recipe.test.js
-terraform -chdir=Data/mySqlDatabases/recipes/kubernetes/terraform init -backend=false -input=false
-terraform -chdir=Data/mySqlDatabases/recipes/kubernetes/terraform fmt -check -recursive
-terraform -chdir=Data/mySqlDatabases/recipes/kubernetes/terraform validate
-terraform -chdir=Data/mySqlDatabases/recipes/kubernetes/terraform test
 node --test Data/mySqlDatabases/test/terraform-credentials.test.js
+bash .github/scripts/tests/test-mysql-offline-package.sh
 ```
+
+The Terraform suite copies the module to a temporary directory, runs `init`,
+format checks, `validate`, and mocked tests there, then removes the copy.
+It also runs mutation tests that remove each credential reference and require
+the contract check to fail. Do not initialize Terraform in the published
+Recipe directory: the local module-server build archives that entire directory,
+including any provider downloads left in `.terraform/`.
+The archive regression needs Bash, Python 3, and `zip`. It runs validation
+before the real module archive builder and checks the archive's contents and
+size. Its Kubernetes calls are stubbed; it does not publish to a live cluster.
 
 These tests evaluate Bicep snapshots and mocked Terraform plans. They check
 defaults, explicit and null properties, TLS arguments, Secret references,
 namespace selection, selectors, actual ports, and cleanup/output contracts.
 Terraform also checks invalid version and TLS inputs.
 The credential test checks actual Terraform plan actions: username-only,
-password-only, and combined changes replace the Deployment after deletion,
+password-only, and combined changes replace the Deployment object after deletion,
 while unchanged credentials leave it and the Service in place.
 They do not prove live TLS behavior or deploy to a cluster.
 
-For each recipe kind, use the build, Recipe Pack, and `make test-recipe` steps
-in the [testing guide](../../docs/contributing/testing-resource-types-recipes.md)
-on a dedicated cluster. Publish Bicep with `rad bicep publish`, not
-`az bicep build`, so validation uses the Radius-bundled compiler.
+With Docker available, run the same suites with disposable MySQL containers:
+
+```bash
+MYSQL_RUNTIME_TEST=1 node --test Data/mySqlDatabases/test/kubernetes-recipe.test.js Data/mySqlDatabases/test/terraform-credentials.test.js
+```
+
+The runtime checks use the rendered image, arguments, Secret references, and
+TCP readiness query. They check a fresh start and a replacement with new
+credentials, startup logs, both transport policies, and a literal `app$$db`
+database. They use unique container names, publish no ports, and remove their
+containers and anonymous volumes. MySQL 5.7 needs amd64 emulation on ARM hosts.
+These checks do not replace a Radius deployment test.
+
+For each Recipe kind, build and attach the matching Recipe Pack on a dedicated
+cluster as described in the
+[testing guide](../../docs/contributing/testing-resource-types-recipes.md).
+Then run the existing single-Recipe script from the repository root, switching
+the attached pack between these invocations:
+
+```bash
+bash .github/scripts/test-recipe.sh Data/mySqlDatabases/recipes/kubernetes/bicep
+bash .github/scripts/test-recipe.sh Data/mySqlDatabases/recipes/kubernetes/terraform
+```
+
+Each run uses the existing `test/app.bicep`, checks both `required` and
+`optional` server settings, waits for client readiness, and cleans up each
+application. Publish Bicep with `rad bicep publish`, not `az bicep build`, so
+validation uses the Radius-bundled compiler.

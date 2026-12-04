@@ -1,4 +1,11 @@
 mock_provider "kubernetes" {}
+mock_provider "random" {
+  mock_resource "random_password" {
+    defaults = {
+      result = "independent-root-fixture"
+    }
+  }
+}
 
 variables {
   context = {
@@ -32,15 +39,17 @@ run "defaults_and_contract" {
   }
 
   assert {
-    condition = nonsensitive(kubernetes_secret_v1.mysql.data) == tomap({
-      USERNAME = "fixture"
-      PASSWORD = "fixture-only"
-      }) && alltrue([
-      for env in kubernetes_deployment_v1.mysql.spec[0].template[0].spec[0].container[0].env :
-      env.value == null && env.value_from[0].secret_key_ref[0].name == "mysql-credentials" &&
-      env.value_from[0].secret_key_ref[0].key == (env.name == "MYSQL_USER" ? "USERNAME" : "PASSWORD")
+    condition = nonsensitive(kubernetes_secret_v1.mysql.data["USERNAME"]) == "fixture" && nonsensitive(kubernetes_secret_v1.mysql.data["PASSWORD"]) == "fixture-only" && jsonencode({
+      for env in kubernetes_deployment_v1.mysql.spec[0].template[0].spec[0].container[0].env : env.name => {
+        value = env.value
+        name  = env.value_from[0].secret_key_ref[0].name
+        key   = env.value_from[0].secret_key_ref[0].key
+      }
       if contains(["MYSQL_USER", "MYSQL_PASSWORD"], env.name)
-    ])
+      }) == jsonencode({
+      MYSQL_USER     = { value = null, name = "mysql-credentials", key = "USERNAME" }
+      MYSQL_PASSWORD = { value = null, name = "mysql-credentials", key = "PASSWORD" }
+    })
     error_message = "Store credentials in the Secret and reference its keys from the Pod."
   }
 
@@ -158,6 +167,46 @@ run "invalid_tls" {
 
 run "initial_credentials" {
   command = apply
+  assert {
+    condition     = nonsensitive(kubernetes_secret_v1.mysql.data["ROOT_PASSWORD"]) == "independent-root-fixture"
+    error_message = "The root credential must come from an independent generated password."
+  }
+}
+
+run "reject_root_update" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, {
+        properties = merge(var.context.resource.properties, { username = "root" })
+      })
+    })
+  }
+  expect_failures = [var.context]
+}
+
+run "reject_empty_username_update" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, {
+        properties = merge(var.context.resource.properties, { username = "" })
+      })
+    })
+  }
+  expect_failures = [var.context]
+}
+
+run "reject_empty_password_update" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, {
+        properties = merge(var.context.resource.properties, { password = "" })
+      })
+    })
+  }
+  expect_failures = [var.context]
 }
 
 run "updated_credentials" {
@@ -174,7 +223,7 @@ run "updated_credentials" {
   }
   assert {
     condition     = kubernetes_deployment_v1.mysql.spec[0].strategy[0].type == "Recreate" && kubernetes_deployment_v1.mysql.spec[0].template[0].metadata[0].annotations == null
-    error_message = "An updated Secret must change the Pod template and stop old Pods before MySQL reinitializes."
+    error_message = "Use Recreate for template updates without exposing credential material in annotations."
   }
 
   assert {
@@ -208,4 +257,19 @@ run "updated_username" {
 
 run "unchanged_credentials" {
   command = plan
+}
+
+run "literal_database_name" {
+  command = plan
+  variables {
+    context = merge(var.context, {
+      resource = merge(var.context.resource, {
+        properties = merge(var.context.resource.properties, { database = "app$$db" })
+      })
+    })
+  }
+  assert {
+    condition     = one([for env in kubernetes_deployment_v1.mysql.spec[0].template[0].spec[0].container[0].env : env.value if env.name == "MYSQL_DATABASE"]) == "app$$$$db" && output.result.values.database == "app$$db"
+    error_message = "Escape dollars only for kubelet expansion; report the original database name."
+  }
 }
