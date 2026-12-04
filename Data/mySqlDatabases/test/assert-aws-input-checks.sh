@@ -26,9 +26,10 @@ trap cleanup EXIT
 
 cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "radius": "br:biceptypes.azurecr.io/radius:latest",
-    "aws": "br:biceptypes.azurecr.io/aws:latest"
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge",
+    "aws": "br:ghcr.io/radius-project/bicep-types-aws:edge"
   }
 }
 EOF
