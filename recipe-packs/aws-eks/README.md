@@ -11,13 +11,13 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | Resource Type | Kind | Source |
 | --- | --- | --- |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
-| `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/kube-recipes/containers` |
+| `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
 | `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/kube-recipes/persistentvolumes` |
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe source is [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep). More AWS-backed Resource Types will be added to this pack.
+The AWS Recipe sources are [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep) and [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
@@ -25,16 +25,18 @@ The AWS Recipe source is [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.b
 | --- | --- |
 | `eksClusterName` | Name of the EKS cluster that runs the application. AWS Recipes attach their services to the cluster security group; see [Network access](#network-access) for what the workload needs. |
 | `subnetIds` | Comma-separated subnet IDs for AWS Recipes that need a subnet group, for example `subnet-0abc,subnet-0def`. Use subnets in the cluster VPC that span at least two Availability Zones; private subnets are recommended. A JSON array string is also accepted. |
+| `mySqlAllocatedStorage` | Storage in GiB for every `Radius.Data/mySqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described in [Requirements and limitations](#requirements-and-limitations). |
 | `routesGatewayName` | Name of the existing Kubernetes Gateway resource that `Radius.Compute/routes` attach to. |
 | `routesGatewayNamespace` | Namespace of the Gateway resource for `Radius.Compute/routes`. Defaults to `default`. |
 | `containerImagesRegistry` | Registry path (e.g. `ghcr.io/my-org`) that `Radius.Compute/containerImages` pushes built images to. |
 | `containerImagesRegistrySecretName` | Name of the Kubernetes Secret holding registry credentials for `Radius.Compute/containerImages`. Optional; leave empty for an unauthenticated registry. |
+| `appPermissionsBoundaryArn` | ARN of the IAM managed policy that is the permissions boundary of the roles that `Radius.Compute/containers` creates. The roles go under the policy's IAM path. See [AWS credentials for containers](#aws-credentials-for-containers). |
 
 The AWS region and account come from the Environment's AWS provider, not from the pack.
 
 ## MySQL on Amazon RDS
 
-The `Radius.Data/mySqlDatabases` Recipe creates a DB subnet group from `subnetIds`, a DB parameter group, and a single-AZ, encrypted, non-public `db.t3.micro` RDS for MySQL instance with 20 GiB of `gp3` storage. It returns `host`, `port` (`3306`), and `database`, the same values as the Kubernetes Recipe, so one application definition works on every platform.
+The `Radius.Data/mySqlDatabases` Recipe creates a DB subnet group from `subnetIds`, a DB parameter group, and a single-AZ, encrypted, non-public `db.t3.micro` RDS for MySQL instance with `gp3` storage. The storage size is `mySqlAllocatedStorage`, 20 GiB by default. It returns `host`, `port` (`3306`), and `database`, the same values as the Kubernetes Recipe, so one application definition works on every platform.
 
 Resource names are `mysql-<hash>`, where the hash covers the EKS cluster name, the Environment's Kubernetes namespace, and the Radius resource ID. Radius resource IDs repeat across installations, so the namespace keeps apps in different namespaces on the same cluster apart. Names stay the same across redeploys, including from a new Radius installation that targets the same namespace. Two Environments that share a cluster, a namespace, and resource IDs share one database, the same way their Kubernetes resources would collide. The parameter group name also ends with the version without the dot, for example `mysql-<hash>-84`, because AWS can't change a parameter group's family. A group left behind by a failed deploy doesn't block a deploy of another version, but Radius doesn't track it ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)), so delete it yourself. To list a resource's parameter groups, run the command below. Any group that the DB instance doesn't use is left over.
 
@@ -73,6 +75,26 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
   - `password`: 8 to 41 printable ASCII characters, without `/`, `"`, `@`, or spaces.
 - `version` maps to the RDS engine version and the `mysql<version>` parameter group family. Use `8.4`, the default. `5.7` and `8.0` run on [RDS Extended Support](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/extended-support.html), which AWS bills separately.
 - Changing `version` after the database exists is not supported. The deploy fails when RDS updates the DB instance, with `The AllowMajorVersionUpgrade flag must be present when upgrading to a new major version` for a later version, or `Cannot upgrade mysql from <current> to <requested>` for an earlier one. The DB instance doesn't change, but the Recipe has already created a parameter group for the requested version, and it stays in AWS. Change `version` back and deploy again before you delete the app, as described for failed redeploys below, then delete that parameter group yourself. It has the `radapp.io/resource` tag with the Radius resource ID. To use another version, create a new `mySqlDatabases` resource and move the data to it.
+- Every deploy sets the DB instance storage to `mySqlAllocatedStorage`, and RDS can't shrink storage. If storage grows outside Radius, for example with `aws rds modify-db-instance --allocated-storage`, every later deploy of the app fails with `Invalid storage size for engine name mysql and storage type gp3: <value>`. Radius then loses track of the AWS resources, as described for failed redeploys below. To fix it:
+  1. Find the largest storage, in GiB, of the `mysql-<hash>` DB instances of every Environment that uses the pack. For example, run `aws rds describe-db-instances --query 'DBInstances[].[DBInstanceIdentifier,AllocatedStorage]' --output table` in each AWS account and Region that those Environments use.
+  2. Deploy the pack again with `mySqlAllocatedStorage` set to that size. Add the parameter to the command in [Deploying](#deploying) as a JSON file, because `rad deploy` sends `name=value` as a string, which an integer parameter rejects:
+
+     ```bash
+     echo 22 > storage.json
+     rad deploy recipe-packs/aws-eks/aws-eks.bicep \
+       ... \
+       --parameters mySqlAllocatedStorage=@storage.json
+     ```
+
+     Deploying the pack again keeps its Environment association, so you don't need `rad env update`.
+  3. Deploy the app again. Resource names don't change, so the deploy updates the same DB instance and Radius tracks the AWS resources again.
+
+  Before you change the value, check how it applies:
+  - It applies to every `mySqlDatabases` resource in every Environment that uses the pack. A new instance starts with the value. An instance with more storage fails to deploy, as above, so the value must be at least the largest current size.
+  - An instance with less storage grows on its next deploy. RDS [grows MySQL storage by at least 10%](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBInstance.html), so if the value is less than 10% above an instance's storage, that instance grows past the value and its next deploy fails. In that case, use a value at least 10% above the largest current size. After the deploy, check the sizes with the command in step 1.
+  - After a storage change, RDS optimizes the storage, and the DB instance status is [`storage-optimization`](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/accessing-monitoring.html) until it ends. This can take 24 hours or more. A deploy that changes the storage again during that time fails with `You can't currently modify the storage ... being optimized`. Every deploy also updates the DB instance for the password and engine version, as described below, even when the storage doesn't change. Before you deploy again, wait until `aws rds describe-db-instances --db-instance-identifier mysql-<hash> --query 'DBInstances[0].DBInstanceStatus'` returns `available`. RDS allows [at most four storage changes per instance in 24 hours](https://aws.amazon.com/about-aws/whats-new/2026/07/amazon-rds-upto-four-storage-modifications-24-hours/).
+  - A value equal to an instance's storage sends no storage change.
+  - The Recipe doesn't turn on storage autoscaling. If you turn it on outside Radius, raise the value after each time the storage grows.
 - The credentials Radius uses for AWS need permission to manage RDS instances, subnet groups, and parameter groups, and to describe the EKS cluster. Delete also needs `rds:CreateDBSnapshot`, because the AWS Cloud Control API takes a final snapshot before it deletes the instance ([radius-project/radius#13565](https://github.com/radius-project/radius/issues/13565)). Without that permission, `rad app delete` retries for about 41 minutes and then fails, and the instance keeps running.
 - Delete keeps that final snapshot, named `rds-snapshot-<random>`, and AWS bills its storage until you delete it. The snapshot has the instance's `radapp.io/*` tags. To find it, run `aws rds describe-db-snapshots --db-instance-identifier mysql-<hash> --snapshot-type manual`.
 - Redeploying an unchanged app sends updates to AWS. In a live test, they applied the same values and nothing else changed:
@@ -85,6 +107,29 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 - A failed deploy can apply part of a change, because Radius updates the parameter group before the DB instance. A `tls` change can fail with `Database instance is not in available state`, after the parameter group has the new `require_secure_transport` value. The `ModifyDBInstance` described above reaches RDS while RDS applies that value. If a `tls` change fails, wait until the DB instance status is `available`, then deploy again.
 - After a failed redeploy, Radius loses track of the AWS resources ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)). If you delete the app before a successful deploy, `rad app delete` succeeds but leaves the DB instance, the subnet group, and the parameter group. Deploy the app successfully before you delete it.
 - Radius v0.62.0 and earlier copy the `password` into the AWS deployment responses they return, which appear in deployment operation results ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)). The Recipe can't avoid this: RDS needs the password, and the Recipe can only send it through that API.
+
+## AWS credentials for containers
+
+The `Radius.Compute/containers` Recipe deploys the same Kubernetes resources as the Kubernetes Recipe. It also gives each containers resource its own AWS identity through [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html):
+
+1. An IAM role named `radius-app-<name>-<hash>`, with the permissions boundary, under the boundary's IAM path. For example, the boundary `arn:aws:iam::123456789012:policy/radius/apps/my-repo/my-env/radius-app-boundary-my-repo-my-env` puts the roles under `/radius/apps/my-repo/my-env/`. The hash keeps role names unique across clusters, namespaces, and Radius installations in one account. Its trust policy allows only the Pod Identity service, for this cluster, namespace, and service account.
+2. A Pod Identity association between the role and a service account named `radius-app-<name>`.
+3. The service account, and the Deployment running as it. The Deployment waits for the association, because a pod started before it gets no credentials.
+
+EKS gives the pods short-lived credentials for the role. No access keys are stored. An [AWS SDK version that supports EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-minimum-sdk.html) finds them through its default credential chain, before the node's instance role. An older SDK may not use Pod Identity. Depending on the SDK, it may fail to find credentials, or use the node's instance role if the pod can reach the instance metadata service (IMDS).
+
+The role's permissions come from connections. An AWS Resource Type whose resources apps reach with IAM credentials declares a read-only `awsIamPolicy` string property. Its value is a JSON IAM policy document with a `Statement` array, scoped to the resource its Recipe created. The containers Recipe parses that string, so an object value fails the deploy. It copies the statements of every connected resource into one inline policy named `connections`, and doesn't turn `awsIamPolicy` into an environment variable. See [Contributing Resource Types and Recipes](../../docs/contributing/contributing-resource-types-recipes.md#aws-iam-permissions-for-connected-containers). A role without such connections gets a policy that denies everything. Removing a connection removes its statements on the next deploy, and running pods see policy changes within seconds.
+
+The boundary caps what any statement can grant. Create it before you deploy the pack. Because the roles share the boundary's path, the credentials Radius uses can be limited to roles under that path that have a boundary from the same path. Radius Canvas creates the boundary and that limit during environment setup. The pack requires the boundary. For containers that need no AWS credentials, use the Kubernetes Recipe.
+
+### Container requirements and limitations
+
+- The cluster needs the [EKS Pod Identity Agent](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html) add-on, which EKS Auto Mode includes. Without it, the deploy succeeds and pods get no credentials. Pod Identity works only for Linux pods on EC2 nodes. Pods on Fargate or Windows nodes get no credentials.
+- The credentials Radius uses for AWS need to create, read, update, tag, and delete roles under the boundary's path with the boundary attached, pass them to `pods.eks.amazonaws.com`, and manage Pod Identity associations. AWS Cloud Control also reads each role by name without its path, so they need `iam:GetRole` on `role/radius-app-*` too.
+- AWS can't move a role to another path. If you point the pack at a boundary under another path, the next deploy creates a new role for each containers resource and moves its association to it. Radius doesn't delete the old roles ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)). Without an association, no pod can assume them, but they keep their permissions until you delete them. To list them, run `aws iam list-roles --path-prefix <old path>`. Changing the boundary's name or content under the same path keeps the roles.
+- Each containers resource uses one role and one association, even without AWS connections, because Radius doesn't delete resources that a Recipe stops creating. Default quotas allow 1,000 roles per account and 5,000 associations per cluster.
+- Pod Identity doesn't isolate pods from the node's instance role. Unless the nodes restrict IMDS, a pod can still get the node role's credentials, and [AWS says](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html) it may reach the credentials of other pods' roles on the same node. Pods with `hostNetwork: true` always reach IMDS. To keep pods to their own role, require IMDSv2 with a hop limit of 1 on the nodes and don't run app pods on the host network.
+- Radius v0.62.0 and earlier fail when they redeploy a Pod Identity association.
 
 ## Deploying
 
@@ -109,7 +154,8 @@ rad deploy recipe-packs/aws-eks/aws-eks.bicep \
   --parameters eksClusterName=<cluster-name> \
   --parameters subnetIds=<subnet-id>,<subnet-id> \
   --parameters routesGatewayName=<gateway-name> \
-  --parameters containerImagesRegistry=<registry-path>
+  --parameters containerImagesRegistry=<registry-path> \
+  --parameters appPermissionsBoundaryArn=<boundary-arn>
 ```
 
 Finally, associate the pack with the Environment:
@@ -121,6 +167,8 @@ rad env update default \
 
 ## Testing
 
-Every pull request deploys and activates this pack on a local cluster, and checks that the pack passes exactly the parameters the MySQL Recipe declares. It also deploys the MySQL Recipe from the pull request with invalid values and checks that they fail before any AWS call. CI has no AWS account, so the nightly tests don't deploy the AWS Recipes.
+Every pull request deploys and activates this pack on a local cluster, and checks that the pack passes exactly the parameters the MySQL Recipe declares, and that `mySqlAllocatedStorage` sets the DB instance storage. It also deploys the MySQL Recipe from the pull request with invalid values and checks that they fail before any AWS call. CI has no AWS account, so the nightly tests don't deploy the AWS Recipes. Pull requests compile the containers Recipe, and check that the pack passes exactly its parameters and that the pods run as the service account of their Pod Identity association.
+
+The containers Recipe was tested by hand on an EKS cluster through a Radius edge build, with deploy credentials limited the way Radius Canvas limits them: create, unchanged redeploy, and delete. Each pod got its own role and could reach only its connected S3 bucket, and a container without connections was denied. An empty or malformed `appPermissionsBoundaryArn` failed before any AWS call, and IAM refused to create roles for a boundary under another repository's path.
 
 The MySQL Recipe was tested by hand against an EKS cluster's subnets and security group: create, unchanged redeploy, and delete through Radius. Delete removes the instance, subnet group, parameter group, and automated backups. It keeps the final snapshot described in [Requirements and limitations](#requirements-and-limitations).
