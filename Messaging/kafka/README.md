@@ -69,7 +69,7 @@ letters, digits, dots, underscores or hyphens, but not `.`, `..`,
 `__consumer_offsets`, `__transaction_state` or `__cluster_metadata`. Other
 double-underscore names, such as `__orders`, are valid. Invalid updates fail
 before the `Recreate` Deployment can stop a healthy broker. In particular,
-`$(KAFKA_NODE_ID)` is rejected before kubelet can expand it.
+`$(KAFKA_NODE_ID)` is rejected before Kubernetes can expand it.
 
 The startup hook waits for Kafka, then creates `topic` (default `events`) with one
 partition and replication factor one. It also checks topic syntax as a safeguard,
