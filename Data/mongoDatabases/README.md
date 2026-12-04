@@ -79,10 +79,20 @@ recipes use `secretKeyRef`, not a password copied into the Pod spec. The Terrafo
 
 MongoDB initializes the administrator only when `/data/db` is empty. Changing the
 Secret password does **not** change an existing database password. Reuse the
-original value. For rotation, first change the database password with an
+original value.
+
+For an **operator-owned Secret** only, first change the database password with an
 authenticated MongoDB client, update the Kubernetes Secret, and restart the
-Deployment. Do not remove Terraform state or switch recipe implementations while
-retaining the volume.
+Deployment. Redeploy the Radius resource so its managed connection string uses
+the new password.
+
+Password rotation is **not supported in Terraform's generated-credential mode**.
+The password comes from `random_password.mongo` in Terraform state. Changing the
+database password and editing its Kubernetes Secret does not update that state.
+A later apply can restore the old password to the Secret and break
+authentication. Do not use the operator-owned Secret procedure in this mode.
+Do not remove Terraform state or switch recipe implementations while retaining
+the volume.
 
 ### Output and cleanup contract
 
