@@ -75,7 +75,7 @@ recipeParameters: {
 }
 ```
 
-Merge the override with the Environment's existing configuration; do not replace its providers or pack references. Without this explicit setting, SQL Server deployment fails rather than accepting a license for you. Other types do not need this setting. Automated Kubernetes tests skip SQL Server unless the operator sets `RTC_SQLSERVER_ACCEPT_EULA=Y`; pack deployment alone is not consent. To run checked-in pack entry tests with that opt-in, also configure the override on the dedicated test Environment. The runner does not change Environment license settings.
+Merge the override with the Environment's existing configuration; do not replace its providers or pack references. Without this explicit setting, SQL Server deployment fails rather than accepting a license for you. Other types do not need this setting. Automated Kubernetes tests skip SQL Server unless the operator sets `RTC_SQLSERVER_ACCEPT_EULA=Y`; pack deployment alone is not consent. A direct SQL Server pack-entry test returns status `77` when consent is absent, not a passing test result. The batch pack runner counts this case as skipped before deployment. To run checked-in pack entry tests with that opt-in, also configure the override on the dedicated test Environment. The runner does not change Environment license settings.
 
 ## Terraform alternatives
 

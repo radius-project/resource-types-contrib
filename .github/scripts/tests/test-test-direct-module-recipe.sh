@@ -128,7 +128,7 @@ for consent in "" N invalid; do
     if [[ "$consent" == invalid ]]; then
         [[ "$status" != 0 ]] || fail "invalid SQL consent must fail"
     else
-        [[ "$status" == 0 ]] || fail "SQL entry must skip without operator consent"
+        [[ "$status" == 77 ]] || fail "SQL entry must return skip status 77 without operator consent"
     fi
     [[ ! -s "$CALL_LOG" ]] || fail "SQL consent gate must run before cluster access"
 done

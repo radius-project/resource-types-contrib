@@ -56,7 +56,7 @@ if [[ "$RESOURCE_TYPE_PATH" == Data/sqlServerDatabases && "${RTC_TEST_PLATFORM:-
     # shellcheck source=.github/scripts/lib-sqlserver-eula.sh
     source "$SCRIPT_DIR/lib-sqlserver-eula.sh"
     SQLSERVER_EULA="$(rtc_read_sqlserver_eula)"
-    [[ "$SQLSERVER_EULA" == Y ]] || exit 0
+    [[ "$SQLSERVER_EULA" == Y ]] || exit 77
 fi
 
 if [[ "$TEST_MODE" == verify-kubernetes-credentials ]]; then
