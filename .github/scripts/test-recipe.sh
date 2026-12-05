@@ -132,6 +132,10 @@ if [[ "$RESOURCE_TYPE" == "Radius.Data/mongoDatabases" && "$PLATFORM" == kuberne
     exec bash "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" "$RECIPE_TYPE"
 fi
 
+if [[ "$RESOURCE_TYPE" == "Radius.Storage/objectStorage" && "$PLATFORM" == kubernetes && "$RECIPE_TYPE" == bicep ]]; then
+    exec bash "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" "$WORKSPACE_NAME" "$ENVIRONMENT_NAME"
+fi
+
 if [[ "$RESOURCE_TYPE" == "Radius.Data/postgreSqlDatabases" && "$PLATFORM" == kubernetes ]]; then
     if [[ -f "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" ]]; then
         exec "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" \
