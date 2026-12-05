@@ -115,12 +115,12 @@ The `Radius.Data/redisCaches` Recipe, [`aws-elasticache-redis.bicep`](../../Data
 
 The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds).
 
-- ElastiCache Serverless encrypts every connection, so clients must use TLS. Clients that read `url` get TLS from the `rediss` scheme. Clients that take `host` and `port` must turn on TLS themselves. The server certificate is issued by Amazon, which most clients trust by default.
+- ElastiCache Serverless encrypts every connection, so clients must use TLS. Clients that read `url` get TLS from the `rediss` scheme. Clients that take `host` and `port` must turn on TLS themselves. The server certificate is issued by Amazon. In a live test, `redis-cli` in `redis:7-alpine` trusted it with the image's CA bundle.
 - The cache has no password, like the Kubernetes Recipe, so there is no `accessKey` secret. Any client that can reach the endpoint can read and write every key. A password would have to come from the Recipe, and Bicep can only generate one that changes on every deploy.
 - `size` doesn't change the cache. ElastiCache Serverless scales with use and bills for the data stored and the requests served.
 - The credentials Radius uses for AWS need permission to manage ElastiCache Serverless caches and their tags, to describe the EKS cluster, and `ec2:CreateVpcEndpoint` and `ec2:CreateTags`, because ElastiCache creates the cache endpoint in the VPC with the caller's credentials. The first cache in an account also needs `iam:CreateServiceLinkedRole` for the ElastiCache service-linked role.
 - The cache endpoint takes at most one subnet per Availability Zone, unlike an RDS subnet group. If `subnetIds` has two subnets in one zone, for example a public and a private subnet, the deploy fails with `Invalid subnetIds: <subnet> is in the same availability zone as <subnet>` and creates nothing.
-- AWS can't change a cache's subnets. After a cache exists, changing `subnetIds` on the pack fails the cache's next deploy. To move a cache to other subnets, delete the app and deploy it again.
+- AWS can't change a cache's subnets. To move a cache to other subnets, delete the app and deploy it again.
 - Delete takes no final snapshot.
 
 ### Redis network access
