@@ -147,17 +147,19 @@ jq -e '."AWS.RDS/DBParameterGroup".properties.Parameters == {"rds.force_ssl": "1
 jq -e '."AWS.RDS/DBSubnetGroup".properties.SubnetIds == ["subnet-0abc", "subnet-0def"]' <<<"$out" >/dev/null ||
     fail "the subnet group must use subnetIds"
 
-# The Job creates the database only when it's missing, with the password from
-# the Secret, never in its spec.
-job_name="$(jq -r '."batch/Job".metadata.name' <<<"$out")"
-[[ "$job_name" == "$name-db-"* ]] || fail "the Job must be named after the DB instance, not $job_name"
+# The Pod creates the database only when it's missing, with the password from
+# the Secret, never in its spec. It is a Pod because Radius can't delete Jobs.
+pod_name="$(jq -r '."core/Pod".metadata.name' <<<"$out")"
+[[ "$pod_name" == "$name-db-"* ]] || fail "the Pod must be named after the DB instance, not $pod_name"
+[[ "$(jq -r 'keys | map(select(startswith("batch/"))) | length' <<<"$out")" == 0 ]] || fail "Radius can't delete Jobs, so the Recipe must not create one"
 jq -e --arg name "$name" '
   ."core/Secret" | .metadata.name == ($name + "-admin") and .metadata.namespace == "ns-a" and
   .stringData == {SQLCMDPASSWORD: "Passw0rd123"}
 ' <<<"$out" >/dev/null || fail "the Secret must hold only the password: $(jq -c '."core/Secret".metadata' <<<"$out")"
 jq -e --arg name "$name" '
-  ."batch/Job" | (.metadata.namespace == "ns-a") and (.spec.template.spec |
-    .restartPolicy == "Never" and .nodeSelector."kubernetes.io/arch" == "amd64" and
+  ."core/Pod" | (.metadata.namespace == "ns-a") and (.spec |
+    .restartPolicy == "OnFailure" and .activeDeadlineSeconds == 1800 and
+    .automountServiceAccountToken == false and .nodeSelector."kubernetes.io/arch" == "amd64" and
     .securityContext.runAsNonRoot == true and (.containers | length) == 1 and (.containers[0] |
       (.image | startswith("mcr.microsoft.com/mssql/server:2022-latest@sha256:")) and
       .command[0] == "/opt/mssql-tools18/bin/sqlcmd" and
@@ -166,35 +168,35 @@ jq -e --arg name "$name" '
       .command[-2:] == ["-Q", "IF DB_ID(N'"'"'appdb'"'"') IS NULL CREATE DATABASE [appdb]"] and
       .env == [{name: "SQLCMDPASSWORD", valueFrom: {secretKeyRef: {name: ($name + "-admin"), key: "SQLCMDPASSWORD"}}}] and
       .securityContext.allowPrivilegeEscalation == false))
-' <<<"$out" >/dev/null || fail "unexpected Job: $(jq -c '."batch/Job"' <<<"$out")"
-if jq -e '."batch/Job" | tostring | contains("Passw0rd123")' <<<"$out" >/dev/null; then
-    fail "the Job spec must not contain the password"
+' <<<"$out" >/dev/null || fail "unexpected Pod: $(jq -c '."core/Pod"' <<<"$out")"
+if jq -e '."core/Pod" | tostring | contains("Passw0rd123")' <<<"$out" >/dev/null; then
+    fail "the Pod spec must not contain the password"
 fi
 
 # The result lists the Kubernetes resources for cleanup and reports the
 # endpoint that RDS returns.
-jq -e --arg name "$name" --arg job "$job_name" '
+jq -e --arg name "$name" --arg pod "$pod_name" '
   .result.properties |
-  .resources == ["/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/\($name)-admin", "/planes/kubernetes/local/namespaces/ns-a/providers/batch/Job/\($job)"] and
+  .resources == ["/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/\($name)-admin", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Pod/\($pod)"] and
   .values.port == 1433 and .values.database == "appdb" and
   (.values.host | contains("reference(\u0027instance\u0027).properties.Endpoint.Address"))
 ' <<<"$out" >/dev/null || fail "unexpected result: $(jq -c .result <<<"$out")"
 
-# Kubernetes doesn't allow changing a Job's pod template, so another database
-# or username needs another Job. The password is in the Secret, so it doesn't.
+# Kubernetes can't change most of a Pod's spec, so another database or
+# username needs another Pod. The password is in the Secret, so it doesn't.
 for properties in "{ database: 'otherdb', username: 'admin1', password: 'Passw0rd123' }" "{ database: 'appdb', username: 'admin2', password: 'Passw0rd123' }"; do
-    other_job="$(resources "$properties" | jq -r '."batch/Job".metadata.name')"
-    [[ "$other_job" != "$job_name" ]] || fail "$properties must give another Job name"
+    other_pod="$(resources "$properties" | jq -r '."core/Pod".metadata.name')"
+    [[ "$other_pod" != "$pod_name" ]] || fail "$properties must give another Pod name"
 done
-same_job="$(resources "{ database: 'appdb', username: 'admin1', password: 'Other0rd123' }" | jq -r '."batch/Job".metadata.name')"
-[[ "$same_job" == "$job_name" ]] || fail "a new password must keep the Job"
+same_pod="$(resources "{ database: 'appdb', username: 'admin1', password: 'Other0rd123' }" | jq -r '."core/Pod".metadata.name')"
+[[ "$same_pod" == "$pod_name" ]] || fail "a new password must keep the Pod"
 
 # The pinned image must exist: a tag with a digest pulls by digest.
-image="$(jq -r '."batch/Job".spec.template.spec.containers[0].image' <<<"$out")"
+image="$(jq -r '."core/Pod".spec.containers[0].image' <<<"$out")"
 status="$(curl -s -o /dev/null -w '%{http_code}' \
     -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json' \
     "https://mcr.microsoft.com/v2/mssql/server/manifests/${image##*@}")"
-[[ "$status" == 200 ]] || fail "the Job image $image doesn't resolve on MCR (HTTP $status)"
+[[ "$status" == 200 ]] || fail "the Pod image $image doesn't resolve on MCR (HTTP $status)"
 
 out="$(resources "$VALID" 25)"
 jq -e '."AWS.RDS/DBInstance".properties.AllocatedStorage == "25"' <<<"$out" >/dev/null ||
@@ -221,7 +223,7 @@ expect_rejected "{ database: 'app-db', username: 'rdsadmin', password: 'Passw0rd
     "username 'rdsadmin' is a reserved word" \
     "password must be 8 to 128 printable ASCII characters"
 
-# The database name goes into the Job's SQL.
+# The database name goes into the Pod's SQL.
 expect_rejected "$(printf '{ database: %s, username: %s, password: %s }' "$(bicep_string "x]; DROP DATABASE [y")" "'1admin'" "'Passw0r'")" 'Passw0r' \
     "database 'x]; DROP DATABASE [y' must be 1 to 128 characters" \
     "username '1admin' must be 1 to 128 characters" \
@@ -231,6 +233,14 @@ expect_rejected "{ database: 'Master', username: 'SA', password: 'Passw0rd 123' 
     "database 'Master' is a system database name" \
     "username 'SA' is a reserved word" \
     "password must be 8 to 128 printable ASCII characters"
+
+# RDS reserves T-SQL keywords and built-in names such as dbo, in any case, and
+# accepts others such as admin.
+expect_rejected "{ database: 'appdb', username: 'Dbo', password: 'Passw0rd123' }" '' \
+    "username 'Dbo' is a reserved word"
+expect_rejected "{ database: 'appdb', username: 'database', password: 'Passw0rd123' }" '' \
+    "username 'database' is a reserved word"
+resources "{ database: 'appdb', username: 'admin', password: 'Passw0rd123' }" >/dev/null
 
 expect_rejected "{ database: 'appdé', username: 'admin1', password: 'Passw0rd\"123' }" 'Passw0rd"123' \
     "database 'appdé' must be 1 to 128 characters, start with an ASCII letter, and contain only ASCII letters" \

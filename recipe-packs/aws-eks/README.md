@@ -116,20 +116,20 @@ The `Radius.Data/sqlServerDatabases` Recipe, [`aws-rds-sqlserver.bicep`](../../D
 
 Resource names are `sqlserver-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). The parameter group name ends with the major version, `sqlserver-<hash>-1600`.
 
-RDS for SQL Server can't create a database, so the Recipe also creates a Kubernetes Job in the Environment's namespace that creates `database` with `sqlcmd` if it doesn't exist, and a Secret, `sqlserver-<hash>-admin`, that gives the Job the administrator password.
+RDS for SQL Server can't create a database, so the Recipe also creates a Kubernetes Pod in the Environment's namespace that creates `database` with `sqlcmd` if it doesn't exist, and a Secret, `sqlserver-<hash>-admin`, that gives the Pod the administrator password. It is a Pod, not a Job, because Radius can't delete Jobs.
 
-- Radius doesn't wait for the Job, so the deploy can finish before the database exists. The Job usually finishes within a few minutes of the DB instance, mostly spent pulling the `mcr.microsoft.com/mssql/server:2022-latest` image, the only Microsoft image with `sqlcmd`. Applications should retry their first connection.
-- The image has no arm64 build, so the Job runs only on amd64 Linux nodes. On a cluster without one, the Job stays pending and the database isn't created.
-- The Job needs the same network access as the application, below. If it can't connect, it retries for up to 30 minutes and then stops. Its failed pods stay, so `kubectl logs -n <namespace> -l job-name=<job>` shows why, where `<job>` is the Job `sqlserver-<hash>-db-<hash>`. A redeploy doesn't run a failed Job again. After you fix the cause, delete the Job with `kubectl delete job -n <namespace> <job>` and deploy again.
-- The Job connects with TLS but doesn't verify the server certificate, because the image has no RDS CA bundle.
-- A new `database` or `username` gets a new Job. A deploy with a new `database` creates the new database and keeps the old one.
-- Changing `password` changes the RDS administrator password and the Secret, but doesn't run the Job again.
+- Radius doesn't wait for the Pod, so the deploy can finish before the database exists. The Pod usually finishes within a few minutes of the DB instance, mostly spent pulling the `mcr.microsoft.com/mssql/server:2022-latest` image, the only Microsoft image with `sqlcmd`. Applications should retry their first connection.
+- The image has no arm64 build, so the Pod runs only on amd64 Linux nodes. On a cluster without one, the Pod stays pending and the database isn't created.
+- The Pod needs the same network access as the application, below. If it can't connect, it restarts for up to 30 minutes and then stops. To see why, run `kubectl logs -n <namespace> <pod>`, adding `--previous` while it restarts, where `<pod>` is `sqlserver-<hash>-db-<hash>`. A redeploy doesn't run a failed Pod again. After you fix the cause, delete the Pod with `kubectl delete pod -n <namespace> <pod>` and deploy again.
+- The Pod connects with TLS but doesn't verify the server certificate, because the image has no RDS CA bundle.
+- A new `database` or `username` gets a new Pod, and Radius deletes the old one. A deploy with a new `database` creates the new database and keeps the old one.
+- Changing `password` changes the RDS administrator password and the Secret, but doesn't run the Pod again.
 
 ### SQL Server network access
 
 The DB instance joins the EKS cluster security group, like MySQL, and RDS listens only on port 1433.
 
-**Prerequisite:** every pod that connects to the database, including the Recipe's Job, needs to reach the instance on TCP 1433. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows TCP 1433 from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach port 1433, the deploy still succeeds and the application fails when it connects.
+**Prerequisite:** every pod that connects to the database, including the Recipe's Pod, needs to reach the instance on TCP 1433. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows TCP 1433 from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach port 1433, the deploy still succeeds and the application fails when it connects.
 
 ### SQL Server transport
 
@@ -138,12 +138,16 @@ The parameter group sets `rds.force_ssl` to `1`, so RDS accepts only encrypted c
 ### SQL Server requirements and limitations
 
 - `database`, `username`, and `password` must meet these rules. The Recipe checks them before it creates any resource, and a failed check lists every invalid value:
-  - `database` and `username`: 1 to 128 characters. Both start with an ASCII letter and contain only ASCII letters, digits, and underscores. `database` can't be `master`, `model`, `msdb`, `tempdb`, or `rdsadmin`, and `username` can't be a word RDS reserves, in any case.
+  - `database` and `username`: 1 to 128 characters. Both start with an ASCII letter and contain only ASCII letters, digits, and underscores. `database` can't be `master`, `model`, `msdb`, `tempdb`, or `rdsadmin`. `username` can't be a word RDS reserves, in any case: the [T-SQL reserved keywords](https://learn.microsoft.com/sql/t-sql/language-elements/reserved-keywords-transact-sql), such as `select` and `user`, and `dbo`, `guest`, `information_schema`, `public`, `rdsa`, `sys`, and `sysadmin`. It also can't be `sa` or `rdsadmin`, the names of logins that already exist.
   - `password`: 8 to 128 printable ASCII characters, without `/`, `"`, `@`, or spaces.
 - Storage that grows outside Radius blocks every later deploy, the same way as for MySQL. Follow the [MySQL steps](#requirements-and-limitations) with `sqlServerAllocatedStorage` and the `sqlserver-<hash>` DB instances.
-- The credentials Radius uses for AWS need permission to manage RDS instances, subnet groups, and parameter groups, to describe the EKS cluster, and `rds:CreateDBSnapshot`, for the same reason as for MySQL. The credentials Radius uses for Kubernetes need to manage Jobs and Secrets in the namespace.
+- The credentials Radius uses for AWS need permission to manage RDS instances, subnet groups, and parameter groups, to describe the EKS cluster, and `rds:CreateDBSnapshot`, for the same reason as for MySQL. The credentials Radius uses for Kubernetes need to manage Pods and Secrets in the namespace.
 - Delete keeps a final snapshot, named `rds-snapshot-<random>`, with the instance's `radapp.io/*` tags. AWS bills its storage until you delete it. To find it, run `aws rds describe-db-snapshots --db-instance-identifier sqlserver-<hash> --snapshot-type manual`.
 - Radius v0.62.0 and earlier copy the `password` into deployment operation results, as described for MySQL ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)).
+
+### SQL Server testing
+
+Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/sqlServerDatabases/test/assert-aws-recipe.sh`. The reserved usernames were measured with `CreateDBInstance`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 21 minutes, the Pod creating `database` on its first try, a pod connecting with encryption, and an unchanged redeploy that made only read calls to AWS and kept the Pod. A new `database` and `password` created a new database with a new Pod, kept the old database, and reset the administrator password. Delete took 7 minutes and left only the final snapshot.
 
 ## AWS credentials for containers
 

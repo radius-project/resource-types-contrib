@@ -4,7 +4,7 @@
 
 extension aws
 
-// RDS for SQL Server can't create a database, so a Kubernetes Job creates it.
+// RDS for SQL Server can't create a database, so a Kubernetes Pod creates it.
 extension kubernetes with {
   namespace: context.runtime.kubernetes.namespace
   kubeConfig: ''
@@ -51,7 +51,7 @@ var subnetIdList = filter(
 // for a failed first deploy, so `rad app delete` would leave both groups.
 // Check the RDS rules here, before any AWS resource, and report every problem
 // at once. Every resource name depends on `name` below, which fails when a
-// check fails. The database name goes into the Job's SQL, so it allows only
+// check fails. The database name goes into the Pod's SQL, so it allows only
 // characters that need no quoting.
 //////////////////////////////////////////
 
@@ -62,7 +62,27 @@ var passwordCharacters = '!#$%&\'()*+,-.0123456789:;<=>?${letters}[\\]^_`{|}~'
 
 // SQL Server creates these databases itself, and RDS adds rdsadmin.
 var reservedDatabaseNames = ['master', 'model', 'msdb', 'tempdb', 'rdsadmin']
-var reservedUsernames = ['rdsadmin', 'sa']
+// Measured with CreateDBInstance against RDS for SQL Server 2022 Express, from
+// the T-SQL, ODBC, and future keywords and built-in names, in any case. RDS
+// accepts sa and rdsadmin, but they are the names of logins that already
+// exist, so the Recipe rejects them too.
+var reservedUsernames = filter(split(replace(replace('''
+  add all alter and any as asc authorization backup begin between break browse bulk by cascade
+  case check checkpoint close clustered coalesce collate column commit compute constraint contains
+  containstable continue convert create cross current current_date current_time current_timestamp
+  current_user cursor database dbcc dbo deallocate declare default delete deny desc disk distinct
+  distributed double drop dump else end errlvl escape except exec execute exists exit external
+  fetch file fillfactor for foreign freetext freetexttable from full function goto grant group
+  guest having holdlock identity identity_insert identitycol if in index information_schema inner
+  insert intersect into is join key kill left like lineno load merge national nocheck nonclustered
+  not null nullif of off offsets on open opendatasource openquery openrowset openxml option or
+  order outer over percent pivot plan precision primary print proc procedure public raiserror rdsa
+  rdsadmin read readtext reconfigure references replication restore restrict return revert revoke
+  right rollback rowcount rowguidcol rule sa save schema securityaudit select session_user set
+  setuser shutdown some statistics sys sysadmin system_user table tablesample textsize then to top
+  tran transaction trigger truncate tsequal union unique unpivot update updatetext use user values
+  varying view waitfor when where while with writetext
+''', '\r', ''), '\n', ' '), ' '), word => !empty(word))
 
 var databaseValid = length(database) >= 1 && length(database) <= 128 && contains(letters, substring(database, 0, min(length(database), 1))) && empty(filter(range(0, length(database)), i => !contains(identifierCharacters, substring(database, i, 1))))
 var usernameValid = length(username) >= 1 && length(username) <= 128 && contains(letters, substring(username, 0, min(length(username), 1))) && empty(filter(range(0, length(username)), i => !contains(identifierCharacters, substring(username, i, 1))))
@@ -108,7 +128,7 @@ var tags = [
 //
 // The instance joins the EKS cluster security group, which allows all traffic
 // between its members, like the MySQL Recipe. Workloads that aren't in that
-// group, including the Job below, need a rule that allows TCP 1433. See
+// group, including the Pod below, need a rule that allows TCP 1433. See
 // recipe-packs/aws-eks/README.md. RDS listens only on that port. A security
 // group of its own is a follow-up.
 //////////////////////////////////////////
@@ -188,18 +208,20 @@ resource instance 'AWS.RDS/DBInstance@default' = {
 //////////////////////////////////////////
 // Database
 //
-// A Job in the app's namespace creates the database when it's missing, so
-// running it again does nothing to an existing database. Kubernetes doesn't
-// allow changing a Job's pod template, so the Job name hashes what can change
-// in it: a new database, username, or image gets a new Job. Radius doesn't wait
-// for the Job: the deploy can finish before the database exists. The Job
-// connects with TLS but doesn't verify the server certificate, because the
-// image has no RDS CA bundle. Failed pods stay, so their logs do too.
+// A Pod in the app's namespace creates the database when it's missing, so
+// running it again does nothing to an existing database. It is a Pod, not a
+// Job, because Radius can delete Pods but not Jobs. It restarts until it
+// succeeds, for up to 30 minutes. Kubernetes can't change most of a Pod's
+// spec, so the Pod name hashes what can change in it: a new database,
+// username, or image gets a new Pod, and Radius deletes the old one. Radius
+// doesn't wait for the Pod: the deploy can finish before the database exists.
+// The Pod connects with TLS but doesn't verify the server certificate, because
+// the image has no RDS CA bundle.
 //////////////////////////////////////////
 
 // SQL Server 2022 includes sqlcmd. Microsoft publishes no smaller image with
 // it.
-var jobImage = 'mcr.microsoft.com/mssql/server:2022-latest@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd'
+var podImage = 'mcr.microsoft.com/mssql/server:2022-latest@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd'
 
 var labels = {
   'radapp.io/resource': context.resource.name
@@ -219,83 +241,76 @@ resource credentials 'core/Secret@v1' = {
   }
 }
 
-resource createDatabase 'batch/Job@v1' = {
+resource createDatabase 'core/Pod@v1' = {
   metadata: {
-    name: '${name}-db-${uniqueString(database, username, jobImage)}'
+    name: '${name}-db-${uniqueString(database, username, podImage)}'
     namespace: namespace
     labels: labels
   }
   spec: {
-    backoffLimit: 6
+    restartPolicy: 'OnFailure'
     activeDeadlineSeconds: 1800
-    template: {
-      metadata: {
-        labels: labels
+    automountServiceAccountToken: false
+    // The image has no arm64 build.
+    nodeSelector: {
+      'kubernetes.io/arch': 'amd64'
+      'kubernetes.io/os': 'linux'
+    }
+    securityContext: {
+      runAsNonRoot: true
+      runAsUser: 10001
+      seccompProfile: {
+        type: 'RuntimeDefault'
       }
-      spec: {
-        restartPolicy: 'Never'
-        // The image has no arm64 build.
-        nodeSelector: {
-          'kubernetes.io/arch': 'amd64'
-          'kubernetes.io/os': 'linux'
-        }
-        securityContext: {
-          runAsNonRoot: true
-          runAsUser: 10001
-          seccompProfile: {
-            type: 'RuntimeDefault'
-          }
-        }
-        containers: [
+    }
+    containers: [
+      {
+        name: 'create-database'
+        image: podImage
+        command: [
+          '/opt/mssql-tools18/bin/sqlcmd'
+          '-S'
+          'tcp:${instance.properties.Endpoint.Address},${port}'
+          '-U'
+          username
+          '-N'
+          '-C'
+          '-b'
+          '-l'
+          '30'
+          '-Q'
+          'IF DB_ID(N\'${database}\') IS NULL CREATE DATABASE [${database}]'
+        ]
+        env: [
           {
-            name: 'create-database'
-            image: jobImage
-            command: [
-              '/opt/mssql-tools18/bin/sqlcmd'
-              '-S'
-              'tcp:${instance.properties.Endpoint.Address},${port}'
-              '-U'
-              username
-              '-N'
-              '-C'
-              '-b'
-              '-l'
-              '30'
-              '-Q'
-              'IF DB_ID(N\'${database}\') IS NULL CREATE DATABASE [${database}]'
-            ]
-            env: [
-              {
-                name: 'SQLCMDPASSWORD'
-                valueFrom: {
-                  secretKeyRef: {
-                    name: credentials.metadata.name
-                    key: 'SQLCMDPASSWORD'
-                  }
-                }
-              }
-            ]
-            securityContext: {
-              allowPrivilegeEscalation: false
-              capabilities: {
-                drop: [
-                  'ALL'
-                ]
-              }
-            }
-            resources: {
-              requests: {
-                cpu: '50m'
-                memory: '64Mi'
-              }
-              limits: {
-                memory: '256Mi'
+            name: 'SQLCMDPASSWORD'
+            valueFrom: {
+              secretKeyRef: {
+                name: credentials.metadata.name
+                key: 'SQLCMDPASSWORD'
               }
             }
           }
         ]
+        securityContext: {
+          allowPrivilegeEscalation: false
+          capabilities: {
+            drop: [
+              'ALL'
+            ]
+          }
+        }
+        resources: {
+          requests: {
+            cpu: '50m'
+            memory: '64Mi'
+          }
+          limits: {
+            memory: '256Mi'
+          }
+        }
       }
-    }
+    ]
   }
 }
 
@@ -310,7 +325,7 @@ resource createDatabase 'batch/Job@v1' = {
 output result object = {
   resources: [
     '/planes/kubernetes/local/namespaces/${namespace}/providers/core/Secret/${credentials.metadata.name}'
-    '/planes/kubernetes/local/namespaces/${namespace}/providers/batch/Job/${createDatabase.metadata.name}'
+    '/planes/kubernetes/local/namespaces/${namespace}/providers/core/Pod/${createDatabase.metadata.name}'
   ]
   values: {
     host: instance.properties.Endpoint.Address
