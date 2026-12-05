@@ -151,6 +151,23 @@ test-azure-secret-inputs: ## Run Azure secret input tests in a temporary directo
 	terraform -chdir="$$test_dir" init -backend=false -input=false; \
 	terraform -chdir="$$test_dir" test -no-color
 
+.PHONY: test-objectstorage-contract
+test-objectstorage-contract: ## Check Blob snapshots, probe parity, and Secret/consumer helper fixtures
+	@node --test ./.github/scripts/tests/test-objectstorage.js
+	@bash ./.github/scripts/tests/test-objectstorage-secret.sh
+	@bash ./.github/scripts/tests/test-objectstorage-consumer.sh
+
+.PHONY: test-objectstorage-inputs
+test-objectstorage-inputs: ## Check Blob Terraform in a temporary module without packaging provider files
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-objectstorage-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp -R Storage/objectStorage/recipes/kubernetes/terraform/. "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" fmt -check -recursive; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color
+
 .PHONY: test-postgresql-settings
 test-postgresql-settings: ## Check PostgreSQL settings, Azure snapshots, and SQL initialization (requires Radius Bicep and Node)
 	@node --test ./.github/scripts/tests/test-postgresql-settings.js
