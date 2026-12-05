@@ -221,6 +221,10 @@ jobs:
         if: matrix.recipe == 'bicep'
         run: Data/mySqlDatabases/test/assert-aws-input-checks.sh
 
+      - name: Validate AWS SQL Server Recipe contract
+        if: matrix.recipe == 'bicep'
+        run: Data/sqlServerDatabases/test/assert-aws-recipe.sh
+
       # Generates the bicep definition for recipe pack in recipe-pack-{bicep|terraform}.bicep
       - name: Generate Recipe Pack
         run: RECIPE_PLATFORM_FILTER=kubernetes make generate-recipe-pack PACK_NAME=${{ matrix.recipe }}recipepack OUTPUT_FILE=recipe-pack-${{ matrix.recipe }}.bicep
