@@ -120,6 +120,8 @@ assert_eq "azure-aks,kubernetes," "$actual" "rtc_list_recipe_packs"
 # returning nothing.
 actual="$(run_in_fixture rtc_recipe_pack_platform_group kubernetes)"
 assert_eq "kubernetes" "$actual" "platform group for kubernetes"
+actual="$(run_in_fixture rtc_recipe_pack_platform_group kubernetes-terraform)"
+assert_eq "kubernetes" "$actual" "platform group for kubernetes-terraform"
 actual="$(run_in_fixture rtc_recipe_pack_platform_group azure-aks)"
 assert_eq "azure" "$actual" "platform group for azure-aks"
 actual="$(run_in_fixture rtc_recipe_pack_platform_group aws-eks)"

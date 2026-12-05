@@ -98,6 +98,7 @@ export FAIL_TYPE=""
 cat >"$TEST_ROOT/bin/test-direct-module-recipe.sh" <<'EOF'
 #!/bin/bash
 echo "test-direct-module-recipe.sh $* platform=${RTC_TEST_PLATFORM:-unset}" >>"$CALL_LOG"
+[[ "$1" == "${SKIP_TYPE:-}" || "${SKIP_TYPE:-}" == all ]] && exit 77
 [[ "$1" == "$FAIL_TYPE" ]] && exit 1
 exit 0
 EOF
@@ -147,6 +148,24 @@ grep -q "test-direct-module-recipe.sh Data/mySqlDatabases azure-ws azure-env ver
 
 # --- a failing gap makes the driver exit non-zero, but still runs the rest -
 : >"$CALL_LOG"
+output="$(SKIP_TYPE=Data/redisCaches run_driver azure azure-ws azure-env)" ||
+    fail "entry exit 77 must not fail the direct-module driver"
+grep -q '1 tested, 2 skipped, 0 failed' <<<"$output" ||
+    fail "exit 77 entries must count only as skipped"
+grep -q 'SKIPPED: Data/redisCaches.*entry returned 77' <<<"$output" ||
+    fail "entry exit 77 must be reported as a skip"
+grep -q '^test-direct-module-recipe.sh Data/mySqlDatabases' "$CALL_LOG" ||
+    fail "other direct-module tests must still run after a skip"
+
+if output="$(SKIP_TYPE=all run_driver azure azure-ws azure-env)"; then
+    fail "an all-skipped direct-module run must not report success"
+else
+    [[ "$?" -eq 77 ]] || fail "an all-skipped direct-module run must return 77"
+fi
+grep -q '0 tested, 3 skipped, 0 failed' <<<"$output" ||
+    fail "an all-skipped direct-module run must not count tests or failures"
+
+: >"$CALL_LOG"
 if FAIL_TYPE="Data/redisCaches" run_driver azure azure-ws azure-env; then
     fail "expected a failing direct-module test to make the driver exit non-zero"
 fi
@@ -166,6 +185,39 @@ fi
 : >"$CALL_LOG"
 run_driver kubernetes || fail "a pack without direct-module entries should pass"
 [[ -s "$CALL_LOG" ]] && fail "no rad or test calls expected for a pack without direct-module entries"
+
+# Git-backed entries must keep the same consent gate as the full pack driver.
+mkdir -p "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform" "$FIXTURE_ROOT/Data/sqlServerDatabases/test"
+cp "$FIXTURE_ROOT/Data/redisCaches/test/app.bicep" "$FIXTURE_ROOT/Data/sqlServerDatabases/test/app.bicep"
+cat >"$FIXTURE_ROOT/recipe-packs/kubernetes-terraform/kubernetes-terraform.bicep" <<'EOF'
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'kubernetes-terraform'
+  properties: {
+    recipes: {
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Data/sqlServerDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+      'Radius.Data/redisCaches': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Data/redisCaches/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+    }
+  }
+}
+EOF
+: >"$CALL_LOG"
+output="$(FAIL_TYPE=Data/sqlServerDatabases run_driver kubernetes terraform-ws terraform-env)" ||
+    fail "SQL Server must be skipped without consent, while other Git modules run"
+grep -q 'SKIPPED: Data/sqlServerDatabases.*explicit operator acceptance' <<<"$output" ||
+    fail "SQL Server must report an explicit consent skip"
+grep -q '1 tested, 1 skipped, 0 failed' <<<"$output" ||
+    fail "skipped SQL Server must not count as a tested deployment"
+if grep -q '^test-direct-module-recipe.sh Data/sqlServerDatabases' "$CALL_LOG"; then
+    fail "the compatibility driver must not dispatch SQL Server without consent"
+fi
+grep -q '^test-direct-module-recipe.sh Data/redisCaches terraform-ws terraform-env platform=kubernetes$' "$CALL_LOG" ||
+    fail "the compatibility driver must retain other Git-backed entry tests"
 
 # --- unknown platform groups and unmapped packs must fail -----------------
 : >"$CALL_LOG"
