@@ -79,7 +79,7 @@ types:
             queue:
               type: string
               default: jobs
-              description: "(Optional) The name of the queue to pre-provision on the broker. The Recipe creates this durable queue on the default virtual host when the broker starts, so it exists before your workload connects. The AWS Recipe declares it in a Kubernetes Job that Radius doesn't wait for, so on AWS a workload can connect first. Defaults to `jobs` if not provided."
+              description: "(Optional) The name of the queue to pre-provision on the broker. The Recipe creates this durable queue on the default virtual host when the broker starts, so it exists before your workload connects. The AWS Recipe declares it in a Kubernetes Pod that Radius doesn't wait for, so on AWS a workload can connect first. Defaults to `jobs` if not provided."
             username:
               type: string
               default: radius

@@ -42,7 +42,7 @@ var subnetIdList = filter(
 // Input checks
 //
 // Amazon MQ checks the user only when it creates the broker, and a bad queue
-// name would fail only in the queue Job after the deploy succeeded. Check the
+// name would fail only in the queue Pod after the deploy succeeded. Check the
 // Amazon MQ and RabbitMQ rules here, before any AWS resource, and report every
 // problem at once. `name` below fails when a check fails, and Radius
 // evaluates it before it reads or deploys any resource. The password value is
@@ -175,16 +175,19 @@ resource broker 'AWS.AmazonMQ/Broker@default' = {
 //////////////////////////////////////////
 // Queue
 //
-// Amazon MQ has no API for queues, so a Job declares the durable queue through
-// the RabbitMQ management API. Declaring a queue that exists with the same
-// settings changes nothing. Kubernetes can't change a Job's pod template, so
-// the Job name includes a hash of every part of it that is known before the
-// deploy, and Radius deletes the old Job when the name changes. A name can't
-// depend on the broker, so the hash leaves out the broker's management URL.
+// Amazon MQ has no API for queues, so a Pod declares the durable queue through
+// the RabbitMQ management API, and restarts until it succeeds. Declaring a
+// queue that exists with the same settings changes nothing. It is a Pod, not a
+// Job, because Radius can delete Pods but not Jobs. Kubernetes can't change
+// most of a Pod's spec, so the Pod name includes a hash of every part of it
+// that is known before the deploy, and Radius deletes the old Pod when the
+// name changes. A name can't depend on the broker, so the hash leaves out the
+// broker's management URL.
 //////////////////////////////////////////
 
-var queueJobPodSpec = {
-  restartPolicy: 'Never'
+var queuePodSpec = {
+  restartPolicy: 'OnFailure'
+  activeDeadlineSeconds: 900
   automountServiceAccountToken: false
   securityContext: {
     // The image's user is curl_user. Kubernetes checks runAsNonRoot only
@@ -198,7 +201,7 @@ var queueJobPodSpec = {
   }
 }
 
-var queueJobContainer = {
+var queuePodContainer = {
   name: 'declare-queue'
   image: 'curlimages/curl:8.23.0'
   command: [
@@ -236,38 +239,28 @@ var queueJobContainer = {
   }
 }
 
-var queueJobName = '${name}-queue-${uniqueString(string(queueJobPodSpec), string(queueJobContainer))}'
-var queueJobLabels = {
-  'radapp.io/resource': context.resource.name
-}
+var queuePodName = '${name}-queue-${uniqueString(string(queuePodSpec), string(queuePodContainer))}'
 
-resource queueJob 'batch/Job@v1' = {
+resource queuePod 'core/Pod@v1' = {
   metadata: {
-    name: queueJobName
+    name: queuePodName
     namespace: namespace
-    labels: queueJobLabels
-  }
-  spec: {
-    backoffLimit: 4
-    activeDeadlineSeconds: 900
-    template: {
-      metadata: {
-        labels: queueJobLabels
-      }
-      spec: union(queueJobPodSpec, {
-        containers: [
-          union(queueJobContainer, {
-            env: concat(queueJobContainer.env, [
-              {
-                name: 'MANAGEMENT_URL'
-                value: broker.properties.ConsoleURLs[0]
-              }
-            ])
-          })
-        ]
-      })
+    labels: {
+      'radapp.io/resource': context.resource.name
     }
   }
+  spec: union(queuePodSpec, {
+    containers: [
+      union(queuePodContainer, {
+        env: concat(queuePodContainer.env, [
+          {
+            name: 'MANAGEMENT_URL'
+            value: broker.properties.ConsoleURLs[0]
+          }
+        ])
+      })
+    ]
+  })
 }
 
 //////////////////////////////////////////
@@ -282,7 +275,7 @@ var amqpAddress = split(split(broker.properties.AmqpEndpoints[0], '://')[1], ':'
 
 output result object = {
   resources: [
-    '/planes/kubernetes/local/namespaces/${namespace}/providers/batch/Job/${queueJobName}'
+    '/planes/kubernetes/local/namespaces/${namespace}/providers/core/Pod/${queuePodName}'
   ]
   values: {
     host: amqpAddress[0]

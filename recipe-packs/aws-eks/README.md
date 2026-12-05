@@ -111,11 +111,11 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 
 ## RabbitMQ on Amazon MQ
 
-The `Radius.Messaging/rabbitMQ` Recipe ([source](../../Messaging/rabbitMQ/recipes/aws/bicep/aws-mq-rabbitmq.bicep)) creates a private, single-instance Amazon MQ for RabbitMQ 4.3 broker on `mq.m7g.medium`, the smallest instance type that runs RabbitMQ 4. A Kubernetes Job then declares the resource's queue through the RabbitMQ management API. The Recipe returns `host`, `port`, and `username`, the same values as the Kubernetes Recipe, but an app must handle these differences:
+The `Radius.Messaging/rabbitMQ` Recipe ([source](../../Messaging/rabbitMQ/recipes/aws/bicep/aws-mq-rabbitmq.bicep)) creates a private, single-instance Amazon MQ for RabbitMQ 4.3 broker on `mq.m7g.medium`, the smallest instance type that runs RabbitMQ 4. A Kubernetes Pod then declares the resource's queue through the RabbitMQ management API. The Recipe returns `host`, `port`, and `username`, the same values as the Kubernetes Recipe, but an app must handle these differences:
 
 - **TLS.** Amazon MQ accepts AMQP only over TLS, so `port` is `5671` and clients connect with `amqps://`. The broker certificate comes from a public certificate authority, so the default trust store works. A client that connects to the same host and port without TLS fails.
 - **Password.** `password` is required. The Kubernetes Recipe generates one when it's omitted, but the AWS Recipe can't, because Amazon MQ sets the broker user's password only when it creates the broker. Without `password`, the deploy fails before any AWS call. The Recipe reads the password from the Kubernetes Secret that the pack's `Radius.Security/secrets` Recipe creates.
-- **Queue type.** RabbitMQ 4 on Amazon MQ creates [quorum queues by default](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-4.html), so the Job's queue is a quorum queue. A client that declares the same queue with another type, for example `x-queue-type: classic`, fails with `PRECONDITION_FAILED`. A client that declares it durable without a type works.
+- **Queue type.** RabbitMQ 4 on Amazon MQ creates [quorum queues by default](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-4.html), so the queue is a quorum queue. A client that declares the same queue with another type, for example `x-queue-type: classic`, fails with `PRECONDITION_FAILED`. A client that declares it durable without a type works.
 
 The broker name is `rabbitmq-<hash>`, where the hash covers the AWS region, the EKS cluster name, the Environment's Kubernetes namespace, and the Radius resource ID, as described for MySQL. Names stay the same across redeploys, so a redeploy updates the same broker.
 
@@ -123,7 +123,7 @@ The broker name is `rabbitmq-<hash>`, where the hash covers the AWS region, the 
 
 The broker joins the **EKS cluster security group** and gets no other security group. It listens for AMQP on TCP 5671 and serves the management API on TCP 443. It uses one subnet: the first ID of `subnetIds` in sorted order.
 
-**Prerequisite:** every pod that connects to the broker needs to reach it on TCP 5671, and the queue Job needs TCP 443. The workload table in [Network access](#network-access) applies, with these ports in place of 3306. If the workload can't reach the broker, the deploy still succeeds, and the application fails when it connects. If the Job can't reach it, the queue isn't created, as described below.
+**Prerequisite:** every pod that connects to the broker needs to reach it on TCP 5671, and the queue Pod needs TCP 443. The workload table in [Network access](#network-access) applies, with these ports in place of 3306. If the workload can't reach the broker, the deploy still succeeds, and the application fails when it connects. If the queue Pod can't reach it, the queue isn't created, as described below.
 
 ### RabbitMQ requirements and limitations
 
@@ -132,9 +132,9 @@ The broker joins the **EKS cluster security group** and gets no other security g
 - Amazon MQ creates the user only when it creates the broker, and [ignores later changes](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-amazonmq-broker.html#cfn-amazonmq-broker-users). After the broker exists, changing `username` or the password in the secret doesn't change the broker. To change the password, change it on the broker first with the RabbitMQ management API or console, then update the secret and deploy again.
 - AWS can't move a broker to another subnet. If `subnetIds` changes so that another ID sorts first, every later deploy fails with an error that `SubnetIds` can't change. Keep that subnet in `subnetIds`.
 - Changing `queue` creates the new queue and leaves the old one on the broker with its messages.
-- Radius doesn't wait for the queue Job, so an app can start before the queue exists. Declare the queue in the client, or retry until it exists.
-- The Job runs once, when it's created. If it fails, for example because the password in the secret doesn't match the broker, or someone deletes the queue later, deploying again doesn't run it again. To find the Job, run `kubectl get jobs -n <namespace> -l radapp.io/resource=<resource name>`. Fix the cause, delete the Job, and deploy again.
-- The Job has the broker's management URL. If the broker is deleted outside Radius and a deploy creates a new one, the next deploys fail because Kubernetes can't change the Job. Delete the Job and deploy again.
+- Radius doesn't wait for the queue Pod, so an app can start before the queue exists. Declare the queue in the client, or retry until it exists.
+- The queue Pod restarts until it declares the queue, for up to 15 minutes, and then stops. If it fails, for example because the password in the secret doesn't match the broker, or someone deletes the queue later, deploying again doesn't run it again. To find the Pod, run `kubectl get pods -n <namespace> -l radapp.io/resource=<resource name>`. Fix the cause, delete the Pod, and deploy again.
+- The queue Pod has the broker's management URL. If the broker is deleted outside Radius and a deploy creates a new one, the next deploys fail because Kubernetes can't change the Pod. Delete the Pod and deploy again.
 - The first broker in an AWS account creates the [Amazon MQ service-linked role](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/using-service-linked-roles.html) `AWSServiceRoleForAmazonMQ`. The credentials Radius uses for AWS need `iam:CreateServiceLinkedRole` for `mq.amazonaws.com` until the role exists. They also need to manage Amazon MQ brokers and to create and delete the broker's network interfaces and VPC endpoint, and to describe the EKS cluster.
 - Creating or deleting a broker takes about 15 to 20 minutes.
 
@@ -203,4 +203,4 @@ The containers Recipe was tested by hand on an EKS cluster through a Radius edge
 
 The MySQL Recipe was tested by hand against an EKS cluster's subnets and security group: create, unchanged redeploy, and delete through Radius. Delete removes the instance, subnet group, parameter group, and automated backups. It keeps the final snapshot described in [Requirements and limitations](#requirements-and-limitations).
 
-Pull requests evaluate the RabbitMQ Recipe for sample inputs and check the broker, the queue Job, and the pack parameters. They also deploy it with invalid values and check that they fail before any AWS call. The RabbitMQ Recipe was tested by hand on an EKS cluster through Radius v0.63.0: create, unchanged redeploy, an AMQP connection from a pod, and delete.
+Pull requests evaluate the RabbitMQ Recipe for sample inputs and check the broker, the queue Pod, and the pack parameters. They also deploy it with invalid values and check that they fail before any AWS call. The RabbitMQ Recipe was tested by hand on an EKS cluster through Radius v0.63.0: create, unchanged redeploy, an AMQP connection from a pod, and delete.

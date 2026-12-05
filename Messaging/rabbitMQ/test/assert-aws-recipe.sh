@@ -33,17 +33,17 @@ fail() {
 }
 
 # Same connection values as the Kubernetes Recipe. The password stays in the
-# developer's secret, and Radius deletes the queue Job with the resource.
+# developer's secret, and Radius deletes the queue Pod with the resource.
 jq -e '
   .outputs.result.value |
   (has("secrets") | not) and
   (.values | keys | sort) == ["host", "port", "username"] and
   ([.. | strings | select(test("password"; "i"))] | length) == 0 and
-  .resources == ["[format(\u0027/planes/kubernetes/local/namespaces/{0}/providers/batch/Job/{1}\u0027, variables(\u0027namespace\u0027), variables(\u0027queueJobName\u0027))]"]
+  .resources == ["[format(\u0027/planes/kubernetes/local/namespaces/{0}/providers/core/Pod/{1}\u0027, variables(\u0027namespace\u0027), variables(\u0027queuePodName\u0027))]"]
 ' <<<"$TEMPLATE" >/dev/null ||
-    fail "AWS RabbitMQ Recipe must return host, port, and username, no secrets, and the queue Job"
-jq -e '.resources.queueJob.properties.metadata.name == "[variables(\u0027queueJobName\u0027)]"' <<<"$TEMPLATE" >/dev/null ||
-    fail "AWS RabbitMQ Recipe must return the ID of the queue Job it deploys"
+    fail "AWS RabbitMQ Recipe must return host, port, and username, no secrets, and the queue Pod"
+jq -e '.resources.queuePod.properties.metadata.name == "[variables(\u0027queuePodName\u0027)]"' <<<"$TEMPLATE" >/dev/null ||
+    fail "AWS RabbitMQ Recipe must return the ID of the queue Pod it deploys"
 # Amazon MQ returns endpoints like amqps://b-1234.mq.us-west-2.on.aws:5671,
 # and the live test checks the values. Here, check that host and port come from
 # the broker's AMQP endpoint.
@@ -150,8 +150,8 @@ for subnets in 'subnet-0abc,subnet-0def' '["subnet-0def", "subnet-0abc"]' ' subn
     other="$(snapshot us-west-2 cluster-a ns-a "$ID" "$DEFAULTS" "$subnets")"
     jq -e '."AWS.AmazonMQ/Broker".properties.SubnetIds == ["subnet-0abc"]' <<<"$other" >/dev/null ||
         fail "AWS RabbitMQ Recipe must use the first subnet in sorted order for subnetIds '$subnets'"
-    [[ "$(jq -c '."batch/Job"' <<<"$other")" == "$(jq -c '."batch/Job"' <<<"$resources")" ]] ||
-        fail "The queue Job must not depend on the order of subnetIds"
+    [[ "$(jq -c '."core/Pod"' <<<"$other")" == "$(jq -c '."core/Pod"' <<<"$resources")" ]] ||
+        fail "The queue Pod must not depend on the order of subnetIds"
 done
 
 # The Recipe reads the password from the Kubernetes Secret of the
@@ -178,17 +178,18 @@ expect_other_name us-west-2 cluster-a-ns a "$ID"
 [[ "$(broker_name us-west-2 cluster-a ns-a "$ID" "$DEFAULTS, queue: 'other', username: 'app'")" == "$name" ]] ||
     fail "AWS RabbitMQ Recipe broker names must not depend on the queue or username"
 
-# The queue Job declares the queue through the management API as the broker
+# The queue Pod declares the queue through the management API as the broker
 # user, with the password from the developer's secret. Kubernetes refuses
-# runAsNonRoot for an image whose user isn't numeric, so the user is numeric. Kubernetes can't change
-# a Job's pod template, so any change to it must change the Job name.
+# runAsNonRoot for an image whose user isn't numeric, so the user is numeric.
+# Kubernetes can't change most of a Pod's spec, so any change to it must
+# change the Pod name. Radius can delete Pods but not Jobs.
 jq -e --arg name "$name" '
-  ."batch/Job" as $job | $job.spec.template.spec as $pod |
+  ."core/Pod" as $queue_pod | $queue_pod.spec as $pod |
   ($pod.containers[0].env | map({key: .name, value: .}) | from_entries) as $vars |
-  ($job.metadata.name | startswith($name + "-queue-")) and
-  ($job.metadata.name | length) <= 63 and
-  $job.metadata.namespace == "ns-a" and
-  $pod.restartPolicy == "Never" and
+  ($queue_pod.metadata.name | startswith($name + "-queue-")) and
+  ($queue_pod.metadata.name | length) <= 63 and
+  $queue_pod.metadata.namespace == "ns-a" and
+  $pod.restartPolicy == "OnFailure" and
   $pod.automountServiceAccountToken == false and
   $pod.securityContext.runAsNonRoot == true and
   ($pod.securityContext.runAsUser | type) == "number" and
@@ -198,31 +199,31 @@ jq -e --arg name "$name" '
   $vars.RABBITMQ_PASSWORD.valueFrom.secretKeyRef == {name: "mq-credentials", key: "password"} and
   $vars.MANAGEMENT_URL.value == "[reference(\u0027broker\u0027).properties.ConsoleURLs[0]]"
 ' <<<"$resources" >/dev/null ||
-    fail "The queue Job must declare the queue as the broker user: $resources"
-job_name() {
+    fail "The queue Pod must declare the queue as the broker user: $resources"
+pod_name() {
     local other
     other="$(snapshot us-west-2 cluster-a ns-a "$ID" "$DEFAULTS, $1")" || return 1
-    jq -r '."batch/Job".metadata.name' <<<"$other"
+    jq -r '."core/Pod".metadata.name' <<<"$other"
 }
-job="$(jq -r '."batch/Job".metadata.name' <<<"$resources")"
-[[ "$(job_name "queue: 'jobs', username: 'radius'")" == "$job" ]] ||
+pod="$(jq -r '."core/Pod".metadata.name' <<<"$resources")"
+[[ "$(pod_name "queue: 'jobs', username: 'radius'")" == "$pod" ]] ||
     fail "Omitted queue and username must use the defaults"
 for change in "queue: 'other'" "username: 'app'" \
     "password: '/planes/radius/local/resourceGroups/test/providers/Radius.Security/secrets/other'"; do
     other_props="$DEFAULTS, $change"
     [[ "$change" == password:* ]] && other_props="$change"
     other="$(snapshot us-west-2 cluster-a ns-a "$ID" "$other_props")"
-    [[ "$(jq -r '."batch/Job".metadata.name' <<<"$other")" != "$job" ]] ||
-        fail "A change to the queue Job ($change) must change its name"
+    [[ "$(jq -r '."core/Pod".metadata.name' <<<"$other")" != "$pod" ]] ||
+        fail "A change to the queue Pod ($change) must change its name"
 done
 other="$(snapshot us-west-2 cluster-a ns-a "$ID" "$DEFAULTS, queue: 'my q/ü'")"
-jq -e '."batch/Job".spec.template.spec.containers[0].env[0].value == "/api/queues/%2F/my%20q%2F%C3%BC"' <<<"$other" >/dev/null ||
-    fail "The queue Job must encode the queue name in the management API path"
+jq -e '."core/Pod".spec.containers[0].env[0].value == "/api/queues/%2F/my%20q%2F%C3%BC"' <<<"$other" >/dev/null ||
+    fail "The queue Pod must encode the queue name in the management API path"
 
-# Run the Job script with a stand-in curl, after kubelet turns `$$` into `$`,
+# Run the Pod script with a stand-in curl, after kubelet turns `$$` into `$`,
 # and check the request it sends. The password must reach curl only on stdin.
-script="$(jq -r '."batch/Job".spec.template.spec.containers[0].command[2]' <<<"$resources")"
-[[ "${script//\$\$/}" != *\$* ]] || fail "The queue Job script must double every \$ for kubelet"
+script="$(jq -r '."core/Pod".spec.containers[0].command[2]' <<<"$resources")"
+[[ "${script//\$\$/}" != *\$* ]] || fail "The queue Pod script must double every \$ for kubelet"
 mkdir -p "$WORK_DIR/bin"
 cat >"$WORK_DIR/bin/curl" <<'EOF'
 #!/bin/sh
@@ -235,21 +236,21 @@ PATH="$WORK_DIR/bin:$PATH" CURL_ARGS="$WORK_DIR/args" CURL_STDIN="$WORK_DIR/stdi
     MANAGEMENT_URL=https://b-1.mq.us-west-2.on.aws/ QUEUE_PATH=/api/queues/%2F/jobs \
     RABBITMQ_USERNAME=radius RABBITMQ_PASSWORD="$password" sh -c "${script//\$\$/\$}"
 grep -qxF 'https://b-1.mq.us-west-2.on.aws/api/queues/%2F/jobs' "$WORK_DIR/args" ||
-    fail "The queue Job must PUT the queue to the management URL: $(cat "$WORK_DIR/args")"
+    fail "The queue Pod must PUT the queue to the management URL: $(cat "$WORK_DIR/args")"
 grep -qxF '{"durable":true,"auto_delete":false,"arguments":{}}' "$WORK_DIR/args" ||
-    fail "The queue Job must declare a durable queue"
+    fail "The queue Pod must declare a durable queue"
 # The management API creates queues with PUT. Without --path-as-is, curl
 # removes queue names `.` and `..` from the path.
 grep -A1 -xF -- '-X' "$WORK_DIR/args" | grep -qxF PUT && grep -qxF -- '--path-as-is' "$WORK_DIR/args" ||
-    fail "The queue Job must PUT the queue path as it is: $(cat "$WORK_DIR/args")"
-# Retrying a 401 or 400 can't succeed and delays the Job's failure.
+    fail "The queue Pod must PUT the queue path as it is: $(cat "$WORK_DIR/args")"
+# Retrying a 401 or 400 can't succeed and delays the Pod's failure.
 ! grep -qxF -- '--retry-all-errors' "$WORK_DIR/args" ||
-    fail "The queue Job must not retry permanent HTTP errors"
+    fail "The queue Pod must not retry permanent HTTP errors"
 ! grep -qF "$password" "$WORK_DIR/args" ||
-    fail "The queue Job must not pass the password in curl arguments"
+    fail "The queue Pod must not pass the password in curl arguments"
 auth="$(sed -n 's/^header = "Authorization: Basic \(.*\)"$/\1/p' "$WORK_DIR/stdin")"
 [[ "$(printf '%s' "$auth" | base64 -d)" == "radius:$password" ]] ||
-    fail "The queue Job must authenticate as the broker user: $(cat "$WORK_DIR/stdin")"
+    fail "The queue Pod must authenticate as the broker user: $(cat "$WORK_DIR/stdin")"
 
 # Invalid properties fail before any AWS resource, with every problem at once.
 output="$(rejection us-west-2 cluster-a ns-a "$ID" "username: 'guest', queue: 'amq.jobs'")"
