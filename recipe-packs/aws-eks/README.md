@@ -119,7 +119,8 @@ The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-
 - The cache has no password, like the Kubernetes Recipe, so there is no `accessKey` secret. Any client that can reach the endpoint can read and write every key. A password would have to come from the Recipe, and Bicep can only generate one that changes on every deploy.
 - `size` doesn't change the cache. ElastiCache Serverless scales with use and bills for the data stored and the requests served.
 - The credentials Radius uses for AWS need permission to manage ElastiCache Serverless caches and their tags, to describe the EKS cluster, and `ec2:CreateVpcEndpoint` and `ec2:CreateTags`, because ElastiCache creates the cache endpoint in the VPC with the caller's credentials. The first cache in an account also needs `iam:CreateServiceLinkedRole` for the ElastiCache service-linked role.
-- The cache endpoint takes at most one subnet per Availability Zone, unlike an RDS subnet group. If `subnetIds` has two subnets in one zone, for example a public and a private subnet, the deploy fails. AWS can't change a cache's subnets, so to fix it, change `subnetIds`, delete the app, and deploy it again.
+- The cache endpoint takes at most one subnet per Availability Zone, unlike an RDS subnet group. If `subnetIds` has two subnets in one zone, for example a public and a private subnet, the deploy fails with `Invalid subnetIds: <subnet> is in the same availability zone as <subnet>` and creates nothing.
+- AWS can't change a cache's subnets. After a cache exists, changing `subnetIds` on the pack fails the cache's next deploy. To move a cache to other subnets, delete the app and deploy it again.
 - Delete takes no final snapshot.
 
 ### Redis network access
@@ -127,6 +128,10 @@ The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-
 The cache joins the EKS cluster security group, like the MySQL DB instance. The endpoint listens on port 6379, and on 6380 for reads from replicas.
 
 **Prerequisite:** every pod that connects to the cache needs to reach it on TCP 6379, and 6380 if it reads from replicas. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows those ports from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach the cache, the deploy still succeeds and the application fails when it connects.
+
+### Redis testing
+
+Pull requests check what the Recipe compiles to and the pack entry with `Data/redisCaches/test/assert-aws-recipe.sh`, and the test app's connection probe with `make test-redis-connection-integration`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 6 minutes, the test app's probe passing with `url` over TLS, plaintext getting no answer, and an unchanged redeploy that made only read calls to AWS. Delete took 5 minutes and left nothing.
 
 ## AWS credentials for containers
 
