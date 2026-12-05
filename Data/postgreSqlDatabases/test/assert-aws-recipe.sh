@@ -214,6 +214,16 @@ expect_rejected "{ database: 'appdé', username: 'admin1', password: 'Passw0rd\"
     "database 'appdé' must be 1 to 63 characters, start with an ASCII letter, and contain only ASCII letters" \
     "password must be 8 to 128 printable ASCII characters"
 
+# RDS reserves admin and PostgreSQL keywords up to version 16, in any case,
+# and role names that start with a lowercase pg_.
+expect_rejected "{ database: 'Admin', username: 'pg_app', password: 'Passw0rd123' }" '' \
+    "database 'Admin' is a reserved word" \
+    "username 'pg_app' can't start with pg_"
+expect_rejected "{ database: 'appdb', username: 'ADMIN', password: 'Passw0rd123' }" '' \
+    "username 'ADMIN' is a reserved word"
+# RDS accepts keywords added after its list, and pg_ in another case.
+resources "{ database: 'json', username: 'Pg_App', password: 'Passw0rd123' }" >/dev/null
+
 sql="CREATE TABLE secret_marker (id int);"
 expect_rejected "{ username: 'admin1', password: 'Passw0rd123', initSql: '$sql' }" "secret_marker" \
     "initSql isn't supported on AWS"

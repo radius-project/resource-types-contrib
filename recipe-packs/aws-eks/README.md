@@ -132,13 +132,17 @@ The DB instance joins the EKS cluster security group, like MySQL, and RDS listen
 ### PostgreSQL requirements and limitations
 
 - `database`, `username`, and `password` must meet the RDS for PostgreSQL rules. The Recipe checks them before it creates any AWS resource, and a failed check lists every invalid value:
-  - `database` and `username`: 1 to 63 characters. Both start with an ASCII letter, contain only ASCII letters, digits, and underscores, and can't be a word RDS reserves, in any case.
+  - `database` and `username`: 1 to 63 characters. Both start with an ASCII letter, contain only ASCII letters, digits, and underscores, and can't be a word RDS reserves, in any case. RDS reserves most PostgreSQL keywords, such as `select`, `user`, and `system`, and `admin`, `public`, `template0`, `rdsadmin`, and other RDS role names. Keywords added in recent PostgreSQL versions, such as `json`, are allowed. A `username` also can't start with `pg_`.
   - `password`: 8 to 128 printable ASCII characters, without `/`, `"`, `@`, or spaces.
 - The PostgreSQL major version is 16, the same as the Azure and Kubernetes Recipes.
 - Storage that grows outside Radius blocks every later deploy, the same way as for MySQL. Follow the [MySQL steps](#requirements-and-limitations) with `postgreSqlAllocatedStorage` and the `postgresql-<hash>` DB instances.
 - The credentials Radius uses for AWS need permission to manage RDS instances, subnet groups, and parameter groups, to describe the EKS cluster, and `rds:CreateDBSnapshot`, for the same reason as for MySQL.
 - Delete keeps a final snapshot, named `rds-snapshot-<random>`, with the instance's `radapp.io/*` tags. AWS bills its storage until you delete it. To find it, run `aws rds describe-db-snapshots --db-instance-identifier postgresql-<hash> --snapshot-type manual`.
 - Radius v0.62.0 and earlier copy the `password` into deployment operation results, as described for MySQL ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)).
+
+### PostgreSQL testing
+
+Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/postgreSqlDatabases/test/assert-aws-recipe.sh`. The reserved words were measured with `CreateDBInstance`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 12 minutes, a pod connecting with TLS to `database` while plaintext was refused, `serverSettings` applied, the app creating `pg_trgm`, `tls: optional` allowing plaintext, and an unchanged redeploy that made only read calls to AWS. Delete took 9 minutes and left only the final snapshot.
 
 ## AWS credentials for containers
 

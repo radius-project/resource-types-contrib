@@ -52,7 +52,11 @@ var subnetIdList = filter(
 // output resources for a failed first deploy, so `rad app delete` would leave
 // both groups. Check the RDS rules here, before any AWS resource, and report
 // every problem at once. Every AWS resource name depends on `name` below, which
-// fails when a check fails.
+// fails when a check fails. The reserved words were measured with
+// CreateDBInstance against RDS for PostgreSQL 16, from the PostgreSQL 16
+// keywords and RDS role names. RDS rejects the same words for the database
+// name and the username, in any case, and only a username that starts with a
+// lowercase `pg_`.
 //////////////////////////////////////////
 
 var letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -60,8 +64,45 @@ var identifierCharacters = '${letters}0123456789_'
 // Printable ASCII except `/`, `@`, `"`, and space.
 var passwordCharacters = '!#$%&\'()*+,-.0123456789:;<=>?${letters}[\\]^_`{|}~'
 
-var reservedDatabaseNames = ['rdsadmin', 'select', 'user']
-var reservedUsernames = ['rdsadmin', 'select', 'user']
+var rdsReservedWords = filter(split(replace(replace('''
+  abort absent absolute access action add admin after aggregate all also alter always analyse
+  analyze and any array as asc asensitive assertion assignment asymmetric at atomic attribute
+  authorization backward before begin between bigint binary bit boolean both breadth by cache call
+  called cascade cascaded case cast catalog chain char character characteristics check checkpoint
+  class close cluster coalesce collate collation column columns comment comments commit committed
+  concurrently configuration connection constraint constraints content continue conversion copy
+  cost create cross csv cube current current_catalog current_date current_role current_schema
+  current_time current_timestamp current_user cursor cycle data database day deallocate dec
+  decimal declare default defaults deferrable deferred definer delete delimiter delimiters depth
+  desc dictionary disable discard distinct do document domain double drop each else enable
+  encoding encrypted end enum escape except exclude excluding exclusive execute exists explain
+  expression extension external extract false family fetch filter first float following for force
+  foreign forward freeze from full function functions generated global grant granted greatest
+  group grouping groups handler having header hold hour identity if ilike immediate immutable
+  implicit import in including increment indent index indexes inherit inherits initially inline
+  inner inout input insensitive insert instead int integer intersect interval into invoker is
+  isnull isolation join key label language large last lateral leading leakproof least left level
+  like limit listen load local localtime localtimestamp location lock mapping match matched
+  maxvalue merge method minute minvalue mode month move name names national natural nchar new next
+  nfc nfd nfkc nfkd no none normalize normalized not nothing notify notnull nowait null nullif
+  nulls numeric object of off offset oids old on only operator option options or order ordinality
+  others out outer over overlaps overlay overriding owned owner parameter parser partial partition
+  passing password placing plans position preceding precision prepare prepared preserve primary
+  prior privileges procedural procedure public quote range rds_ad rds_iam rds_password
+  rds_replication rds_superuser rdsadmin rdsrepladmin rdstopmgr read real reassign recheck
+  recursive ref references referencing reindex relative release rename repeatable replace replica
+  reset restart restrict return returning returns revoke right role rollback rollup routine row
+  rows rule savepoint schema scroll search second security select sequence sequences serializable
+  server session session_user set setof sets share show similar simple smallint snapshot some sql
+  stable standalone start statement statistics stdin stdout storage strict strip substring
+  symmetric sysid system system_user table tables tablesample tablespace temp template template0
+  temporary text then ties time timestamp to trailing transaction transform treat trigger trim
+  true truncate trusted type types uescape unbounded uncommitted unencrypted union unique unknown
+  unlisten unlogged until update user using vacuum valid validate validator value values varchar
+  variadic varying verbose version view views volatile when where whitespace window with within
+  without work wrapper write xml xmlattributes xmlconcat xmlelement xmlexists xmlforest
+  xmlnamespaces xmlparse xmlpi xmlroot xmlserialize xmltable year yes zone
+''', '\r', ''), '\n', ' '), ' '), word => !empty(word))
 
 var databaseValid = length(database) >= 1 && length(database) <= 63 && contains(letters, substring(database, 0, min(length(database), 1))) && empty(filter(range(0, length(database)), i => !contains(identifierCharacters, substring(database, i, 1))))
 var usernameValid = length(username) >= 1 && length(username) <= 63 && contains(letters, substring(username, 0, min(length(username), 1))) && empty(filter(range(0, length(username)), i => !contains(identifierCharacters, substring(username, i, 1))))
@@ -69,9 +110,11 @@ var passwordValid = length(password) >= 8 && length(password) <= 128 && empty(fi
 
 var inputErrors = filter([
   databaseValid ? '' : 'database \'${database}\' must be 1 to 63 characters, start with an ASCII letter, and contain only ASCII letters, digits, and underscores.'
-  databaseValid && contains(reservedDatabaseNames, toLower(database)) ? 'database \'${database}\' is a reserved word in RDS for PostgreSQL.' : ''
+  databaseValid && contains(rdsReservedWords, toLower(database)) ? 'database \'${database}\' is a reserved word in RDS for PostgreSQL.' : ''
   usernameValid ? '' : 'username \'${username}\' must be 1 to 63 characters, start with an ASCII letter, and contain only ASCII letters, digits, and underscores.'
-  usernameValid && contains(reservedUsernames, toLower(username)) ? 'username \'${username}\' is a reserved word in RDS for PostgreSQL.' : ''
+  usernameValid && contains(rdsReservedWords, toLower(username)) ? 'username \'${username}\' is a reserved word in RDS for PostgreSQL.' : ''
+  // ARM startsWith ignores case, and RDS rejects only a lowercase pg_.
+  usernameValid && substring(username, 0, min(length(username), 3)) == 'pg_' ? 'username \'${username}\' can\'t start with pg_, which PostgreSQL reserves for its roles.' : ''
   // Never include the password or the SQL.
   passwordValid ? '' : 'password must be 8 to 128 printable ASCII characters, without /, @, ", or spaces.'
   empty(trim(initSql)) ? '' : 'initSql isn\'t supported on AWS. Remove it and run the SQL from the application.'
