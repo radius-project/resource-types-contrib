@@ -122,8 +122,8 @@ OpenSearch Service has no API keys, so the AWS Recipe returns no `apiKey` secret
 - The domain's access policy allows the account and leaves the decision to IAM, so only principals whose own policy allows `es:ESHttp*` on the domain get in.
 - `awsIamPolicy` allows the HTTP methods on this domain only. A `Radius.Compute/containers` resource that connects to the search resource gets it on its role through [EKS Pod Identity](#aws-credentials-for-containers), so its pods can call the domain and others can't.
 - An app written for the Azure Recipe's `apiKey` and the Azure AI Search API doesn't work against OpenSearch. Both platforms return `endpoint`, but the APIs differ.
-- OpenSearch Service remembers a denied request's credentials for a while. A pod that called the domain before its role had access, for example before you added the connection, keeps getting `403` until it gets new credentials. In a live test, restarting the pod fixed it.
-- `awsIamPolicy` is new in the `Radius.AI/search` Resource Type. Radius drops a Recipe output that the registered type doesn't declare, so with a Radius release whose type doesn't have it, connected containers get no access. Register the type from this repository with `rad resource-type create search -f AI/search/search.yaml`.
+- A pod that is denied can keep getting `403` after its role gets access, for example when you add the connection to a running app. In a live test, a pod stayed denied for at least 3 minutes, and restarting it, which gets new credentials, fixed it.
+- `awsIamPolicy` is new in the `Radius.AI/search` Resource Type. Radius drops a Recipe output that the registered type doesn't declare, and the type Radius v0.63.0 registers doesn't have it, so connected containers get no access. Until a Radius release includes it, register the type from this repository with `rad resource-type create search -f AI/search/search.yaml`.
 
 ### Search network access
 
@@ -135,7 +135,7 @@ The domain joins the EKS cluster security group, like the MySQL DB instance, and
 
 - A single node has no replica: when it restarts, for example during a service software update, the domain is unavailable.
 - Creating the domain took 21 minutes in a live test, and deleting it took 16.
-- The credentials Radius uses for AWS need permission to manage OpenSearch Service domains (`es:*Domain*`, `es:AddTags`, `es:ListTags`, `es:RemoveTags`), to describe the EKS cluster, and to create the network interfaces of a VPC domain. The first VPC domain in an account also needs `iam:CreateServiceLinkedRole` for the OpenSearch Service service-linked role.
+- The credentials Radius uses for AWS need permission to manage OpenSearch Service domains (`es:*Domain*`, `es:DescribeDomainChangeProgress`, `es:AddTags`, `es:ListTags`, `es:RemoveTags`) and to describe the EKS cluster. OpenSearch Service creates the domain's network interfaces with its service-linked role. The first VPC domain in an account needs `iam:CreateServiceLinkedRole` to create that role.
 - Delete takes no final snapshot.
 
 ### Search testing
