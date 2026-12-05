@@ -122,6 +122,8 @@ OpenSearch Service has no API keys, so the AWS Recipe returns no `apiKey` secret
 - The domain's access policy allows the account and leaves the decision to IAM, so only principals whose own policy allows `es:ESHttp*` on the domain get in.
 - `awsIamPolicy` allows the HTTP methods on this domain only. A `Radius.Compute/containers` resource that connects to the search resource gets it on its role through [EKS Pod Identity](#aws-credentials-for-containers), so its pods can call the domain and others can't.
 - An app written for the Azure Recipe's `apiKey` and the Azure AI Search API doesn't work against OpenSearch. Both platforms return `endpoint`, but the APIs differ.
+- OpenSearch Service remembers a denied request's credentials for a while. A pod that called the domain before its role had access, for example before you added the connection, keeps getting `403` until it gets new credentials. In a live test, restarting the pod fixed it.
+- `awsIamPolicy` is new in the `Radius.AI/search` Resource Type. Radius drops a Recipe output that the registered type doesn't declare, so with a Radius release whose type doesn't have it, connected containers get no access. Register the type from this repository with `rad resource-type create search -f AI/search/search.yaml`.
 
 ### Search network access
 
@@ -132,9 +134,13 @@ The domain joins the EKS cluster security group, like the MySQL DB instance, and
 ### Search requirements and limitations
 
 - A single node has no replica: when it restarts, for example during a service software update, the domain is unavailable.
-- Creating the domain takes about 15 to 20 minutes, and deleting it takes about as long.
+- Creating the domain took 21 minutes in a live test, and deleting it took 16.
 - The credentials Radius uses for AWS need permission to manage OpenSearch Service domains (`es:*Domain*`, `es:AddTags`, `es:ListTags`, `es:RemoveTags`), to describe the EKS cluster, and to create the network interfaces of a VPC domain. The first VPC domain in an account also needs `iam:CreateServiceLinkedRole` for the OpenSearch Service service-linked role.
 - Delete takes no final snapshot.
+
+### Search testing
+
+Pull requests check what the Recipe compiles to and the pack entry with `AI/search/test/assert-aws-recipe.sh`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0, the deploy permissions Radius Canvas grants, and the `Radius.AI/search` type from this repository: create in 21 minutes, and a connected container indexing and searching a document with SigV4-signed requests. A container without the connection and unsigned requests got `403`. An unchanged redeploy made only read calls to AWS. Delete took 16 minutes and left nothing.
 
 ## AWS credentials for containers
 
