@@ -12,6 +12,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | --- | --- | --- |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
+| `Radius.Messaging/rabbitMQ` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rabbitmq` (Amazon MQ for RabbitMQ) |
 | `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/kube-recipes/persistentvolumes` |
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
@@ -108,6 +109,35 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 - After a failed redeploy, Radius loses track of the AWS resources ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)). If you delete the app before a successful deploy, `rad app delete` succeeds but leaves the DB instance, the subnet group, and the parameter group. Deploy the app successfully before you delete it.
 - Radius v0.62.0 and earlier copy the `password` into the AWS deployment responses they return, which appear in deployment operation results ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)). The Recipe can't avoid this: RDS needs the password, and the Recipe can only send it through that API.
 
+## RabbitMQ on Amazon MQ
+
+The `Radius.Messaging/rabbitMQ` Recipe ([source](../../Messaging/rabbitMQ/recipes/aws/bicep/aws-mq-rabbitmq.bicep)) creates a private, single-instance Amazon MQ for RabbitMQ 4.3 broker on `mq.m7g.medium`, the smallest instance type that runs RabbitMQ 4. A Kubernetes Job then declares the resource's queue through the RabbitMQ management API. The Recipe returns `host`, `port`, and `username`, the same values as the Kubernetes Recipe, but an app must handle these differences:
+
+- **TLS.** Amazon MQ accepts AMQP only over TLS, so `port` is `5671` and clients connect with `amqps://`. The broker certificate comes from a public certificate authority, so the default trust store works. A client that connects to the same host and port without TLS fails.
+- **Password.** `password` is required. The Kubernetes Recipe generates one when it's omitted, but the AWS Recipe can't, because Amazon MQ sets the broker user's password only when it creates the broker. Without `password`, the deploy fails before any AWS call. The Recipe reads the password from the Kubernetes Secret that the pack's `Radius.Security/secrets` Recipe creates.
+- **Queue type.** RabbitMQ 4 on Amazon MQ creates [quorum queues by default](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-4.html), so the Job's queue is a quorum queue. A client that declares the same queue with another type, for example `x-queue-type: classic`, fails with `PRECONDITION_FAILED`. A client that declares it durable without a type works.
+
+The broker name is `rabbitmq-<hash>`, where the hash covers the AWS region, the EKS cluster name, the Environment's Kubernetes namespace, and the Radius resource ID, as described for MySQL. Names stay the same across redeploys, so a redeploy updates the same broker.
+
+### RabbitMQ network access
+
+The broker joins the **EKS cluster security group** and gets no other security group. It listens for AMQP on TCP 5671 and serves the management API on TCP 443. It uses one subnet: the first ID of `subnetIds` in sorted order.
+
+**Prerequisite:** every pod that connects to the broker needs to reach it on TCP 5671, and the queue Job needs TCP 443. The workload table in [Network access](#network-access) applies, with these ports in place of 3306. If the workload can't reach the broker, the deploy still succeeds, and the application fails when it connects. If the Job can't reach it, the queue isn't created, as described below.
+
+### RabbitMQ requirements and limitations
+
+- Use Radius v0.63.0 or later. Earlier versions can't find the broker again on a redeploy, because AWS generates its ID, and they copy the password into the AWS deployment responses ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)).
+- `username` must be 2 to 100 ASCII letters, digits, hyphens, periods, and underscores, and can't be `guest` in any case. `password` must be at least 12 characters with at least 4 different characters, without commas, colons, or equals signs. `queue` must be 1 to 255 bytes in UTF-8, without line breaks, and can't start with `amq.`. The Recipe checks these before it creates the broker, and its errors never show the password.
+- Amazon MQ creates the user only when it creates the broker, and [ignores later changes](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-amazonmq-broker.html#cfn-amazonmq-broker-users). After the broker exists, changing `username` or the password in the secret doesn't change the broker. To change the password, change it on the broker first with the RabbitMQ management API or console, then update the secret and deploy again.
+- AWS can't move a broker to another subnet. If `subnetIds` changes so that another ID sorts first, every later deploy fails with an error that `SubnetIds` can't change. Keep that subnet in `subnetIds`.
+- Changing `queue` creates the new queue and leaves the old one on the broker with its messages.
+- Radius doesn't wait for the queue Job, so an app can start before the queue exists. Declare the queue in the client, or retry until it exists.
+- The Job runs once, when it's created. If it fails, for example because the password in the secret doesn't match the broker, or someone deletes the queue later, deploying again doesn't run it again. To find the Job, run `kubectl get jobs -n <namespace> -l radapp.io/resource=<resource name>`. Fix the cause, delete the Job, and deploy again.
+- The Job has the broker's management URL. If the broker is deleted outside Radius and a deploy creates a new one, the next deploys fail because Kubernetes can't change the Job. Delete the Job and deploy again.
+- The first broker in an AWS account creates the [Amazon MQ service-linked role](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/using-service-linked-roles.html) `AWSServiceRoleForAmazonMQ`. The credentials Radius uses for AWS need `iam:CreateServiceLinkedRole` for `mq.amazonaws.com` until the role exists. They also need to manage Amazon MQ brokers and to create and delete the broker's network interfaces and VPC endpoint, and to describe the EKS cluster.
+- Creating or deleting a broker takes about 15 to 20 minutes.
+
 ## AWS credentials for containers
 
 The `Radius.Compute/containers` Recipe deploys the same Kubernetes resources as the Kubernetes Recipe. It also gives each containers resource its own AWS identity through [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html):
@@ -172,3 +202,5 @@ Every pull request deploys and activates this pack on a local cluster, and check
 The containers Recipe was tested by hand on an EKS cluster through a Radius edge build, with deploy credentials limited the way Radius Canvas limits them: create, unchanged redeploy, and delete. Each pod got its own role and could reach only its connected S3 bucket, and a container without connections was denied. An empty or malformed `appPermissionsBoundaryArn` failed before any AWS call, and IAM refused to create roles for a boundary under another repository's path.
 
 The MySQL Recipe was tested by hand against an EKS cluster's subnets and security group: create, unchanged redeploy, and delete through Radius. Delete removes the instance, subnet group, parameter group, and automated backups. It keeps the final snapshot described in [Requirements and limitations](#requirements-and-limitations).
+
+Pull requests evaluate the RabbitMQ Recipe for sample inputs and check the broker, the queue Job, and the pack parameters. They also deploy it with invalid values and check that they fail before any AWS call. The RabbitMQ Recipe was tested by hand on an EKS cluster through Radius v0.63.0: create, unchanged redeploy, an AMQP connection from a pod, and delete.
