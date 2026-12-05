@@ -10,6 +10,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 
 | Resource Type | Kind | Source |
 | --- | --- | --- |
+| `Radius.Data/mongoDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mongodatabases` (Amazon DocumentDB) |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
 | `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/kube-recipes/persistentvolumes` |
@@ -17,7 +18,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep) and [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep). More AWS-backed Resource Types will be added to this pack.
+The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep) and [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
@@ -108,6 +109,49 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 - After a failed redeploy, Radius loses track of the AWS resources ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)). If you delete the app before a successful deploy, `rad app delete` succeeds but leaves the DB instance, the subnet group, and the parameter group. Deploy the app successfully before you delete it.
 - Radius v0.62.0 and earlier copy the `password` into the AWS deployment responses they return, which appear in deployment operation results ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)). The Recipe can't avoid this: RDS needs the password, and the Recipe can only send it through that API.
 
+## MongoDB on Amazon DocumentDB
+
+The `Radius.Data/mongoDatabases` Recipe creates a DocumentDB subnet group from `subnetIds`, an encrypted DocumentDB cluster with one-day backups, and one `db.t3.medium` instance. It returns `database`, `endpoint` (`mongodb://<cluster endpoint>:27017`), and the secret `connectionString`. Resource names are `mongo-<hash>`, built the same way as the [MySQL names](#mysql-on-amazon-rds).
+
+### DocumentDB credentials
+
+The resource type has no credential properties, and a Bicep Recipe can't generate a password that stays the same across deploys. Before you deploy the app, create a Kubernetes Secret in the Environment's namespace with the administrator password in its `password` key. The Recipe reads it, and the administrator username is `radius`. For a resource name of up to 43 lowercase characters, name the Secret `<resource name>-mongodb-credentials`. Other names are shortened, and a failed deploy names the Secret the Recipe looked for. For a resource named `mongo`:
+
+```bash
+kubectl create secret generic mongo-mongodb-credentials \
+  --namespace <namespace> \
+  --from-literal=password="$(openssl rand -base64 32 | tr -d '/+=')"
+```
+
+Don't put the password in Recipe Pack or Environment parameters, which anyone who can read the pack can see.
+
+- The password must be 8 to 99 printable ASCII characters, without `/`, `@`, `"`, or spaces, as DocumentDB requires. The Recipe checks it before it creates any AWS resource, and the error names the Secret, not the password.
+- Without the Secret, the deploy fails and creates nothing in AWS.
+- To change the password, update the Secret and deploy the app again. The deploy sets the new password on the cluster and in `connectionString`. Clients that use the old password fail until they read the new connection string.
+- The Secret belongs to you. Deleting the app doesn't delete it.
+
+### DocumentDB network access and TLS
+
+The cluster joins the EKS cluster security group, the same way as the MySQL instance, and DocumentDB listens on TCP 27017. Pods need to reach that port, as described in [Network access](#network-access) for 3306.
+
+DocumentDB requires TLS, and its server certificates come from the Amazon RDS certificate authority, which isn't in the default trust stores of operating systems or MongoDB drivers. `connectionString` turns on TLS (`tls=true`) but can't name a CA file, because the path depends on the app's image. Without the CA, the connection fails with a certificate error. Add the [Amazon RDS CA bundle](https://docs.aws.amazon.com/documentdb/latest/developerguide/connect_programmatically.html#connect_programmatically-tls_enabled) to the app's trust:
+
+- Download `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem` into the image, or mount it from a ConfigMap.
+- Pass it to the driver, for example `tlsCAFile=<path>` as a client option, or for Node.js set `NODE_EXTRA_CA_CERTS=<path>`.
+
+The connection string also sets what DocumentDB needs: `replicaSet=rs0`, `readPreference=secondaryPreferred`, `retryWrites=false`, because DocumentDB doesn't support retryable writes, and `authSource=admin`.
+
+### DocumentDB requirements and limitations
+
+- DocumentDB implements the MongoDB API, but not all of it. Check [its functional differences](https://docs.aws.amazon.com/documentdb/latest/developerguide/functional-differences.html) before you move an app from the Kubernetes Recipe.
+- The cluster has one instance, so it has no failover.
+- The cluster runs the engine version that DocumentDB makes the default when the Recipe creates it, 8.0.3 in December 2026. Radius doesn't upgrade it later. The Recipe can't name a version: DocumentDB reads `8.0` as its current default 8.0.x version, so every deploy would send it as a change, and a newer default would make a deploy upgrade the cluster.
+- A deploy takes about 10 minutes and a delete about 15. Redeploying an unchanged app makes no change in AWS. Changing the password updates only the cluster.
+- After a failed deploy, `rad app delete` stops, because Radius can't tell what the failed deployment created. Fix the cause, deploy the app again, and then delete it. To delete without a successful deploy, use `rad app delete --force`, then check AWS for resources tagged with the Radius resource ID and delete them yourself.
+- The credentials Radius uses for AWS need to manage DocumentDB clusters, instances, and subnet groups (the `rds:` IAM actions), describe the EKS cluster, and create the RDS service-linked role on first use. Delete also needs `rds:CreateDBClusterSnapshot`.
+- Delete keeps a final cluster snapshot named `mongo-<hash>-final-<UTC time>`, with the cluster's `radapp.io/*` tags, and AWS bills its storage until you delete it. To find it, run `aws docdb describe-db-cluster-snapshots --db-cluster-identifier mongo-<hash> --snapshot-type manual`.
+- Radius v0.63.0 or later is required: earlier versions can't create DocumentDB clusters.
+
 ## AWS credentials for containers
 
 The `Radius.Compute/containers` Recipe deploys the same Kubernetes resources as the Kubernetes Recipe. It also gives each containers resource its own AWS identity through [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html):
@@ -167,8 +211,10 @@ rad env update default \
 
 ## Testing
 
-Every pull request deploys and activates this pack on a local cluster, and checks that the pack passes exactly the parameters the MySQL Recipe declares, and that `mySqlAllocatedStorage` sets the DB instance storage. It also deploys the MySQL Recipe from the pull request with invalid values and checks that they fail before any AWS call. CI has no AWS account, so the nightly tests don't deploy the AWS Recipes. Pull requests compile the containers Recipe, and check that the pack passes exactly its parameters and that the pods run as the service account of their Pod Identity association.
+Every pull request deploys and activates this pack on a local cluster, and checks that the pack passes exactly the parameters the MySQL Recipe declares, and that `mySqlAllocatedStorage` sets the DB instance storage. It also deploys the MySQL Recipe from the pull request with invalid values and checks that they fail before any AWS call. CI has no AWS account, so the nightly tests don't deploy the AWS Recipes. Pull requests compile the containers Recipe, and check that the pack passes exactly its parameters and that the pods run as the service account of their Pod Identity association. They compile the MongoDB Recipe and check its names, result, and pack parameters, and deploy it with a missing Secret and invalid passwords to check that they fail before any AWS change.
 
 The containers Recipe was tested by hand on an EKS cluster through a Radius edge build, with deploy credentials limited the way Radius Canvas limits them: create, unchanged redeploy, and delete. Each pod got its own role and could reach only its connected S3 bucket, and a container without connections was denied. An empty or malformed `appPermissionsBoundaryArn` failed before any AWS call, and IAM refused to create roles for a boundary under another repository's path.
+
+The MongoDB Recipe was tested by hand through Radius v0.63.0 against an EKS cluster's private subnets and security group: create, unchanged redeploy, password change, a redeploy with an invalid password, and delete. A pod on the cluster wrote and read a document through `connectionString` with the RDS CA bundle, and failed with a certificate error without it. CloudTrail showed no AWS change on an unchanged redeploy. Delete removes the cluster, instance, and subnet group, and keeps the final snapshot.
 
 The MySQL Recipe was tested by hand against an EKS cluster's subnets and security group: create, unchanged redeploy, and delete through Radius. Delete removes the instance, subnet group, parameter group, and automated backups. It keeps the final snapshot described in [Requirements and limitations](#requirements-and-limitations).
