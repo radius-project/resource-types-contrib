@@ -219,8 +219,7 @@ resource instance 'AWS.RDS/DBInstance@default' = {
 // the image has no RDS CA bundle.
 //////////////////////////////////////////
 
-// SQL Server 2022 includes sqlcmd. Microsoft publishes no smaller image with
-// it.
+// The SQL Server 2022 image includes sqlcmd.
 var podImage = 'mcr.microsoft.com/mssql/server:2022-latest@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd'
 
 var labels = {
