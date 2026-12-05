@@ -172,6 +172,10 @@ jobs:
         if: matrix.recipe == 'bicep'
         run: make test-redis-connection-integration
 
+      - name: Validate AWS Redis Recipe contract
+        if: matrix.recipe == 'bicep'
+        run: Data/redisCaches/test/assert-aws-recipe.sh
+
       - name: Validate AWS containers Recipe contract
         if: matrix.recipe == 'bicep'
         run: Compute/containers/test/assert-aws-recipe.sh

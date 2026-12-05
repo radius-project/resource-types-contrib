@@ -12,19 +12,20 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | --- | --- | --- |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
+| `Radius.Data/redisCaches` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rediscaches` (Amazon ElastiCache Serverless for Valkey) |
 | `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/kube-recipes/persistentvolumes` |
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep) and [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep). More AWS-backed Resource Types will be added to this pack.
+Each AWS Recipe's source is in `recipes/aws/bicep/` under its Resource Type, for example [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep) and [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
 | Parameter | Description |
 | --- | --- |
 | `eksClusterName` | Name of the EKS cluster that runs the application. AWS Recipes attach their services to the cluster security group; see [Network access](#network-access) for what the workload needs. |
-| `subnetIds` | Comma-separated subnet IDs for AWS Recipes that need a subnet group, for example `subnet-0abc,subnet-0def`. Use subnets in the cluster VPC that span at least two Availability Zones; private subnets are recommended. A JSON array string is also accepted. |
+| `subnetIds` | Comma-separated subnet IDs in the cluster VPC for the AWS Recipes, for example `subnet-0abc,subnet-0def`. Use subnets that span at least two Availability Zones, with at most one subnet per zone; private subnets are recommended. A JSON array string is also accepted. |
 | `mySqlAllocatedStorage` | Storage in GiB for every `Radius.Data/mySqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described in [Requirements and limitations](#requirements-and-limitations). |
 | `routesGatewayName` | Name of the existing Kubernetes Gateway resource that `Radius.Compute/routes` attach to. |
 | `routesGatewayNamespace` | Namespace of the Gateway resource for `Radius.Compute/routes`. Defaults to `default`. |
@@ -107,6 +108,25 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 - A failed deploy can apply part of a change, because Radius updates the parameter group before the DB instance. A `tls` change can fail with `Database instance is not in available state`, after the parameter group has the new `require_secure_transport` value. The `ModifyDBInstance` described above reaches RDS while RDS applies that value. If a `tls` change fails, wait until the DB instance status is `available`, then deploy again.
 - After a failed redeploy, Radius loses track of the AWS resources ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)). If you delete the app before a successful deploy, `rad app delete` succeeds but leaves the DB instance, the subnet group, and the parameter group. Deploy the app successfully before you delete it.
 - Radius v0.62.0 and earlier copy the `password` into the AWS deployment responses they return, which appear in deployment operation results ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)). The Recipe can't avoid this: RDS needs the password, and the Recipe can only send it through that API.
+
+## Redis on Amazon ElastiCache Serverless
+
+The `Radius.Data/redisCaches` Recipe, [`aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), creates an ElastiCache Serverless cache with the Valkey 8 engine, which speaks the Redis protocol. Valkey costs less than Redis OSS on ElastiCache Serverless and bills at least 100 MB of data instead of 1 GB. The cache endpoint uses the subnets in `subnetIds`. It returns `host`, `port` (`6379`), and the `url` secret `rediss://<host>:6379`, the same keys as the Kubernetes Recipe.
+
+The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds).
+
+- ElastiCache Serverless encrypts every connection, so clients must use TLS. Clients that read `url` get TLS from the `rediss` scheme. Clients that take `host` and `port` must turn on TLS themselves. The server certificate is issued by Amazon, which most clients trust by default.
+- The cache has no password, like the Kubernetes Recipe, so there is no `accessKey` secret. Any client that can reach the endpoint can read and write every key. A password would have to come from the Recipe, and Bicep can only generate one that changes on every deploy.
+- `size` doesn't change the cache. ElastiCache Serverless scales with use and bills for the data stored and the requests served.
+- The credentials Radius uses for AWS need permission to manage ElastiCache Serverless caches and their tags, to describe the EKS cluster, and `ec2:CreateVpcEndpoint` and `ec2:CreateTags`, because ElastiCache creates the cache endpoint in the VPC with the caller's credentials. The first cache in an account also needs `iam:CreateServiceLinkedRole` for the ElastiCache service-linked role.
+- The cache endpoint takes at most one subnet per Availability Zone, unlike an RDS subnet group. If `subnetIds` has two subnets in one zone, for example a public and a private subnet, the deploy fails. AWS can't change a cache's subnets, so to fix it, change `subnetIds`, delete the app, and deploy it again.
+- Delete takes no final snapshot.
+
+### Redis network access
+
+The cache joins the EKS cluster security group, like the MySQL DB instance. The endpoint listens on port 6379, and on 6380 for reads from replicas.
+
+**Prerequisite:** every pod that connects to the cache needs to reach it on TCP 6379, and 6380 if it reads from replicas. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows those ports from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach the cache, the deploy still succeeds and the application fails when it connects.
 
 ## AWS credentials for containers
 
