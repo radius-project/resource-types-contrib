@@ -68,7 +68,7 @@ check_result amazon.nova-micro-v1:0 "[
 
 # Through an inference profile, the model may be called in other Regions,
 # but only through that profile. A global profile's model ARN has no Region.
-for id in global.amazon.nova-2-lite-v1:0 us.anthropic.claude-haiku-4-5-20251001-v1:0 us-gov.amazon.nova-lite-v1:0; do
+for id in global.amazon.nova-2-lite-v1:0 us.anthropic.claude-haiku-4-5-20251001-v1:0 apac.amazon.nova-lite-v1:0; do
     check_result "$id" "[
       {\"Effect\": \"Allow\", \"Action\": $INVOKE, \"Resource\": \"$PROFILE_PREFIX/$id\"},
       {\"Effect\": \"Allow\", \"Action\": $INVOKE, \"Resource\": \"arn:aws:bedrock:*::foundation-model/${id#*.}\",
@@ -121,8 +121,8 @@ pack_model_id() {
         "$WORK_DIR/pack.snapshot.json"
 }
 
-# Existing pack deployments set no value and get a model that any commercial
-# Region can call without a Marketplace subscription.
+# Existing pack deployments set no value and get an Amazon model, which needs
+# no Marketplace subscription.
 id="$(pack_model_id)" || fail "The aws-eks pack failed to evaluate"
 [[ "$id" == global.amazon.nova-2-lite-v1:0 ]] ||
     fail "The aws-eks pack must pass global.amazon.nova-2-lite-v1:0 to the Bedrock Recipe by default, not $id"

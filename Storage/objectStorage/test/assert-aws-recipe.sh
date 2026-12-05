@@ -119,10 +119,21 @@ jq -e --arg arn "arn:aws:s3:::$name" '
 
 # Names in the account regional namespace end with the account and Region.
 # The longest Region codes must still fit S3's 63 characters.
-for region in ap-southeast-2 us-gov-west-1; do
+for region in ap-southeast-2 ap-northeast-3; do
     long="$(bucket_name cluster-a ns-a "$ID" "$region" data)" || exit 1
     [[ "$long" =~ ^objectstorage-[a-z0-9]{13}-$ACCOUNT-$region-an$ && ${#long} -le 63 ]] ||
         fail "The S3 Recipe bucket name $long must be 63 characters or less and end with -$ACCOUNT-$region-an"
+done
+
+# S3 has no account regional namespace in two Regions, so the Recipe must
+# fail there before any AWS call, and say why.
+for region in me-south-1 me-central-1; do
+    if snapshot cluster-a ns-a "$ID" "$region" data >/dev/null; then
+        fail "The S3 Recipe must fail in $region, where S3 has no account regional namespace"
+    fi
+    message="$("$BICEP" snapshot "$WORK_DIR/recipe.bicepparam" --mode Overwrite 2>&1 || true)"
+    [[ "$message" == *"S3 has no account regional namespace there"* ]] ||
+        fail "The S3 Recipe must say why it can't create a bucket in $region: $message"
 done
 
 # Radius resource IDs repeat across installations, so names must also hash

@@ -22,8 +22,9 @@ var modelId = !empty(bedrockModelId) && empty(filter(range(0, length(bedrockMode
 
 // A system-defined inference profile ID is the model ID with a geography
 // prefix. The profile runs the model in the Regions of that geography, or in
-// any commercial Region for `global`.
-var profilePrefixes = ['global', 'us', 'us-gov', 'eu', 'apac', 'jp', 'au', 'ca']
+// any commercial Region for `global`. The pack supports only the `aws`
+// partition, so GovCloud's `us-gov` profiles aren't listed.
+var profilePrefixes = ['global', 'us', 'eu', 'apac', 'jp', 'au', 'ca']
 var prefix = split(modelId, '.')[0]
 var isProfile = contains(profilePrefixes, prefix) && length(modelId) > length(prefix) + 1
 var foundationModelId = isProfile ? substring(modelId, length(prefix) + 1) : modelId

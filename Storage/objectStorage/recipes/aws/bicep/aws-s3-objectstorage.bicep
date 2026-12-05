@@ -21,8 +21,12 @@ var region = context.aws.region
 // Environment's Kubernetes namespace, like the MySQL Recipe. The name doesn't
 // use containerName: Radius doesn't delete resources that a Recipe stops
 // creating, so a changed name would leave the old bucket and its objects.
+// S3 has no account regional namespace in these Regions.
+var unsupportedRegions = ['me-south-1', 'me-central-1']
 var namespace = context.runtime.?kubernetes.?namespace ?? ''
-var bucketName = 'objectstorage-${uniqueString('${eksClusterName}/${namespace}', context.resource.id)}-${account}-${region}-an'
+var bucketName = contains(unsupportedRegions, region)
+  ? fail('The aws-eks Radius.Storage/objectStorage Recipe can\'t create a bucket in ${region}, because S3 has no account regional namespace there. Use an Environment in another Region. This deploy didn\'t create or change any AWS resources')
+  : 'objectstorage-${uniqueString('${eksClusterName}/${namespace}', context.resource.id)}-${account}-${region}-an'
 var bucketArn = 'arn:aws:s3:::${bucketName}'
 
 var tags = [
