@@ -160,6 +160,10 @@ jobs:
         if: matrix.recipe == 'bicep'
         run: Data/mySqlDatabases/test/assert-recipe-result.sh
 
+      - name: Validate AWS PostgreSQL Recipe contract
+        if: matrix.recipe == 'bicep'
+        run: Data/postgreSqlDatabases/test/assert-aws-recipe.sh
+
       - name: Test PostgreSQL settings
         if: matrix.recipe == 'bicep'
         run: make test-postgresql-settings
