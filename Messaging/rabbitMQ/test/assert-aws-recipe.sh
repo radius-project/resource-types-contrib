@@ -179,7 +179,8 @@ expect_other_name us-west-2 cluster-a-ns a "$ID"
     fail "AWS RabbitMQ Recipe broker names must not depend on the queue or username"
 
 # The queue Job declares the queue through the management API as the broker
-# user, with the password from the developer's secret. Kubernetes can't change
+# user, with the password from the developer's secret. Kubernetes refuses
+# runAsNonRoot for an image whose user isn't numeric, so the user is numeric. Kubernetes can't change
 # a Job's pod template, so any change to it must change the Job name.
 jq -e --arg name "$name" '
   ."batch/Job" as $job | $job.spec.template.spec as $pod |
@@ -189,6 +190,9 @@ jq -e --arg name "$name" '
   $job.metadata.namespace == "ns-a" and
   $pod.restartPolicy == "Never" and
   $pod.automountServiceAccountToken == false and
+  $pod.securityContext.runAsNonRoot == true and
+  ($pod.securityContext.runAsUser | type) == "number" and
+  $pod.securityContext.runAsUser > 0 and
   $vars.QUEUE_PATH.value == "/api/queues/%2F/jobs" and
   $vars.RABBITMQ_USERNAME.value == "radius" and
   $vars.RABBITMQ_PASSWORD.valueFrom.secretKeyRef == {name: "mq-credentials", key: "password"} and

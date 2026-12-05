@@ -187,7 +187,11 @@ var queueJobPodSpec = {
   restartPolicy: 'Never'
   automountServiceAccountToken: false
   securityContext: {
+    // The image's user is curl_user. Kubernetes checks runAsNonRoot only
+    // against a numeric user.
     runAsNonRoot: true
+    runAsUser: 100
+    runAsGroup: 101
     seccompProfile: {
       type: 'RuntimeDefault'
     }
