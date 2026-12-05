@@ -151,6 +151,7 @@ The bucket is named `objectstorage-<hash>-<account-id>-<region>-an`, in the acco
 
 ### Object storage requirements and limitations
 
+- The Environment needs a `Radius.Storage/objectStorage` type that declares `region` and `awsIamPolicy`. Radius saves only the properties the type declares, so with an older type the deploy succeeds and connected containers get no permission for the bucket. Radius v0.63.0 and earlier register an older type; until a Radius release includes the new one, register it from this repository with `rad resource-type create --from-file Storage/objectStorage/objectStorage.yaml`.
 - S3 has no account regional namespace in Middle East (Bahrain), `me-south-1`, and Middle East (UAE), `me-central-1`. In those Regions the deploy fails before any AWS call.
 - Changing `containerName` doesn't change the bucket. A new name would make the next deploy create another bucket, and Radius wouldn't delete the old one or its objects ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)).
 - `rad app delete` fails while the bucket has objects, because S3 deletes only empty buckets. The error names the bucket and says it isn't empty. Empty the bucket, for example with `aws s3 rm s3://<bucket> --recursive`, and run the delete again.
@@ -178,6 +179,7 @@ The default, `global.amazon.nova-2-lite-v1:0`, is an Amazon model's global profi
 
 ### Model requirements and limitations
 
+- The Environment needs a `Radius.AI/models` type that declares `region` and `awsIamPolicy`. Radius saves only the properties the type declares, so with an older type the deploy succeeds and connected containers get no permission to call the model. Radius v0.63.0 and earlier register an older type; until a Radius release includes the new one, register it from this repository with `rad resource-type create --from-file AI/models/models.yaml`.
 - The model must be available to the account in the Environment's Region, directly or through the profile. [Many models are available by default](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html), including Amazon models. A third-party model subscribes through AWS Marketplace on its first call, which needs `aws-marketplace:Subscribe`. The app's role doesn't have it, so make the first call with another principal. Anthropic models earlier than Claude Opus 4.7 also need a one-time use case form. Without access, the deploy succeeds and the app's calls fail with `AccessDeniedException`.
 - If the Environment's Region can't call the model or profile, the deploy succeeds and the app's calls fail.
 - The Recipe recognizes profile IDs by the prefixes `global`, `us`, `eu`, `apac`, `jp`, `au`, and `ca`. An ID with another prefix gets the grant for a model ID, and calls through it fail with `AccessDeniedException`. Application inference profiles, which have ARNs, and GovCloud `us-gov` profiles aren't supported. The pack builds ARNs only in the `aws` partition.
