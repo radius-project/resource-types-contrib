@@ -12,19 +12,20 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | --- | --- | --- |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
+| `Radius.AI/search` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/search` (Amazon OpenSearch Service) |
 | `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/kube-recipes/persistentvolumes` |
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep) and [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep). More AWS-backed Resource Types will be added to this pack.
+Each AWS Recipe's source is in `recipes/aws/bicep/` under its Resource Type, for example [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep) and [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
 | Parameter | Description |
 | --- | --- |
 | `eksClusterName` | Name of the EKS cluster that runs the application. AWS Recipes attach their services to the cluster security group; see [Network access](#network-access) for what the workload needs. |
-| `subnetIds` | Comma-separated subnet IDs for AWS Recipes that need a subnet group, for example `subnet-0abc,subnet-0def`. Use subnets in the cluster VPC that span at least two Availability Zones; private subnets are recommended. A JSON array string is also accepted. |
+| `subnetIds` | Comma-separated subnet IDs in the cluster VPC for the AWS Recipes, for example `subnet-0abc,subnet-0def`. Use subnets that span at least two Availability Zones, with at most one subnet per zone; private subnets are recommended. A JSON array string is also accepted. |
 | `mySqlAllocatedStorage` | Storage in GiB for every `Radius.Data/mySqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described in [Requirements and limitations](#requirements-and-limitations). |
 | `routesGatewayName` | Name of the existing Kubernetes Gateway resource that `Radius.Compute/routes` attach to. |
 | `routesGatewayNamespace` | Namespace of the Gateway resource for `Radius.Compute/routes`. Defaults to `default`. |
@@ -107,6 +108,33 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 - A failed deploy can apply part of a change, because Radius updates the parameter group before the DB instance. A `tls` change can fail with `Database instance is not in available state`, after the parameter group has the new `require_secure_transport` value. The `ModifyDBInstance` described above reaches RDS while RDS applies that value. If a `tls` change fails, wait until the DB instance status is `available`, then deploy again.
 - After a failed redeploy, Radius loses track of the AWS resources ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)). If you delete the app before a successful deploy, `rad app delete` succeeds but leaves the DB instance, the subnet group, and the parameter group. Deploy the app successfully before you delete it.
 - Radius v0.62.0 and earlier copy the `password` into the AWS deployment responses they return, which appear in deployment operation results ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)). The Recipe can't avoid this: RDS needs the password, and the Recipe can only send it through that API.
+
+## Search on Amazon OpenSearch Service
+
+The `Radius.AI/search` Recipe, [`aws-opensearch.bicep`](../../AI/search/recipes/aws/bicep/aws-opensearch.bicep), creates an OpenSearch Service domain running OpenSearch 2.19 on one `t3.small.search` node with 10 GiB of `gp3` storage, in the first subnet of `subnetIds`. The domain encrypts data at rest and between nodes, and accepts only HTTPS with TLS 1.2 or later. It returns `endpoint`, the domain's `https://` URL, and `awsIamPolicy`.
+
+The domain name is `search-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds).
+
+### Search access
+
+OpenSearch Service has no API keys, so the AWS Recipe returns no `apiKey` secret. Instead, apps sign each request with AWS credentials ([SigV4](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/request-signing.html)), which most OpenSearch clients support:
+
+- The domain's access policy allows the account and leaves the decision to IAM, so only principals whose own policy allows `es:ESHttp*` on the domain get in.
+- `awsIamPolicy` allows the HTTP methods on this domain only. A `Radius.Compute/containers` resource that connects to the search resource gets it on its role through [EKS Pod Identity](#aws-credentials-for-containers), so its pods can call the domain and others can't.
+- An app written for the Azure Recipe's `apiKey` and the Azure AI Search API doesn't work against OpenSearch. Both platforms return `endpoint`, but the APIs differ.
+
+### Search network access
+
+The domain joins the EKS cluster security group, like the MySQL DB instance, and the endpoint listens only on HTTPS.
+
+**Prerequisite:** every pod that connects to the domain needs to reach it on TCP 443. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows TCP 443 from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach the domain, the deploy still succeeds and the application fails when it connects.
+
+### Search requirements and limitations
+
+- A single node has no replica: when it restarts, for example during a service software update, the domain is unavailable.
+- Creating the domain takes about 15 to 20 minutes, and deleting it takes about as long.
+- The credentials Radius uses for AWS need permission to manage OpenSearch Service domains (`es:*Domain*`, `es:AddTags`, `es:ListTags`, `es:RemoveTags`), to describe the EKS cluster, and to create the network interfaces of a VPC domain. The first VPC domain in an account also needs `iam:CreateServiceLinkedRole` for the OpenSearch Service service-linked role.
+- Delete takes no final snapshot.
 
 ## AWS credentials for containers
 
