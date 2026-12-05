@@ -176,6 +176,14 @@ jobs:
         if: matrix.recipe == 'bicep'
         run: Compute/containers/test/assert-aws-recipe.sh
 
+      - name: Validate AWS object storage Recipe contract
+        if: matrix.recipe == 'bicep'
+        run: Storage/objectStorage/test/assert-aws-recipe.sh
+
+      - name: Validate AWS models Recipe contract
+        if: matrix.recipe == 'bicep'
+        run: AI/models/test/assert-aws-recipe.sh
+
       - name: Test object storage contract
         if: matrix.recipe == 'bicep'
         run: make test-objectstorage-contract

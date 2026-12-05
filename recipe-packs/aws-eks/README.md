@@ -12,12 +12,14 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | --- | --- | --- |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
+| `Radius.Storage/objectStorage` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/objectstorage` (Amazon S3 bucket) |
+| `Radius.AI/models` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/models` (Amazon Bedrock model, no AWS resource) |
 | `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/kube-recipes/persistentvolumes` |
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep) and [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep). More AWS-backed Resource Types will be added to this pack.
+The AWS Recipe sources are [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
@@ -31,6 +33,7 @@ The AWS Recipe sources are [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql
 | `containerImagesRegistry` | Registry path (e.g. `ghcr.io/my-org`) that `Radius.Compute/containerImages` pushes built images to. |
 | `containerImagesRegistrySecretName` | Name of the Kubernetes Secret holding registry credentials for `Radius.Compute/containerImages`. Optional; leave empty for an unauthenticated registry. |
 | `appPermissionsBoundaryArn` | ARN of the IAM managed policy that is the permissions boundary of the roles that `Radius.Compute/containers` creates. The roles go under the policy's IAM path. See [AWS credentials for containers](#aws-credentials-for-containers). |
+| `modelsBedrockModelId` | Amazon Bedrock model ID or inference profile ID that every `Radius.AI/models` resource uses. Optional; defaults to `global.amazon.nova-2-lite-v1:0`. See [Models on Amazon Bedrock](#models-on-amazon-bedrock). |
 
 The AWS region and account come from the Environment's AWS provider, not from the pack.
 
@@ -130,6 +133,53 @@ The boundary caps what any statement can grant. Create it before you deploy the 
 - Each containers resource uses one role and one association, even without AWS connections, because Radius doesn't delete resources that a Recipe stops creating. Default quotas allow 1,000 roles per account and 5,000 associations per cluster.
 - Pod Identity doesn't isolate pods from the node's instance role. Unless the nodes restrict IMDS, a pod can still get the node role's credentials, and [AWS says](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html) it may reach the credentials of other pods' roles on the same node. Pods with `hostNetwork: true` always reach IMDS. To keep pods to their own role, require IMDSv2 with a hop limit of 1 on the nodes and don't run app pods on the host network.
 - Radius v0.62.0 and earlier fail when they redeploy a Pod Identity association.
+
+## Object storage on Amazon S3
+
+The `Radius.Storage/objectStorage` Recipe creates one S3 general purpose bucket in the Environment's Region. The bucket blocks public access, has ACLs turned off, and encrypts objects with S3 managed keys (SSE-S3). The Recipe returns no keys. A container connected to the resource gets permission to list the bucket and to read, write, and delete its objects, including multipart uploads, through its own IAM role. See [AWS credentials for containers](#aws-credentials-for-containers).
+
+| Property | Value |
+| --- | --- |
+| `protocol` | `s3` |
+| `containerName` | The bucket name |
+| `endpoint` | `https://s3.<region>.amazonaws.com` |
+| `region` | The Environment's AWS Region |
+
+The Azure and Kubernetes Recipes serve the Azure Blob API instead, so an app that runs on both needs an S3 client for this Recipe and can tell them apart by `protocol`.
+
+The bucket is named `objectstorage-<hash>-<account-id>-<region>-an`, in the account's [account regional namespace](https://docs.aws.amazon.com/AmazonS3/latest/userguide/gpbucketnamespaces.html). Only that account can create a bucket with its suffix, so no other account can take the name before the first deploy or after a delete. The hash covers the EKS cluster name, the Environment's Kubernetes namespace, and the Radius resource ID, like the MySQL names. S3 bucket names are global, so the Recipe can't use the developer's `containerName`. It returns the bucket name as `containerName` instead.
+
+### Object storage requirements and limitations
+
+- Changing `containerName` doesn't change the bucket. A new name would make the next deploy create another bucket, and Radius wouldn't delete the old one or its objects ([radius-project/radius#13065](https://github.com/radius-project/radius/issues/13065)).
+- `rad app delete` fails while the bucket has objects, because S3 deletes only empty buckets. The error names the bucket and says it isn't empty. Empty the bucket, for example with `aws s3 rm s3://<bucket> --recursive`, and run the delete again.
+- The credentials Radius uses for AWS need permission to create, read, update, tag, and delete S3 buckets.
+- The role permissions cover the object API that most apps use. They don't include object tagging, ACLs, versions, or bucket settings. For example, an upload that sets tags fails with `AccessDenied`.
+
+## Models on Amazon Bedrock
+
+The `Radius.AI/models` Recipe creates no AWS resource. Bedrock serves models on demand, so the Recipe returns the model to call and the permission to call it. A container connected to the resource can call that one model through its own IAM role. See [AWS credentials for containers](#aws-credentials-for-containers).
+
+| Property | Value |
+| --- | --- |
+| `model` | `modelsBedrockModelId` |
+| `endpoint` | `https://bedrock-runtime.<region>.amazonaws.com` |
+| `region` | The Environment's AWS Region |
+
+The type's default model, `gpt-5-mini`, isn't on Bedrock. The pack's `modelsBedrockModelId` sets the model for every `models` resource, and the Recipe returns it as `model`, replacing the developer's value. `modelVersion` isn't used, because Bedrock IDs include the version. Apps call the model with a Bedrock Runtime client, such as the [Converse API](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html), with `model` as the model ID. The Recipe returns no API key, so apps that read `secrets.apiKey` need changes to run on AWS.
+
+`modelsBedrockModelId` is a model ID, such as `amazon.nova-micro-v1:0`, or the ID of a system-defined [inference profile](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html), such as `us.amazon.nova-2-lite-v1:0`. The Recipe grants:
+
+- For a model ID, `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the model in the Environment's Region.
+- For a profile ID, the same actions on the profile in the Environment's Region, and on the model in any Region, only through that profile. A profile sends requests to the Regions of its geography, or to any commercial Region for a `global` profile.
+
+The default, `global.amazon.nova-2-lite-v1:0`, is an Amazon model that every commercial Region can call through its global profile. Requests can run in any commercial Region. To keep them in one geography, set a geographic profile, such as `eu.amazon.nova-2-lite-v1:0`, or a model that runs in the Environment's Region.
+
+### Model requirements and limitations
+
+- The model must be available to the account in the Environment's Region, directly or through the profile. [Many models are available by default](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html), including Amazon models. A third-party model subscribes through AWS Marketplace on its first call, which needs `aws-marketplace:Subscribe`. The app's role doesn't have it, so make the first call with another principal. Anthropic models earlier than Claude Opus 4.7 also need a one-time use case form. Without access, the deploy succeeds and the app's calls fail with `AccessDeniedException`.
+- The Recipe recognizes profile IDs by the prefixes `global`, `us`, `us-gov`, `eu`, `apac`, `jp`, `au`, and `ca`. An ID with another prefix gets the grant for a model ID, and calls through it fail with `AccessDeniedException`. Application inference profiles, which have ARNs, aren't supported.
+- `modelsBedrockModelId` must contain only letters, digits, `.`, `-`, `:`, and `_`. Any other value, such as a wildcard or an ARN, fails the deploy before any AWS call.
 
 ## Deploying
 
