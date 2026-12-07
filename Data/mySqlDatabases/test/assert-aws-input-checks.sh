@@ -16,11 +16,21 @@ CHECK_FAILED="Invalid Radius.Data/mySqlDatabases properties for Amazon RDS for M
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${NAME}-XXXXXX")"
 cleanup() {
-    rad app delete "$NAME" --yes >/dev/null 2>&1 || true
+    local status=$?
+    # Every deploy here fails on purpose, and Radius v0.63.0 and later refuse to
+    # delete an app after a failed Recipe deployment unless forced. Older CLIs
+    # have no --force for app delete.
+    rad app delete "$NAME" --yes --force >/dev/null 2>&1 ||
+        rad app delete "$NAME" --yes >/dev/null 2>&1 || true
+    if rad app show "$NAME" >/dev/null 2>&1; then
+        echo "Cleanup left the app $NAME and its resources in Radius" >&2
+        status=1
+    fi
     rad env delete "$NAME" --yes >/dev/null 2>&1 || true
     rad resource delete Radius.Core/recipePacks "$NAME" --yes >/dev/null 2>&1 || true
     kubectl delete namespace "$NAME" --ignore-not-found --wait=false >/dev/null 2>&1 || true
     rm -rf "$WORK_DIR"
+    exit "$status"
 }
 trap cleanup EXIT
 
