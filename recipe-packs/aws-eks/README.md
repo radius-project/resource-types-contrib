@@ -118,10 +118,14 @@ The `Radius.Data/mongoDatabases` Recipe creates a DocumentDB subnet group from `
 The resource type has no credential properties, and a Bicep Recipe can't generate a password that stays the same across deploys. Before you deploy the app, create a Kubernetes Secret in the Environment's namespace with the administrator password in its `password` key. The Recipe reads it, and the administrator username is `radius`. For a resource name of up to 43 lowercase characters, name the Secret `<resource name>-mongodb-credentials`. Other names are shortened, and a failed deploy names the Secret the Recipe looked for. For a resource named `mongo`:
 
 ```bash
+(umask 077 && openssl rand -base64 32 | tr -d '/+=\n' >mongo-password)
 kubectl create secret generic mongo-mongodb-credentials \
   --namespace <namespace> \
-  --from-literal=password="$(openssl rand -base64 32 | tr -d '/+=')"
+  --from-file=password=mongo-password
+rm mongo-password
 ```
+
+The file keeps the password out of command-line arguments, which other users of the machine can see. It must have no trailing newline, which the Recipe rejects.
 
 Don't put the password in Recipe Pack or Environment parameters, which anyone who can read the pack can see.
 

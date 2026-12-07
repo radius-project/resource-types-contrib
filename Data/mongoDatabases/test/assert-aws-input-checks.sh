@@ -12,19 +12,40 @@ TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 RECIPE_PATH="$TEST_DIR/../recipes/aws/bicep/aws-documentdb-mongo.bicep"
 REGISTRY="${RECIPE_REGISTRY:-localhost:5000}"
 CLUSTER_REGISTRY="${RECIPE_CLUSTER_REGISTRY:-reciperegistry:5000}"
-NAME="mongo-aws-input-checks"
+# A name unique to this run, so cleanup can't remove anything it didn't create.
+NAME="mongo-aws-input-checks-$(openssl rand -hex 3)"
 SECRET="$NAME-mongodb-credentials"
 CHECK_FAILED="Invalid Radius.Data/mongoDatabases credentials for Amazon DocumentDB"
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${NAME}-XXXXXX")"
+# Each flag is set once this run has created that resource, or tried to.
+created_namespace=false
+created_env=false
+created_pack=false
+deployed_app=false
 cleanup() {
+    local status=$?
     # Every deploy here fails, and Radius v0.63.0 and later delete an app with a
     # failed Recipe deployment only with --force, which earlier versions lack.
-    rad app delete "$NAME" --yes --force >/dev/null 2>&1 || rad app delete "$NAME" --yes >/dev/null 2>&1 || true
-    rad env delete "$NAME" --yes >/dev/null 2>&1 || true
-    rad resource delete Radius.Core/recipePacks "$NAME" --yes >/dev/null 2>&1 || true
-    kubectl delete namespace "$NAME" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    # A delete that leaves the app or its database fails the test.
+    if [[ "$deployed_app" == true ]]; then
+        rad app delete "$NAME" --yes --force >/dev/null 2>&1 || rad app delete "$NAME" --yes >/dev/null 2>&1 || true
+        if rad app show "$NAME" >/dev/null 2>&1 || rad resource show Radius.Data/mongoDatabases "$NAME" >/dev/null 2>&1; then
+            echo "Cleanup left application $NAME or its mongoDatabases resource behind" >&2
+            status=1
+        fi
+    fi
+    if [[ "$created_env" == true ]]; then
+        rad env delete "$NAME" --yes >/dev/null 2>&1 || true
+    fi
+    if [[ "$created_pack" == true ]]; then
+        rad resource delete Radius.Core/recipePacks "$NAME" --yes >/dev/null 2>&1 || true
+    fi
+    if [[ "$created_namespace" == true ]]; then
+        kubectl delete namespace "$NAME" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    fi
     rm -rf "$WORK_DIR"
+    exit "$status"
 }
 trap cleanup EXIT
 
@@ -63,9 +84,15 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
 EOF
 
 kubectl create namespace "$NAME" >/dev/null
+created_namespace=true
 rad env create "$NAME" --kubernetes-namespace "$NAME"
+created_env=true
+created_pack=true
 rad deploy "$WORK_DIR/pack.bicep" --environment "$NAME"
 rad env update "$NAME" --recipe-packs "$NAME"
+# Every later step deploys the app. deploy runs in a command substitution, a
+# subshell, so a flag set there wouldn't reach cleanup.
+deployed_app=true
 
 # Replaces the credentials Secret with the given key and value, without
 # putting the value on a command line.
@@ -93,11 +120,30 @@ expect_rejected() {
         grep -qF -- "$message" <<<"$output" ||
             { echo "Expected '$message' in:" >&2; echo "$output" >&2; exit 1; }
     done
-    if [[ -n "$password" ]] && grep -qF -- "$password" <<<"$output"; then
-        echo "The error output contains the password" >&2
-        exit 1
-    fi
+    expect_no_password "$output" "$password"
     expect_no_aws_writes "$output"
+}
+
+# Fails if the output has the password in any form it could take there: as it
+# is, JSON-escaped once or twice (the errors are JSON inside JSON), base64 as
+# in the Secret's data, or its longest run of letters and digits, which no
+# escaping changes.
+expect_no_password() {
+    local output="$1" password="$2" form run
+    [[ -n "$password" ]] || return 0
+    local forms=("$password" "$(printf '%s' "$password" | base64 | tr -d '\n')")
+    form="$(jq -rn --arg p "$password" '$p | tojson | .[1:-1]')"
+    forms+=("$form" "$(jq -rn --arg p "$form" '$p | tojson | .[1:-1]')")
+    run="$(grep -oE '[A-Za-z0-9]+' <<<"$password" | awk '{ if (length($0) > length(best)) best = $0 } END { print best }')"
+    if (( ${#run} >= 6 )); then
+        forms+=("$run")
+    fi
+    for form in "${forms[@]}"; do
+        if grep -qF -- "$form" <<<"$output"; then
+            echo "The error output contains the password" >&2
+            exit 1
+        fi
+    done
 }
 
 # Fails if the deploy sent an AWS resource to be created or updated.
@@ -133,14 +179,15 @@ password="P'ss~!#\$%^&*()_+-={}[]|\\:;<>,.?\`0123456789abcdefghijklmnopqrstuvwxy
 password="$password$(printf 'x%.0s' $(seq $((99 - ${#password}))))"
 set_secret password "$password"
 output="$(deploy)"
-if grep -qF -- "$CHECK_FAILED" <<<"$output" || ! grep -qE 'AWS\.(EKS|DocDB)/|/extensions/aws/' <<<"$output"; then
-    echo "A valid password didn't reach the AWS resources:" >&2
+# Only the subnet group can be the first AWS resource Radius tries to create:
+# the cluster and instance depend on it, and the EKS cluster is only read. So a
+# create shows that Radius evaluated the subnet group's properties, where the
+# check runs, and the check passed.
+if grep -qF -- "$CHECK_FAILED" <<<"$output" || ! grep -qF -- "/extensions/aws/latest/resource/createOrUpdate" <<<"$output"; then
+    echo "A valid password didn't reach the subnet group:" >&2
     echo "$output" >&2
     exit 1
 fi
-if grep -qF -- "$password" <<<"$output"; then
-    echo "The error output contains the password" >&2
-    exit 1
-fi
+expect_no_password "$output" "$password"
 
 echo "AWS MongoDB Recipe input check test passed"
