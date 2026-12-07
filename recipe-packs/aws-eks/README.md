@@ -114,7 +114,7 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 
 The `Radius.Data/sqlServerDatabases` Recipe, [`aws-rds-sqlserver.bicep`](../../Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep), creates a DB subnet group from `subnetIds`, a DB parameter group, and a single-AZ, encrypted, non-public RDS for SQL Server 2022 Express edition instance, `db.t3.micro`, with `gp3` storage. The storage size is `sqlServerAllocatedStorage`, 20 GiB by default. It returns `host`, `port` (`1433`), and `database`, the same values as the Azure Recipe.
 
-Resource names are `sqlserver-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). The parameter group name ends with the major version, `sqlserver-<hash>-1600`.
+Resource names are `sqlserver-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). The parameter group name ends with the major version, `sqlserver-<hash>-1600`. Changing `eksClusterName` or the Environment's Kubernetes namespace changes the names, so the next deploy creates an empty database, and Radius v0.63.0 and later delete the old one. RDS keeps a final snapshot of it. Move the data before you change either one.
 
 RDS for SQL Server can't create a database, so the Recipe also creates a Kubernetes Pod in the Environment's namespace that creates `database` with `sqlcmd` if it doesn't exist, and a Secret, `sqlserver-<hash>-admin`, that gives the Pod the administrator password. It is a Pod, not a Job, because Radius can't delete Jobs.
 
