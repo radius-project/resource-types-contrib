@@ -81,6 +81,16 @@ done
 test "$connected" = 1 || fail "AWS must connect over TLS without credentials"
 
 redis-server --port 6379 --daemonize yes
+# --daemonize returns before the server listens.
+ready=0
+for attempt in 1 2 3 4 5; do
+    if test "$(timeout 2 redis-cli -p 6379 PING 2>/dev/null)" = PONG; then
+        ready=1
+        break
+    fi
+    sleep 1
+done
+test "$ready" = 1 || fail "local plaintext Redis did not start"
 REDIS_PLATFORM=kubernetes REDIS_URL=redis://localhost:6379 sh /fixtures/probe.sh ||
     fail "Kubernetes must still connect without credentials"
 echo "Real Redis client connection tests passed"
