@@ -51,7 +51,7 @@ ID=/planes/radius/local/resourceGroups/test/providers/Radius.AI/search/search
 # keyed by resource type, or the error when the Recipe fails. Arguments: the
 # cluster, the namespace, the resource ID, and optionally subnetIds.
 snapshot() {
-    local cluster="$1" namespace="$2" resource_id="$3" subnets="${4-subnet-0abc,subnet-0def}" output
+    local cluster="$1" namespace="$2" resource_id="$3" subnets="${4-subnet-0abc,subnet-0def}" volume="${5:-}" output
     cat >"$WORK_DIR/recipe.bicepparam" <<EOF
 using './recipe.json'
 param context = {
@@ -68,6 +68,7 @@ param context = {
 param eksClusterName = '$cluster'
 param subnetIds = '$subnets'
 EOF
+    [[ -z "$volume" ]] || echo "param volumeSize = $volume" >>"$WORK_DIR/recipe.bicepparam"
     rm -f "$WORK_DIR/recipe.snapshot.json"
     output="$("$BICEP" snapshot "$WORK_DIR/recipe.bicepparam" --mode Overwrite 2>&1)" || true
     if [[ ! -f "$WORK_DIR/recipe.snapshot.json" ]]; then
@@ -130,6 +131,12 @@ jq -e --arg arn "$arn" --arg endpoint "$endpoint" '
     Resource: [$arn, ($arn + "/*")]}]}
 ' <<<"$out" >/dev/null || fail "unexpected result: $(jq -c .result <<<"$out")"
 
+# Each deploy sets the volume size, so operators can raise it after storage
+# grows outside Radius.
+out="$(snapshot cluster-a ns-a "$ID" subnet-0abc 25)" || fail "volumeSize 25 failed: $out"
+jq -e '."AWS.OpenSearchService/Domain".properties.EBSOptions.VolumeSize == 25' <<<"$out" >/dev/null ||
+    fail "volumeSize must set the EBS volume size"
+
 # An empty subnet list fails before any AWS resource.
 if output="$(snapshot cluster-a ns-a "$ID" ' , ')"; then
     fail "empty subnetIds must fail"
@@ -142,5 +149,31 @@ grep -qF "Set subnetIds on the aws-eks Recipe Pack" <<<"$output" || fail "empty 
 source "$REPO_ROOT/.github/scripts/lib-recipe-packs.sh"
 PACK_TEMPLATE=$(rtc_build_recipe_pack "$PACK_PATH")
 rtc_check_recipe_pack_params "$PACK_TEMPLATE" "Radius.AI/search" "$TEMPLATE"
+
+# Prints the volumeSize that the pack passes to the Search Recipe, as JSON,
+# for an optional searchVolumeSize value.
+cp "$PACK_PATH" "$WORK_DIR/pack.bicep"
+pack_volume() {
+    local param value
+    echo "using './pack.bicep'" >"$WORK_DIR/pack.bicepparam"
+    while IFS= read -r param; do
+        [[ -z "$param" ]] && continue
+        value="$(rtc_recipe_pack_param_value "$param")" || return 1
+        echo "param $param = '$value'" >>"$WORK_DIR/pack.bicepparam"
+    done < <(jq -r '.parameters | to_entries[] | select(.value | has("defaultValue") | not) | .key' <<<"$PACK_TEMPLATE")
+    [[ -z "${1:-}" ]] || echo "param searchVolumeSize = $1" >>"$WORK_DIR/pack.bicepparam"
+    rm -f "$WORK_DIR/pack.snapshot.json"
+    "$BICEP" snapshot "$WORK_DIR/pack.bicepparam" --mode Overwrite >/dev/null 2>&1 || return 1
+    [[ -f "$WORK_DIR/pack.snapshot.json" ]] || return 1
+    jq -c '[.predictedResources[] | select(.type | startswith("Radius.Core/recipePacks@"))
+      | .properties.properties.recipes."Radius.AI/search".parameters.volumeSize] | .[0]' \
+        "$WORK_DIR/pack.snapshot.json"
+}
+
+[[ "$(pack_volume)" == 10 ]] || fail "the aws-eks pack must pass volumeSize 10 by default"
+[[ "$(pack_volume 25)" == 25 ]] || fail "the aws-eks pack must pass searchVolumeSize as volumeSize"
+if pack_volume 9 >/dev/null; then
+    fail "the aws-eks pack must reject searchVolumeSize below 10"
+fi
 
 echo "AWS Search Recipe contract test passed"

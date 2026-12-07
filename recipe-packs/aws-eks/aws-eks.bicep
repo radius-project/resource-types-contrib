@@ -26,6 +26,10 @@ param containerImagesRegistrySecretName string = ''
 @minLength(1)
 param appPermissionsBoundaryArn string
 
+@description('EBS volume size in GiB for every Radius.AI/search OpenSearch Service domain. Each deploy sets the domain to this size, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
+@minValue(10)
+param searchVolumeSize int = 10
+
 resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'aws-eks'
   properties: {
@@ -53,6 +57,7 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         parameters: {
           eksClusterName: eksClusterName
           subnetIds: subnetIds
+          volumeSize: searchVolumeSize
         }
       }
       'Radius.Compute/persistentVolumes': {

@@ -32,6 +32,7 @@ Each AWS Recipe's source is in `recipes/aws/bicep/` under its Resource Type, for
 | `containerImagesRegistry` | Registry path (e.g. `ghcr.io/my-org`) that `Radius.Compute/containerImages` pushes built images to. |
 | `containerImagesRegistrySecretName` | Name of the Kubernetes Secret holding registry credentials for `Radius.Compute/containerImages`. Optional; leave empty for an unauthenticated registry. |
 | `appPermissionsBoundaryArn` | ARN of the IAM managed policy that is the permissions boundary of the roles that `Radius.Compute/containers` creates. The roles go under the policy's IAM path. See [AWS credentials for containers](#aws-credentials-for-containers). |
+| `searchVolumeSize` | EBS volume size in GiB for every `Radius.AI/search` OpenSearch Service domain. Optional; defaults to `10`, the minimum for `t3.small.search`. Each deploy sets the domain to this size, so after storage grows outside Radius, set it to at least the largest current size. |
 
 The AWS region and account come from the Environment's AWS provider, not from the pack.
 
@@ -111,9 +112,9 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 
 ## Search on Amazon OpenSearch Service
 
-The `Radius.AI/search` Recipe, [`aws-opensearch.bicep`](../../AI/search/recipes/aws/bicep/aws-opensearch.bicep), creates an OpenSearch Service domain running OpenSearch 2.19 on one `t3.small.search` node with 10 GiB of `gp3` storage, in the first subnet of `subnetIds`. The domain encrypts data at rest and between nodes, and accepts only HTTPS with TLS 1.2 or later. It returns `endpoint`, the domain's `https://` URL, and `awsIamPolicy`.
+The `Radius.AI/search` Recipe, [`aws-opensearch.bicep`](../../AI/search/recipes/aws/bicep/aws-opensearch.bicep), creates an OpenSearch Service domain running OpenSearch 2.19 on one `t3.small.search` node with `searchVolumeSize` GiB of `gp3` storage, 10 by default, in the first subnet of `subnetIds`. The domain encrypts data at rest and between nodes, and accepts only HTTPS with TLS 1.2 or later. It returns `endpoint`, the domain's `https://` URL, and `awsIamPolicy`.
 
-The domain name is `search-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds).
+The domain name is `search-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). Changing `eksClusterName` or the Environment's Kubernetes namespace changes the name, so the next deploy creates an empty domain, and Radius v0.63.0 and later delete the old one, with its indexes, without a snapshot. Before you change either one, [take a manual snapshot](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/managedomains-snapshots.html) and restore it into the new domain.
 
 ### Search access
 

@@ -13,6 +13,10 @@ param eksClusterName string
 @description('Subnet IDs in the EKS cluster VPC, comma-separated (subnet-0abc,subnet-0def) or as a JSON array. The single-node domain uses the first one.')
 param subnetIds string
 
+@description('EBS volume size in GiB for the domain\'s node. 10 GiB is the minimum for t3.small.search.')
+@minValue(10)
+param volumeSize int = 10
+
 var account = context.aws.account
 var region = context.aws.region
 
@@ -92,7 +96,7 @@ resource domain 'AWS.OpenSearchService/Domain@default' = {
     EBSOptions: {
       EBSEnabled: true
       VolumeType: 'gp3'
-      VolumeSize: 10
+      VolumeSize: volumeSize
     }
     VPCOptions: {
       SubnetIds: [
