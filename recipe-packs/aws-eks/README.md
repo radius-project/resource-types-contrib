@@ -114,7 +114,7 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 
 The `Radius.Data/postgreSqlDatabases` Recipe, [`aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), creates a DB subnet group from `subnetIds`, a DB parameter group, and a single-AZ, encrypted, non-public RDS for PostgreSQL 16 instance with `gp3` storage. `size` `S` uses `db.t3.micro`, and `M` and `L` use `db.m5.large`, like the burstable and general-purpose tiers of the Azure Recipe. The storage size is `postgreSqlAllocatedStorage`, 20 GiB by default. It returns `host`, `port` (`5432`), and `database`, the same values as the Kubernetes and Azure Recipes.
 
-Resource names are `postgresql-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). The parameter group name ends with the major version, `postgresql-<hash>-16`.
+Resource names are `postgresql-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). The parameter group name ends with the major version, `postgresql-<hash>-16`. Changing `eksClusterName` or the Environment's Kubernetes namespace changes the names, so the next deploy creates an empty database, and Radius v0.63.0 and later delete the old one. RDS keeps a final snapshot of it. Move the data before you change either one.
 
 ### PostgreSQL network access
 
