@@ -84,12 +84,14 @@ var reservedUsernames = filter(split(replace(replace('''
   varying view waitfor when where while with writetext
 ''', '\r', ''), '\n', ' '), ' '), word => !empty(word))
 
-var databaseValid = length(database) >= 1 && length(database) <= 128 && contains(letters, substring(database, 0, min(length(database), 1))) && empty(filter(range(0, length(database)), i => !contains(identifierCharacters, substring(database, i, 1))))
+// CREATE DATABASE without a log file name allows 123 characters, because
+// SQL Server adds a suffix to name the log file.
+var databaseValid = length(database) >= 1 && length(database) <= 123 && contains(letters, substring(database, 0, min(length(database), 1))) && empty(filter(range(0, length(database)), i => !contains(identifierCharacters, substring(database, i, 1))))
 var usernameValid = length(username) >= 1 && length(username) <= 128 && contains(letters, substring(username, 0, min(length(username), 1))) && empty(filter(range(0, length(username)), i => !contains(identifierCharacters, substring(username, i, 1))))
 var passwordValid = length(password) >= 8 && length(password) <= 128 && empty(filter(range(0, length(password)), i => !contains(passwordCharacters, substring(password, i, 1))))
 
 var inputErrors = filter([
-  databaseValid ? '' : 'database \'${database}\' must be 1 to 128 characters, start with an ASCII letter, and contain only ASCII letters, digits, and underscores.'
+  databaseValid ? '' : 'database \'${database}\' must be 1 to 123 characters, start with an ASCII letter, and contain only ASCII letters, digits, and underscores.'
   databaseValid && contains(reservedDatabaseNames, toLower(database)) ? 'database \'${database}\' is a system database name in RDS for SQL Server.' : ''
   usernameValid ? '' : 'username \'${username}\' must be 1 to 128 characters, start with an ASCII letter, and contain only ASCII letters, digits, and underscores.'
   usernameValid && contains(reservedUsernames, toLower(username)) ? 'username \'${username}\' is a reserved word in RDS for SQL Server.' : ''

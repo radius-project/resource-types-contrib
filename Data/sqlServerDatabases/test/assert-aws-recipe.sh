@@ -219,13 +219,13 @@ expect_rejected() {
 }
 
 expect_rejected "{ database: 'app-db', username: 'rdsadmin', password: 'Passw0rd@123' }" 'Passw0rd@123' \
-    "database 'app-db' must be 1 to 128 characters" \
+    "database 'app-db' must be 1 to 123 characters" \
     "username 'rdsadmin' is a reserved word" \
     "password must be 8 to 128 printable ASCII characters"
 
 # The database name goes into the Pod's SQL.
 expect_rejected "$(printf '{ database: %s, username: %s, password: %s }' "$(bicep_string "x]; DROP DATABASE [y")" "'1admin'" "'Passw0r'")" 'Passw0r' \
-    "database 'x]; DROP DATABASE [y' must be 1 to 128 characters" \
+    "database 'x]; DROP DATABASE [y' must be 1 to 123 characters" \
     "username '1admin' must be 1 to 128 characters" \
     "password must be 8 to 128 printable ASCII characters"
 
@@ -243,16 +243,24 @@ expect_rejected "{ database: 'appdb', username: 'database', password: 'Passw0rd1
 resources "{ database: 'appdb', username: 'admin', password: 'Passw0rd123' }" >/dev/null
 
 expect_rejected "{ database: 'appdé', username: 'admin1', password: 'Passw0rd\"123' }" 'Passw0rd"123' \
-    "database 'appdé' must be 1 to 128 characters, start with an ASCII letter, and contain only ASCII letters" \
+    "database 'appdé' must be 1 to 123 characters, start with an ASCII letter, and contain only ASCII letters" \
     "password must be 8 to 128 printable ASCII characters"
 
-# The longest values RDS accepts, and every password symbol it allows.
-database="a$(printf 'b%.0s' {1..125})_9"
+# SQL Server names the log file after the database, so CREATE DATABASE
+# allows only 123 characters. The username can have 128.
+long_database="a$(printf 'b%.0s' {1..121})_9"
+expect_rejected "{ database: '$long_database', username: 'admin1', password: 'Passw0rd123' }" '' \
+    "database '$long_database' must be 1 to 123 characters"
+
+# The longest values RDS and CREATE DATABASE accept, and every password
+# symbol RDS allows.
+database="a$(printf 'b%.0s' {1..120})_9"
 username="U$(printf 'x%.0s' {1..125})_9"
 password="P'ss~!#\$%^&*()_+-={}[]|\\:;<>,.?\`$(printf 'a%.0s' {1..96})"
 (( ${#password} == 128 )) || fail "the test password must be 128 characters"
+(( ${#database} == 123 && ${#username} == 128 )) || fail "the test names must be 123 and 128 characters"
 out="$(resources "{ database: '$database', username: '$username', password: $(bicep_string "$password") }")"
-jq -e --arg u "$username" --arg p "$password" '."AWS.RDS/DBInstance".properties | .MasterUsername == $u and .MasterUserPassword == $p' \
+jq -e --arg d "$database" --arg u "$username" --arg p "$password" '(."AWS.RDS/DBInstance".properties | .MasterUsername == $u and .MasterUserPassword == $p) and ."core/Pod".spec.containers[0].command[-1] == "IF DB_ID(N\u0027\($d)\u0027) IS NULL CREATE DATABASE [\($d)]"' \
     <<<"$out" >/dev/null || fail "the longest valid values must pass the checks"
 
 # The aws-eks pack must pass every required Recipe parameter and nothing the
