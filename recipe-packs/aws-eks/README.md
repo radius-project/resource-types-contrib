@@ -113,7 +113,7 @@ The Recipe maps the resource's `tls` property to the parameter group's `require_
 
 The `Radius.Data/redisCaches` Recipe, [`aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), creates an ElastiCache Serverless cache with the Valkey 8 engine, which speaks the Redis protocol. Valkey costs less than Redis OSS on ElastiCache Serverless and bills at least 100 MB of data instead of 1 GB. The cache endpoint uses the subnets in `subnetIds`. It returns `host`, `port` (`6379`), and the `url` secret `rediss://<host>:6379`, the same keys as the Kubernetes Recipe.
 
-The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds).
+The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). Changing `eksClusterName` or the Environment's Kubernetes namespace changes the name, so the next deploy creates an empty cache, and Radius v0.63.0 and later delete the old one without a snapshot.
 
 - ElastiCache Serverless encrypts every connection, so clients must use TLS. Clients that read `url` get TLS from the `rediss` scheme. Clients that take `host` and `port` must turn on TLS themselves. The server certificate is issued by Amazon. In a live test, `redis-cli` in `redis:7-alpine` trusted it with the image's CA bundle.
 - The cache has no password, like the Kubernetes Recipe, so there is no `accessKey` secret. Any client that can reach the endpoint can read and write every key. A password would have to come from the Recipe, and Bicep can only generate one that changes on every deploy.
