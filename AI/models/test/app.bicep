@@ -6,6 +6,12 @@ param environment string
 @description('Application name. CI supplies a unique name for deployment and cleanup.')
 param applicationName string = 'models-azure-test'
 
+@description('Model name. Automated recipe tests supply their test model explicitly.')
+param modelName string = 'gpt-5-mini'
+
+@description('Version supported by the selected model and Azure region.')
+param modelVersion string = '2025-08-07'
+
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
   properties: {
@@ -18,7 +24,8 @@ resource model 'Radius.AI/models@2025-08-01-preview' = {
   properties: {
     environment: environment
     application: app.id
-    model: 'gpt-5-mini'
+    model: modelName
+    modelVersion: modelVersion
   }
 }
 

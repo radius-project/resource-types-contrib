@@ -61,8 +61,9 @@ assert_config() {
 }
 
 update
-assert_config '.extensions.radius == "br:biceptypes.azurecr.io/radius:latest"
-    and .extensions.aws == "br:biceptypes.azurecr.io/aws:latest"
+assert_config '.extensions.radius == "br:ghcr.io/radius-project/bicep-types-radius:edge"
+    and .extensions.aws == "br:ghcr.io/radius-project/bicep-types-aws:edge"
+    and .experimentalFeaturesEnabled.ociEnabled == true
     and (.extensions | length) == 2'
 
 make_schema Data/shared/shared.yaml Radius.Data

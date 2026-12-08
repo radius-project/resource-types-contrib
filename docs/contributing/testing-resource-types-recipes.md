@@ -13,6 +13,20 @@ Before testing, ensure you have:
 - `jq` installed (also required by the Recipe Pack unit tests)
 - `make` available in your environment
 
+GHCR Bicep extensions require a **released Radius CLI** that uses Bicep **0.45.6
+or newer** with `experimentalFeaturesEnabled.ociEnabled: true`. Check `rad version`;
+installing an older Radius release or using `edge` alone is not compatibility
+evidence. The PostgreSQL app and Azure harness compile with released Radius
+v0.62.0 and its downloaded Bicep 0.46.1. An existing compiler installation may
+still be older: check the actual Bicep version after installing or upgrading Radius.
+
+**Migration merge gates:** both `ghcr.io/radius-project/bicep-types-radius` and
+`ghcr.io/radius-project/bicep-types-aws` must contain anonymously pullable canonical
+`edge` artifacts used by this repository, and restore/compile must pass with a
+verified compatible released Radius CLI. Future release-channel and full-version
+GHCR references require publication through the normal release workflow; this
+consumer change does not require historical tag backfills or add an ACR fallback.
+
 ## Quick Start
 
 ### Offline Discovery Tests
@@ -33,8 +47,9 @@ those builds.
 Create a local Kubernetes cluster with Radius (and Dapr) installed:
 
 ```bash
-# Install Radius CLI (optional: specify version with RAD_VERSION=0.48.0)
+# Install Radius CLI (optionally select a verified compatible release with RAD_VERSION)
 make install-radius-cli
+rad version
 
 # Create kind cluster with Radius configured
 make create-radius-cluster
@@ -55,6 +70,16 @@ This command:
 - Generates a Bicep extension file (`.tgz`)
 - Updates `bicepconfig.json` to reference the extension
 - Enables IntelliSense and validation in your Bicep files
+
+The config updater uses `br:ghcr.io/radius-project/bicep-types-radius:edge` and
+`br:ghcr.io/radius-project/bicep-types-aws:edge` for new configs and enables OCI
+support. Existing legacy ACR Radius/AWS development `latest` references become
+GHCR `edge`. Explicit ACR channel/full-version compatibility pins stay at their
+original registry; select a published GHCR release tag explicitly when upgrading.
+Other settings, experimental flags, and custom extension references are retained;
+published local `*-extension.tgz` files are still merged. To refresh just the
+configuration, run `./.github/scripts/update-bicepconfig.sh` from the repository root.
+Run `make test-bicepconfig` for offline regression tests (no publish or deployment).
 
 The extension package is stored beside its schema. For example,
 `Data/mySqlDatabases/mySqlDatabases.yaml` produces
@@ -238,6 +263,23 @@ this slot. Cleanup runs before the job releases the slot, with a separate
 fallback cleanup job. A failed cleanup, cancellation, or lost runner can
 leave Azure resources behind.
 
+The shared test helper passes `--parameters modelName=gpt-4.1-mini` and
+`--parameters modelVersion=2025-04-14` to the model test application. Both
+per-recipe and Recipe Pack entry tests use this pair. The application maps
+these parameters to `properties.model` and `properties.modelVersion`; the
+Azure pack passes both properties to the AVM deployment. The Resource Type
+defaults remain `gpt-5-mini` and `2025-08-07`. The worker's
+`make build-azure-recipes` step registers the checkout's updated model schema
+before pack deployment. The test application uses `extension radius`, which
+must also include the `modelVersion` property. Building the local model schema
+does not update the published Radius extension. Tests require both the updated
+Radius extension and Radius v0.60.0 or later.
+
+Automated OpenAI test runs purge only accounts verified as owned by that run
+before deleting its resource group. This cleanup does not change manual recipe
+testing or purge unrelated accounts. Review failed cleanup before assuming that
+account quota is available for another run.
+
 `RTC_OPENAI_TEST_SCOPE=only` selects Azure `AI/models` recipes and model
 entries in checked-in Azure packs. `exclude` omits those tests but retains
 other entries in the same packs. Unset or `all` keeps the full test set;
@@ -399,6 +441,25 @@ After publishing the updated Recipe and attaching its Recipe Pack, run:
 Use an isolated Environment/resource group/namespace without an existing `postgresql` Deployment or `postgresql-tls` Secret. Pass the Environment name as the second argument if it is not `default`. The runner tests omitted policy, unchanged redeployment, optional, and explicit required with generated certificates, then repeats with an operator certificate. It checks empty-Secret fallback, encrypted TCP without trust enrollment, explicit public-certificate enrollment for verified identity, operator precedence, connection properties, container restart, and manual rotation. Cleanup deletes test-owned certificates, but application deletion must leave the operator Secret intact. Bicep tests also assert `initSql` execution.
 
 The ordinary Azure test path does not create Kubernetes database certificates. For manual database deployments outside this test runner, follow [PostgreSQL Kubernetes TLS](../../Data/postgreSqlDatabases/README.md#kubernetes-tls).
+
+The nightly workflow also sets `RTC_POSTGRES_FEATURE_TESTS=1` for the
+generated Recipes and checked-in packs. This enables live extension,
+server-setting, protected-port, and supported SQL initialization checks.
+See [nightly PostgreSQL checks](../../Data/postgreSqlDatabases/README.md#nightly-settings-and-initialization-checks)
+for the assertions and limits. To run these checks manually after building
+the Recipes and attaching the matching pack:
+
+```bash
+RTC_POSTGRES_FEATURE_TESTS=1 .github/scripts/test-recipe.sh Data/postgreSqlDatabases/recipes/kubernetes/bicep
+RTC_TEST_PLATFORM=azure RTC_POSTGRES_FEATURE_TESTS=1 \
+  make test-recipe-pack-entries PLATFORM_GROUP=azure WORKSPACE=default ENVIRONMENT=default
+```
+
+The Azure command uses the existing capacity preflight and needs the Azure
+subscription, resource group, and credentials described below. It runs live
+pack entry tests, not offline checks. The normal application deletion and
+strict Azure inventory checks still apply. The nightly workflow uses
+checkout-built Recipes; it does not require the new public Recipe tag.
 
 Partial and malformed operator material must produce a failed/restarting certificate init container, a certificate-specific diagnostic, and no ready replicas in a fresh deployment. Tests verify the current Deployment generation and ReplicaSet/Pod ownership; a Pending Pod, image-pull error, or timeout is not certificate-failure evidence. Production retains the normal rollout/provider deadlines. The runner observes failures while deployment is in flight, repairs the test Secret, replaces only the failed Pod to reset backoff, and waits for the original operation to settle before cleanup or any recovery redeploy. It does not require `ProgressDeadlineExceeded` or a prompt Terraform CLI failure. Bicep reports resource submission rather than workload readiness, so its CLI success is never the readiness assertion.
 

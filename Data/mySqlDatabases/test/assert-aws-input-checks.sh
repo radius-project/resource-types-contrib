@@ -11,24 +11,48 @@ TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 RECIPE_PATH="$TEST_DIR/../recipes/aws/bicep/aws-rds-mysql.bicep"
 REGISTRY="${RECIPE_REGISTRY:-localhost:5000}"
 CLUSTER_REGISTRY="${RECIPE_CLUSTER_REGISTRY:-reciperegistry:5000}"
-NAME="mysql-aws-input-checks"
+# A name unique to this run, so cleanup can't remove anything it didn't create.
+NAME="mysql-aws-input-checks-$(openssl rand -hex 3)"
 CHECK_FAILED="Invalid Radius.Data/mySqlDatabases properties for Amazon RDS for MySQL"
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${NAME}-XXXXXX")"
+# Each flag is set once this run has created that resource, or tried to.
+created_namespace=false
+created_env=false
+created_pack=false
+deployed_app=false
 cleanup() {
-    rad app delete "$NAME" --yes >/dev/null 2>&1 || true
-    rad env delete "$NAME" --yes >/dev/null 2>&1 || true
-    rad resource delete Radius.Core/recipePacks "$NAME" --yes >/dev/null 2>&1 || true
-    kubectl delete namespace "$NAME" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    local status=$?
+    # Every deploy here fails, and Radius v0.63.0 and later delete an app with a
+    # failed Recipe deployment only with --force, which earlier versions lack.
+    # A delete that leaves the app or its database fails the test.
+    if [[ "$deployed_app" == true ]]; then
+        rad app delete "$NAME" --yes --force >/dev/null 2>&1 || rad app delete "$NAME" --yes >/dev/null 2>&1 || true
+        if rad app show "$NAME" >/dev/null 2>&1 || rad resource show Radius.Data/mySqlDatabases "$NAME" >/dev/null 2>&1; then
+            echo "Cleanup left application $NAME or its mySqlDatabases resource behind" >&2
+            status=1
+        fi
+    fi
+    if [[ "$created_env" == true ]]; then
+        rad env delete "$NAME" --yes >/dev/null 2>&1 || true
+    fi
+    if [[ "$created_pack" == true ]]; then
+        rad resource delete Radius.Core/recipePacks "$NAME" --yes >/dev/null 2>&1 || true
+    fi
+    if [[ "$created_namespace" == true ]]; then
+        kubectl delete namespace "$NAME" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    fi
     rm -rf "$WORK_DIR"
+    exit "$status"
 }
 trap cleanup EXIT
 
 cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "radius": "br:biceptypes.azurecr.io/radius:latest",
-    "aws": "br:biceptypes.azurecr.io/aws:latest"
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge",
+    "aws": "br:ghcr.io/radius-project/bicep-types-aws:edge"
   }
 }
 EOF
@@ -58,9 +82,15 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
 EOF
 
 kubectl create namespace "$NAME" >/dev/null
+created_namespace=true
 rad env create "$NAME" --kubernetes-namespace "$NAME"
+created_env=true
+created_pack=true
 rad deploy "$WORK_DIR/pack.bicep" --environment "$NAME"
 rad env update "$NAME" --recipe-packs "$NAME"
+# Every later step deploys the app. deploy runs in a command substitution, a
+# subshell, so a flag set there wouldn't reach cleanup.
+deployed_app=true
 
 # Deploys the app with the given values and prints the output. The deploy
 # always fails: either a check rejects a value, or AWS isn't configured.

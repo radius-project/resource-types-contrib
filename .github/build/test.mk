@@ -120,6 +120,7 @@ test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pa
 	@bash ./.github/scripts/tests/test-azure-lock-inventory.sh
 	@bash ./.github/scripts/tests/test-aci-quota-recovery.sh
 	@bash ./.github/scripts/tests/test-openai-isolation.sh
+	@bash ./.github/scripts/tests/test-openai-cleanup.sh
 	@./.github/scripts/tests/test-test-direct-module-recipe.sh
 	@./.github/scripts/tests/test-test-all-direct-module-recipes.sh
 	@./.github/scripts/tests/test-test-all-recipe-pack-entries.sh
@@ -135,6 +136,7 @@ test-recipe-platform-filter: ## Compare build and discovery platform filters usi
 .PHONY: test-openai-isolation
 test-openai-isolation: ## Check OpenAI test selection and isolated workflows without Azure
 	@bash ./.github/scripts/tests/test-openai-isolation.sh
+	@bash ./.github/scripts/tests/test-openai-cleanup.sh
 
 .PHONY: test-azure-secret-inputs
 test-azure-secret-inputs: ## Run Azure secret input tests in a temporary directory (requires Terraform 1.7+)
@@ -153,10 +155,28 @@ test-dapr-inputs: ## Check all Dapr Kubernetes Recipes with Bicep snapshots and 
 test-dapr-schema: ## Check Dapr schema rejection cases (requires tests/dapr-schema-requirements.txt)
 	@python ./.github/scripts/tests/test-dapr-schema.py
 
+.PHONY: test-objectstorage-contract
+test-objectstorage-contract: ## Check Blob snapshots, probe parity, and Secret/consumer helper fixtures
+	@node --test ./.github/scripts/tests/test-objectstorage.js
+	@bash ./.github/scripts/tests/test-objectstorage-secret.sh
+	@bash ./.github/scripts/tests/test-objectstorage-consumer.sh
+
+.PHONY: test-objectstorage-inputs
+test-objectstorage-inputs: ## Check Blob Terraform in a temporary module without packaging provider files
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-objectstorage-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp -R Storage/objectStorage/recipes/kubernetes/terraform/. "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" fmt -check -recursive; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color
+
 .PHONY: test-postgresql-settings
 test-postgresql-settings: ## Check PostgreSQL settings, Azure snapshots, and SQL initialization (requires Radius Bicep and Node)
 	@node --test ./.github/scripts/tests/test-postgresql-settings.js
 	@bash ./.github/scripts/tests/test-postgresql-init.sh
+	@bash ./.github/scripts/tests/test-postgresql-features.sh
 
 .PHONY: test-postgresql-inputs
 test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provider (requires Terraform 1.7+)
@@ -166,6 +186,21 @@ test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provi
 	cp -R Data/postgreSqlDatabases/recipes/kubernetes/terraform/. "$$test_dir/"; \
 	terraform -chdir="$$test_dir" init -backend=false -input=false; \
 	terraform -chdir="$$test_dir" test -no-color
+
+.PHONY: test-kafka-inputs
+test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out of Recipe archives (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-kafka-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp -R Messaging/kafka/recipes/kubernetes/terraform/. "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color -test-directory=contract-tests
+	@bash ./.github/scripts/tests/test-kafka-packaging.sh
+
+.PHONY: test-bicepconfig
+test-bicepconfig: ## Run offline Bicep extension configuration tests
+	@./.github/scripts/tests/test-update-bicepconfig.sh
 
 .PHONY: update-env-recipe-pack
 update-env-recipe-pack: ## Update environment with recipe pack ID (requires RECIPE_PACK_NAME and optionally RESOURCE_GROUP and ENVIRONMENT)
