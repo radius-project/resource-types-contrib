@@ -237,6 +237,8 @@ jobs:
           # AWS recipes wired by the aws-eks recipe pack.
           - name: Publish aws-eks search
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh search AI/search/recipes/aws/bicep/aws-opensearch.bicep
+          - name: Publish aws-eks mongodatabases
+            run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh mongodatabases Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep
           - name: Publish aws-eks mysqldatabases
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh mysqldatabases Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep
           - name: Publish aws-eks containers
