@@ -70,3 +70,11 @@ test('new default entries use recipe-owned prerequisites, not stored credentials
   }
   assert.doesNotMatch(pack, /\b(?:mongoPassword|objectStorageAccountKey|sqlServerAcceptEula)\b/);
 });
+
+test('container image defaults are literal so the Radius embedded loader can read them', () => {
+  const entry = entries.find(candidate => candidate[1] === 'Radius.Compute/containerImages');
+  assert.ok(entry, 'Missing Radius.Compute/containerImages');
+  assert.match(entry[2], /registry: 'localhost:31500'/);
+  assert.match(entry[2], /registrySecretName: ''/);
+  assert.doesNotMatch(pack, /^param\s|\$\{/m);
+});

@@ -17,6 +17,14 @@ resource kubernetesRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/containers:latest'
       }
+      'Radius.Compute/containerImages': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/containerimages:latest'
+        parameters: {
+          registry: 'localhost:31500'
+          registrySecretName: ''
+        }
+      }
       'Radius.Compute/persistentVolumes': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/persistentvolumes:latest'

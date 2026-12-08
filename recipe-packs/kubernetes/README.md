@@ -17,6 +17,7 @@ Kube-recipes tagged `:edge` are rebuilt on every push to `main`. `:latest` and t
 | Resource Type | Kind | Source |
 | --- | --- | --- |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/kube-recipes/containers:latest` |
+| `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages:latest` |
 | `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/kube-recipes/persistentvolumes:latest` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes:latest` |
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets:latest` |
@@ -36,6 +37,8 @@ In Radius 0.61 and earlier, `rad init` and `rad env create` target `Radius.Core`
 ## Service prerequisites
 
 These are development services, not managed production services. Check each Recipe's README before use. Kafka uses a single broker with plaintext transport. Object storage uses the Azurite Blob emulator over HTTP, not an S3 endpoint or the full Azure Storage service. Persistent services need a suitable storage provisioner and enough capacity. Deploying the pack registers recipes only; it does not create their workloads, credentials, or volumes.
+
+Container image builds use the literal registry default `localhost:31500` and no credentials. This needs a Radius installation with BuildKit and the matching in-cluster registry enabled; the pack does not create either service. For another registry, set the Environment's `Radius.Compute/containerImages` recipe parameters `registry` and `registrySecretName` explicitly. Store only the existing Secret name, never its credentials. The literal pack defaults let Radius embed the pack without evaluating ARM expressions.
 
 ### Operator-owned credentials
 
@@ -100,11 +103,11 @@ Before deploying or releasing this pack, confirm every referenced Recipe is publ
 RECIPE_PACK=kubernetes bash .github/scripts/release/verify-recipe-pack-sources.sh
 ```
 
-Kafka (#514), RabbitMQ (#513), and Azurite Blob object storage (#517) are now on `main`. Kafka and Blob still need the publication inputs added by this pack change. The MySQL Terraform pair (#512), MongoDB (#516), SQL Server (#515), and containerImages pack wiring (#359) remain prerequisites. This branch must not replace their reviewed recipe implementations with earlier copies. The exact 13-type coverage check stays strict: until #359 lands, this template has 12 entries and the check fails on the missing containerImages entry.
+Kafka (#514), RabbitMQ (#513), and Azurite Blob object storage (#517) are on `main`. The pack includes all 13 supported non-AI types, including the checked-in containerImages recipe with literal registry settings. Kafka and Blob still need the publication inputs added by this pack change. MySQL (#512), MongoDB (#516), and SQL Server (#515) remain open at this update. Their latest reviewed recipes are the expected integration baseline, not a claim that those PRs have merged. They must be present in the selected source revision before deployment or release; their implementations are not copied into this PR.
 
-The four new Recipe sources are `mongodatabases`, `sqlserverdatabases`, `kafka`, and `objectstorage`. On the latest anonymous source check, all four `:latest` aliases were unavailable; the eight other aliases in this template resolved. Merged source code alone does not make an artifact available. A push to `main` publishes commit and `:edge` tags, not `:latest`. Stable publication must follow the [Recipe publication lifecycle](../README.md#release-readiness); a pack release or namespace release alone does not advance `:latest`. Repeat the source check before use or release. Verify that MongoDB and objectStorage artifacts include the existing-Secret contract, not an earlier raw-credential input.
+The four new Recipe sources are `mongodatabases`, `sqlserverdatabases`, `kafka`, and `objectstorage`. Merged source code alone does not make an artifact available. A push to `main` publishes commit and `:edge` tags, not `:latest`. Stable publication must follow the [Recipe publication lifecycle](../README.md#release-readiness); a pack release or namespace release alone does not advance `:latest`. Repeat the source check before use or release. Verify that MongoDB and objectStorage artifacts include the existing-Secret contract, not an earlier raw-credential input.
 
-The current template uses literal recipe definitions, as required by the Radius embedded-pack loader. The proposed containerImages wiring in #359 still needs a compatible literal configuration: its Bicep parameter references compile to ARM expressions, which the loader does not evaluate. Recheck that constraint when integrating #359. Blob storage remains the default here; an S3 pack is a separate choice, not a replacement for the Blob source.
+The current template uses literal recipe definitions, as required by the Radius embedded-pack loader. It does not include the configurable Bicep parameter expressions proposed in #359. Blob storage remains the default here; an S3 pack is a separate choice, not a replacement for the Blob source.
 
 ## Prerequisite: `bicepconfig.json`
 
