@@ -12,6 +12,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | --- | --- | --- |
 | `Radius.Data/mongoDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mongodatabases` (Amazon DocumentDB) |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
+| `Radius.Data/postgreSqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/postgresqldatabases` (Amazon RDS for PostgreSQL) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
 | `Radius.Storage/objectStorage` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/objectstorage` (Amazon S3 bucket) |
 | `Radius.AI/models` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/models` (Amazon Bedrock model, no AWS resource) |
@@ -21,15 +22,16 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
+The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
 | Parameter | Description |
 | --- | --- |
 | `eksClusterName` | Name of the EKS cluster that runs the application. AWS Recipes attach their services to the cluster security group; see [Network access](#network-access) for what the workload needs. |
-| `subnetIds` | Comma-separated subnet IDs for AWS Recipes that need a subnet group, for example `subnet-0abc,subnet-0def`. Use subnets in the cluster VPC that span at least two Availability Zones; private subnets are recommended. A JSON array string is also accepted. |
+| `subnetIds` | Comma-separated subnet IDs in the cluster VPC for the AWS Recipes, for example `subnet-0abc,subnet-0def`. Use subnets that span at least two Availability Zones, with at most one subnet per zone; private subnets are recommended. A JSON array string is also accepted. |
 | `mySqlAllocatedStorage` | Storage in GiB for every `Radius.Data/mySqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described in [Requirements and limitations](#requirements-and-limitations). |
+| `postgreSqlAllocatedStorage` | Storage in GiB for every `Radius.Data/postgreSqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described for [PostgreSQL](#postgresql-requirements-and-limitations). |
 | `routesGatewayName` | Name of the existing Kubernetes Gateway resource that `Radius.Compute/routes` attach to. |
 | `routesGatewayNamespace` | Namespace of the Gateway resource for `Radius.Compute/routes`. Defaults to `default`. |
 | `containerImagesRegistry` | Registry path (e.g. `ghcr.io/my-org`) that `Radius.Compute/containerImages` pushes built images to. |
@@ -191,6 +193,43 @@ The broker joins the **EKS cluster security group** and gets no other security g
 - The queue Pod has the broker's management URL. If the broker is deleted outside Radius and a deploy creates a new one, the next deploys fail because Kubernetes can't change the Pod. Delete the Pod and deploy again.
 - The first broker in an AWS account creates the [Amazon MQ service-linked role](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/using-service-linked-roles.html) `AWSServiceRoleForAmazonMQ`. The credentials Radius uses for AWS need `iam:CreateServiceLinkedRole` for `mq.amazonaws.com` until the role exists. With that permission, the first deploy succeeds: Amazon MQ creates the role and then the broker in the same request. The credentials also need to manage Amazon MQ brokers and to create and delete the broker's network interfaces and VPC endpoint, and to describe the EKS cluster.
 - In a test, creating a broker took about 10 minutes and deleting it took about 2.
+
+## PostgreSQL on Amazon RDS
+
+The `Radius.Data/postgreSqlDatabases` Recipe, [`aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), creates a DB subnet group from `subnetIds`, a DB parameter group, and a single-AZ, encrypted, non-public RDS for PostgreSQL 16 instance with `gp3` storage. `size` `S` uses `db.t3.micro`, and `M` and `L` use `db.m5.large`, like the burstable and general-purpose tiers of the Azure Recipe. The storage size is `postgreSqlAllocatedStorage`, 20 GiB by default. It returns `host`, `port` (`5432`), and `database`, the same values as the Kubernetes and Azure Recipes.
+
+Resource names are `postgresql-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). The parameter group name ends with the major version, `postgresql-<hash>-16`. Changing `eksClusterName` or the Environment's Kubernetes namespace changes the names, so the next deploy creates an empty database, and Radius v0.63.0 and later delete the old one. RDS keeps a final snapshot of it. Move the data before you change either one.
+
+### PostgreSQL network access
+
+The DB instance joins the EKS cluster security group, like MySQL, and RDS listens only on port 5432.
+
+**Prerequisite:** every pod that connects to the database needs to reach the instance on TCP 5432. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows TCP 5432 from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach port 5432, the deploy still succeeds and the application fails when it connects.
+
+### PostgreSQL settings
+
+- `tls` maps to `rds.force_ssl` in the parameter group: `required` sets `1`, and `optional` sets `0`. Clients that verify the server certificate need the [RDS CA bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html).
+- `serverSettings` go to the parameter group as they are. The Recipe ignores `rds.force_ssl` and `port` there, without regard to case, as the Azure Recipe ignores its TLS and port settings. A name or value RDS doesn't accept fails the deploy when RDS creates or updates the parameter group, which can be after the subnet group exists. RDS applies a static parameter, such as `shared_preload_libraries`, only when the DB instance restarts, and the Recipe doesn't restart it. A new DB instance starts with every setting.
+- `extensions` changes nothing in AWS. RDS lets the administrator create the [extensions it supports](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html), so the application creates each one in its database, as on Azure. An extension that must be preloaded, such as `pg_cron`, also needs `shared_preload_libraries` in `serverSettings` when the DB instance is created. That value replaces the RDS default, so keep `pg_stat_statements` in it.
+- `initSql` isn't supported. A nonempty value fails the deploy before the Recipe creates any AWS resource. Run the SQL from the application.
+
+### PostgreSQL requirements and limitations
+
+- `database`, `username`, and `password` must meet the RDS for PostgreSQL rules. The Recipe checks them before it creates any AWS resource, and a failed check lists every invalid value:
+  - `database` and `username`: 1 to 63 characters. Both start with a letter, contain only letters, digits, and underscores, and can't be a word RDS reserves, in any case. RDS reserves most PostgreSQL keywords, such as `select`, `user`, and `system`, and `admin`, `public`, `template0`, `rdsadmin`, and other RDS role names. Keywords added in recent PostgreSQL versions, such as `json`, are allowed. A `username` also can't start with a lowercase `pg_`.
+  - RDS accepts letters outside ASCII, such as `é`, and rejects other characters outside ASCII, such as `€`. The Recipe can't tell them apart, so it leaves them to RDS. RDS rejects such a value after the Recipe creates the subnet group and parameter group, and `rad app delete` leaves both groups.
+  - `password`: 8 to 128 printable ASCII characters, without `/`, `"`, `@`, or spaces.
+- The PostgreSQL major version is 16, the same as the Azure and Kubernetes Recipes.
+- AWS can't change `database` or `username` after the DB instance exists (`DBName` and `MasterUsername` are create-only), so keep both the same. A deploy with a new value fails with Cloud Control's `NotUpdatableException`, and the Recipe doesn't replace the instance. For another database or an app login, create it from the app with the master login, or move the data to a new `postgreSqlDatabases` resource.
+- Storage that grows outside Radius blocks every later deploy, the same way as for MySQL. Follow the [MySQL steps](#requirements-and-limitations) with `postgreSqlAllocatedStorage` and the `postgresql-<hash>` DB instances.
+- The credentials Radius uses for AWS need permission to manage RDS instances, subnet groups, and parameter groups, to describe the EKS cluster, and `rds:CreateDBSnapshot`, for the same reason as for MySQL.
+- The first RDS DB instance in an account needs the `AWSServiceRoleForRDS` service-linked role. [AWS says](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAM.ServiceLinkedRoles.html) RDS creates it when you create a DB instance, and the credentials Radius Canvas grants allow that. This wasn't tested in an account without the role. If the first deploy in a new account fails with an error about the service-linked role, deploy again, or create the role first with `aws iam create-service-linked-role --aws-service-name rds.amazonaws.com`.
+- Delete keeps a final snapshot, named `rds-snapshot-<random>`, with the instance's `radapp.io/*` tags. AWS bills its storage until you delete it. To find it, run `aws rds describe-db-snapshots --db-instance-identifier postgresql-<hash> --snapshot-type manual`.
+- Radius v0.62.0 and earlier copy the `password` into deployment operation results, as described for MySQL ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)).
+
+### PostgreSQL testing
+
+Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/postgreSqlDatabases/test/assert-aws-recipe.sh`. The rules were measured with 1,041 `CreateDBInstance` calls that couldn't create an instance, listed in the pull request. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 12 minutes, a pod connecting with TLS to `database` while plaintext was refused, `serverSettings` applied, the app creating `pg_trgm`, `tls: optional` allowing plaintext, and an unchanged redeploy that made only read calls to AWS. Delete took 9 minutes and left only the final snapshot.
 
 ## AWS credentials for containers
 
