@@ -382,11 +382,17 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         kind: 'terraform'
         source: 'git::https://github.com/example/contrib.git//Data/sqlServerDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
       }
+      'Radius.Data/mongoDatabases': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Data/mongoDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
     }
   }
 }
 EOF
 touch "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
+mkdir -p "$FIXTURE_ROOT/Data/mongoDatabases/test"
+touch "$FIXTURE_ROOT/Data/mongoDatabases/test/app.bicep"
 : >"$CALL_LOG"
 output="$(run_driver kubernetes kubernetes-ws kubernetes-env)" ||
     fail "Terraform pack must run without accepting the SQL Server license"
@@ -394,11 +400,46 @@ grep -q '^test-recipe-pack-entry.sh Data/postgreSqlDatabases kubernetes-ws kuber
     fail "Terraform pack must select the Terraform PostgreSQL lifecycle"
 grep -q '^test-recipe-pack-entry.sh Data/postgreSqlDatabases kubernetes-ws kubernetes-env verify-postgresql-transport bicep$' "$CALL_LOG" ||
     fail "default pack must keep the Bicep PostgreSQL lifecycle"
+grep -q '^test-recipe-pack-entry.sh Data/mongoDatabases kubernetes-ws kubernetes-env verify-mongodb-credentials terraform$' "$CALL_LOG" ||
+    fail "Terraform pack must select the MongoDB Terraform credential lifecycle"
 grep -q 'SKIPPED: Data/sqlServerDatabases.*explicit operator acceptance' <<<"$output" ||
     fail "SQL Server must have an explicit consent skip"
 if grep -q '^test-recipe-pack-entry.sh Data/sqlServerDatabases' "$CALL_LOG"; then
     fail "unattended tests must not deploy SQL Server"
 fi
+
+# Exercise the real dispatcher without cluster access or a copied Recipe helper.
+mkdir -p "$TEST_ROOT/entry-scripts"
+cp "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" "$TEST_ROOT/entry-scripts/"
+cat >"$TEST_ROOT/entry-scripts/lib-recipe-test.sh" <<'EOF'
+rtc_ensure_workspace_context() { :; }
+rtc_resolve_environment_path() { printf '/environment\tisolated\n'; }
+rtc_deploy_and_assert_test_app() { echo "unexpected generic deployment" >&2; return 99; }
+EOF
+cat >"$FIXTURE_ROOT/Data/mongoDatabases/test/test-kubernetes.sh" <<'EOF'
+#!/bin/bash
+echo "mongo-lifecycle $*" >>"$CALL_LOG"
+exit "${LIFECYCLE_STATUS:-0}"
+EOF
+run_mongo_entry() {
+    (cd "$FIXTURE_ROOT" && bash "$TEST_ROOT/entry-scripts/test-recipe-pack-entry.sh" \
+        Data/mongoDatabases kubernetes-ws kubernetes-env verify-mongodb-credentials terraform)
+}
+: >"$CALL_LOG"
+run_mongo_entry >/dev/null || fail "MongoDB lifecycle dispatch must succeed"
+grep -qx 'mongo-lifecycle kubernetes-ws kubernetes-env terraform' "$CALL_LOG" ||
+    fail "MongoDB lifecycle must receive the Terraform engine"
+if LIFECYCLE_STATUS=42 run_mongo_entry >/dev/null 2>&1; then
+    fail "MongoDB lifecycle failure must not pass"
+else
+    [[ "$?" -eq 42 ]] || fail "MongoDB lifecycle status must be preserved"
+fi
+rm "$FIXTURE_ROOT/Data/mongoDatabases/test/test-kubernetes.sh"
+if run_mongo_entry >"$TEST_ROOT/missing-mongo" 2>&1; then
+    fail "missing MongoDB lifecycle must not fall back to a generic pass"
+fi
+grep -q 'merge the matching Recipe test sources first' "$TEST_ROOT/missing-mongo" ||
+    fail "missing MongoDB lifecycle must explain its prerequisite"
 rm "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform/kubernetes-terraform.bicep"
 rmdir "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform"
 rm "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"

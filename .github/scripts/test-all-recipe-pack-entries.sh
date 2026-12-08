@@ -187,6 +187,8 @@ for pack_id in "${packs[@]}"; do
                 mysql_test_mode="verify-transport"
             fi
             test_args+=("$mysql_test_mode")
+        elif [[ "$resource_type_dir" == "Data/mongoDatabases" && "$pack_id" == kubernetes-terraform ]]; then
+            test_args+=("verify-mongodb-credentials" terraform)
         elif [[ "$resource_type_dir" == "Data/postgreSqlDatabases" && "$platform_group" == kubernetes ]]; then
             if [[ -f "$resource_type_dir/test/test-kubernetes.sh" ]]; then
                 recipe_kind=bicep

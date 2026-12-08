@@ -106,18 +106,21 @@ There is no Terraform publication service in this change.
 | `Radius.Security/secrets` | `Security/secrets/recipes/kubernetes/terraform` | Main pin |
 | `Radius.Data/postgreSqlDatabases` | `Data/postgreSqlDatabases/recipes/kubernetes/terraform` | Main pin |
 | `Radius.Data/redisCaches` | `Data/redisCaches/recipes/kubernetes/terraform` | Main pin |
-| `Radius.Data/mySqlDatabases` | `Data/mySqlDatabases/recipes/kubernetes/terraform` | [#512](https://github.com/radius-project/resource-types-contrib/pull/512): `bee1a01b755ea02af6d19fb24ed4f054cda37202` |
-| `Radius.Messaging/rabbitMQ` | `Messaging/rabbitMQ/recipes/kubernetes/terraform` | [#513](https://github.com/radius-project/resource-types-contrib/pull/513): `04cc3f27d93553c2a48c4f051552e29eafd1981e` |
-| `Radius.Messaging/kafka` | `Messaging/kafka/recipes/kubernetes/terraform` | [#514](https://github.com/radius-project/resource-types-contrib/pull/514): `d2df0b83e651a5077499b6574475645e67a22c9e` |
-| `Radius.Data/sqlServerDatabases` | `Data/sqlServerDatabases/recipes/kubernetes/terraform` | [#515](https://github.com/radius-project/resource-types-contrib/pull/515): `b5f560f348228f88ed4d1ca2f0029558bcfbb161` |
-| `Radius.Data/mongoDatabases` | `Data/mongoDatabases/recipes/kubernetes/terraform` | [#516](https://github.com/radius-project/resource-types-contrib/pull/516): `b3d0c1a72d03ebaa5050aa7906030ebccf3d4f00` |
-| `Radius.Storage/objectStorage` | `Storage/objectStorage/recipes/kubernetes/terraform` | [#517](https://github.com/radius-project/resource-types-contrib/pull/517): `252c987a7464f964afae2a04001b3c07346b2d0c` |
+| `Radius.Data/mySqlDatabases` | `Data/mySqlDatabases/recipes/kubernetes/terraform` | [#512](https://github.com/radius-project/resource-types-contrib/pull/512): `65458052230283d32ebeeae273db73b586501fce` |
+| `Radius.Messaging/rabbitMQ` | `Messaging/rabbitMQ/recipes/kubernetes/terraform` | Main pin (merged #513) |
+| `Radius.Messaging/kafka` | `Messaging/kafka/recipes/kubernetes/terraform` | Main pin (merged #514) |
+| `Radius.Data/sqlServerDatabases` | `Data/sqlServerDatabases/recipes/kubernetes/terraform` | [#515](https://github.com/radius-project/resource-types-contrib/pull/515): `1f7364d24e7f244a5ae83a00855b7e2834098728` |
+| `Radius.Data/mongoDatabases` | `Data/mongoDatabases/recipes/kubernetes/terraform` | [#516](https://github.com/radius-project/resource-types-contrib/pull/516): `afc04a6719dd580f0d180929f50cd9ed992f2c4d` |
+| `Radius.Storage/objectStorage` | `Storage/objectStorage/recipes/kubernetes/terraform` | Main pin (merged #517) |
 
-The main pin is `c559e26e73e1964421e8b9b9c0a551dd47ce3372`.
-The six prerequisite PRs were open when these pins were selected. Their code
-is fetched from those commits, not from main. Do not treat this pack as a
-stable release until those Recipes are reviewed and merged and the pins
-are updated and checked. A merge does not update the pins automatically.
+The main pin is `4f47be7b71946da3fa883460dc029203cc2f618f`.
+The three database PRs (#512, #515, and #516) were still open when these pins
+were refreshed on 2026-12-08. Their code is fetched from the listed commits,
+not from main. This pack assumes they will merge; it does not mark them as
+merged. Register their matching Resource Type schemas before deployment.
+Do not treat this pack as a stable release until those Recipes are reviewed
+and merged and the final pins are checked. A merge does not update the pins
+automatically.
 The pack is independent of the proposed default-pack changes in
 [#518](https://github.com/radius-project/resource-types-contrib/pull/518) and
 does not change another author's work in [#359](https://github.com/radius-project/resource-types-contrib/pull/359).
@@ -127,7 +130,8 @@ not run `initSql`. That fix is tracked in
 [#534](https://github.com/radius-project/resource-types-contrib/pull/534).
 Do not use this pin when application setup depends on that feature. MongoDB,
 Kafka, RabbitMQ, SQL Server, and Azurite retain their individual development
-limits. Read the README at each pinned revision before use.
+limits. Object storage uses the merged Azurite Blob Recipe, not the independent
+AWS S3 Recipe. Read the README at each pinned revision before use.
 
 ## Checks and deployment tests
 
@@ -177,6 +181,16 @@ Terraform test mode, which does not claim `initSql` coverage. SQL Server is
 skipped without operator consent, and image builds retain the shared
 registry-test exclusion tracked in #398. No live deployment is implied by
 successful static checks or module downloads.
+
+Deployment tests also need the matching shared applications and helpers from
+the three database PRs after they merge. The pack does not copy their test or
+Recipe code. MongoDB pack entries pass `terraform` to the authenticated
+write/read lifecycle; this uses state-backed credentials and does not create
+the Bicep input Secret. A missing MongoDB helper is an error, not a generic
+test pass. Until the matching sources are present, static validation and
+module downloads do not prove that these deployment tests work. The current
+MySQL pack-entry selection remains connection-only; it does not claim
+transport-policy coverage.
 
 Both outer test drivers count entry exit code `77` as skipped, not tested or
 failed, and continue with other entries. If every selected test is skipped

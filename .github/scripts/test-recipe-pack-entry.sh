@@ -86,7 +86,14 @@ if [[ -n "${AZURE_RESOURCE_GROUP:-}" ]]; then
     export RTC_AZURE_LOCK_GUARD=1
 fi
 
-if [[ "$RESOURCE_TYPE" == "Radius.Data/postgreSqlDatabases" && "$TEST_MODE" == "verify-postgresql-transport" ]]; then
+if [[ "$RESOURCE_TYPE" == "Radius.Data/mongoDatabases" && "$TEST_MODE" == "verify-mongodb-credentials" ]]; then
+    if [[ ! -f "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" ]]; then
+        echo "Error: MongoDB credential lifecycle is not available; merge the matching Recipe test sources first." >&2
+        exit 1
+    fi
+    exec bash "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" \
+        "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" "$RECIPE_KIND"
+elif [[ "$RESOURCE_TYPE" == "Radius.Data/postgreSqlDatabases" && "$TEST_MODE" == "verify-postgresql-transport" ]]; then
     if [[ ! -f "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" ]]; then
         echo "Error: Requested PostgreSQL transport lifecycle is not available in these pinned sources." >&2
         exit 1
