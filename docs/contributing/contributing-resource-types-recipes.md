@@ -421,6 +421,14 @@ Some AWS services, such as Amazon S3 and Amazon SQS, authorize apps with IAM cre
 
 When a container connects to the resource, the `aws-eks` containers Recipe adds these statements to the container's IAM role. The role's permissions boundary, set by the platform engineer, caps what they can grant. The Kubernetes Bicep containers Recipe doesn't turn `awsIamPolicy` into an environment variable. For the role and its limits, see [AWS credentials for containers](../../recipe-packs/aws-eks/README.md#aws-credentials-for-containers).
 
+### AWS permissions for Radius Canvas deployments
+
+Radius Canvas deploys AWS Recipes with a deploy role that has PowerUser-style access limited to the environment's region, and no IAM administration. The policy is `buildAwsEnvironmentPermissionPolicy` in `packages/core/src/platforms/aws-identity.ts` in [radius-project/ai-extensions](https://github.com/radius-project/ai-extensions).
+
+The role can create service-linked roles only for Amazon RDS (which Amazon DocumentDB also uses), Amazon ElastiCache, Amazon OpenSearch Service, and, after [radius-project/ai-extensions#1370](https://github.com/radius-project/ai-extensions/pull/1370), Amazon MQ. If your Recipe's service creates another service-linked role on first use, or calls a global endpoint that the region limit blocks, such as Amazon Route 53, Canvas deploys fail until the policy allows it.
+
+Open an issue or pull request in radius-project/ai-extensions alongside your Recipe, and state the permission in the Recipe Pack README, as the [Amazon MQ section](../../recipe-packs/aws-eks/README.md#rabbitmq-requirements-and-limitations) does. That pull request is an example.
+
 ## Testing Your Contribution
 
 After creating your Resource Type and Recipes, test them locally using the provided `make` commands.

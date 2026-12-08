@@ -37,6 +37,14 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'aws-eks'
   properties: {
     recipes: {
+      'Radius.Data/mongoDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/mongodatabases:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+        }
+      }
       'Radius.Data/mySqlDatabases': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/aws-eks-recipes/mysqldatabases:latest'
@@ -75,6 +83,14 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         source: 'ghcr.io/radius-project/aws-eks-recipes/models:latest'
         parameters: {
           bedrockModelId: modelsBedrockModelId
+        }
+      }
+      'Radius.Messaging/rabbitMQ': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/rabbitmq:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
         }
       }
       'Radius.Compute/persistentVolumes': {
