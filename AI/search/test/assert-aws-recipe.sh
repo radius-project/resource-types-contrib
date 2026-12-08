@@ -112,7 +112,7 @@ jq -e --arg arn "$arn" '
   .EBSOptions == {EBSEnabled: true, VolumeType: "gp3", VolumeSize: 10} and
   .VPCOptions.SubnetIds == ["subnet-0abc"] and (.VPCOptions.SecurityGroupIds | length) == 1 and
   .EncryptionAtRestOptions.Enabled == true and .NodeToNodeEncryptionOptions.Enabled == true and
-  .DomainEndpointOptions.EnforceHTTPS == true and
+  .DomainEndpointOptions == {EnforceHTTPS: true, TLSSecurityPolicy: "Policy-Min-TLS-1-2-PFS-2023-10"} and
   (has("AdvancedSecurityOptions") | not) and
   .AccessPolicies == {Version: "2012-10-17", Statement: [{Effect: "Allow", Principal: {AWS: "arn:aws:iam::123456789012:root"}, Action: "es:ESHttp*", Resource: ($arn + "/*")}]} and
   ([.Tags[].Key] | sort) == ["radapp.io/application", "radapp.io/environment", "radapp.io/resource"]
@@ -136,6 +136,11 @@ jq -e --arg arn "$arn" --arg endpoint "$endpoint" '
 out="$(snapshot cluster-a ns-a "$ID" subnet-0abc 25)" || fail "volumeSize 25 failed: $out"
 jq -e '."AWS.OpenSearchService/Domain".properties.EBSOptions.VolumeSize == 25' <<<"$out" >/dev/null ||
     fail "volumeSize must set the EBS volume size"
+for volume in 9 101; do
+    if snapshot cluster-a ns-a "$ID" subnet-0abc "$volume" >/dev/null; then
+        fail "the Recipe must reject volumeSize $volume"
+    fi
+done
 
 # An empty subnet list fails before any AWS resource.
 if output="$(snapshot cluster-a ns-a "$ID" ' , ')"; then
@@ -174,6 +179,11 @@ pack_volume() {
 [[ "$(pack_volume 25)" == 25 ]] || fail "the aws-eks pack must pass searchVolumeSize as volumeSize"
 if pack_volume 9 >/dev/null; then
     fail "the aws-eks pack must reject searchVolumeSize below 10"
+fi
+[[ "$(pack_volume 100)" == 100 ]] || fail "the aws-eks pack must accept searchVolumeSize 100"
+# t3.small.search takes at most 100 GiB of gp3.
+if pack_volume 101 >/dev/null; then
+    fail "the aws-eks pack must reject searchVolumeSize above 100"
 fi
 
 echo "AWS Search Recipe contract test passed"

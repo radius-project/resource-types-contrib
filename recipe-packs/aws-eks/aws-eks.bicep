@@ -26,8 +26,9 @@ param containerImagesRegistrySecretName string = ''
 @minLength(1)
 param appPermissionsBoundaryArn string
 
-@description('EBS volume size in GiB for every Radius.AI/search OpenSearch Service domain. Each deploy sets the domain to this size, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
+@description('EBS volume size in GiB for every Radius.AI/search OpenSearch Service domain, from 10 to 100, the gp3 range for t3.small.search. Each deploy sets the domain to this size, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
 @minValue(10)
+@maxValue(100)
 param searchVolumeSize int = 10
 
 @description('Amazon Bedrock model ID or inference profile ID that every Radius.AI/models resource uses, such as global.amazon.nova-2-lite-v1:0. See recipe-packs/aws-eks/README.md.')

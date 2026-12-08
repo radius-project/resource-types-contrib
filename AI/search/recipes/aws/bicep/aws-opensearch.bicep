@@ -13,8 +13,9 @@ param eksClusterName string
 @description('Subnet IDs in the EKS cluster VPC, comma-separated (subnet-0abc,subnet-0def) or as a JSON array. The single-node domain uses the first one.')
 param subnetIds string
 
-@description('EBS volume size in GiB for the domain\'s node. 10 GiB is the minimum for t3.small.search.')
+@description('EBS volume size in GiB for the domain\'s node. t3.small.search takes 10 to 100 GiB of gp3.')
 @minValue(10)
+@maxValue(100)
 param volumeSize int = 10
 
 var account = context.aws.account
@@ -114,7 +115,8 @@ resource domain 'AWS.OpenSearchService/Domain@default' = {
     }
     DomainEndpointOptions: {
       EnforceHTTPS: true
-      TLSSecurityPolicy: 'Policy-Min-TLS-1-2-2019-07'
+      // TLS 1.2 and 1.3, with forward secrecy.
+      TLSSecurityPolicy: 'Policy-Min-TLS-1-2-PFS-2023-10'
     }
     // The AWS types model this free-form policy document as a closed object.
     AccessPolicies: any({
