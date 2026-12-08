@@ -135,7 +135,8 @@ The DB instance joins the EKS cluster security group, like MySQL, and RDS listen
 ### PostgreSQL requirements and limitations
 
 - `database`, `username`, and `password` must meet the RDS for PostgreSQL rules. The Recipe checks them before it creates any AWS resource, and a failed check lists every invalid value:
-  - `database` and `username`: 1 to 63 characters. Both start with an ASCII letter, contain only ASCII letters, digits, and underscores, and can't be a word RDS reserves, in any case. RDS reserves most PostgreSQL keywords, such as `select`, `user`, and `system`, and `admin`, `public`, `template0`, `rdsadmin`, and other RDS role names. Keywords added in recent PostgreSQL versions, such as `json`, are allowed. A `username` also can't start with `pg_`.
+  - `database` and `username`: 1 to 63 characters. Both start with a letter, contain only letters, digits, and underscores, and can't be a word RDS reserves, in any case. RDS reserves most PostgreSQL keywords, such as `select`, `user`, and `system`, and `admin`, `public`, `template0`, `rdsadmin`, and other RDS role names. Keywords added in recent PostgreSQL versions, such as `json`, are allowed. A `username` also can't start with a lowercase `pg_`.
+  - RDS accepts letters outside ASCII, such as `é`, and rejects other characters outside ASCII, such as `€`. The Recipe can't tell them apart, so it leaves them to RDS. RDS rejects such a value after the Recipe creates the subnet group and parameter group, and `rad app delete` leaves both groups.
   - `password`: 8 to 128 printable ASCII characters, without `/`, `"`, `@`, or spaces.
 - The PostgreSQL major version is 16, the same as the Azure and Kubernetes Recipes.
 - AWS can't change `database` or `username` after the DB instance exists (`DBName` and `MasterUsername` are create-only), so keep both the same. A deploy with a new value fails with Cloud Control's `NotUpdatableException`, and the Recipe doesn't replace the instance. For another database or an app login, create it from the app with the master login, or move the data to a new `postgreSqlDatabases` resource.
@@ -146,7 +147,7 @@ The DB instance joins the EKS cluster security group, like MySQL, and RDS listen
 
 ### PostgreSQL testing
 
-Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/postgreSqlDatabases/test/assert-aws-recipe.sh`. The reserved words were measured with `CreateDBInstance`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 12 minutes, a pod connecting with TLS to `database` while plaintext was refused, `serverSettings` applied, the app creating `pg_trgm`, `tls: optional` allowing plaintext, and an unchanged redeploy that made only read calls to AWS. Delete took 9 minutes and left only the final snapshot.
+Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/postgreSqlDatabases/test/assert-aws-recipe.sh`. The rules were measured with 1,041 `CreateDBInstance` calls that couldn't create an instance, listed in the pull request. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 12 minutes, a pod connecting with TLS to `database` while plaintext was refused, `serverSettings` applied, the app creating `pg_trgm`, `tls: optional` allowing plaintext, and an unchanged redeploy that made only read calls to AWS. Delete took 9 minutes and left only the final snapshot.
 
 ## AWS credentials for containers
 

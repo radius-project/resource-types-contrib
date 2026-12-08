@@ -56,11 +56,15 @@ var subnetIdList = filter(
 // CreateDBInstance against RDS for PostgreSQL 16, from the PostgreSQL 16
 // keywords and RDS role names. RDS rejects the same words for the database
 // name and the username, in any case, and only a username that starts with a
-// lowercase `pg_`.
+// lowercase `pg_`. RDS also accepts letters outside ASCII, such as `é`, and
+// rejects other characters outside ASCII, such as `€`. Bicep can't tell them
+// apart, so the checks apply only to ASCII characters and leave the others to
+// RDS.
 //////////////////////////////////////////
 
 var letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 var identifierCharacters = '${letters}0123456789_'
+var asciiCharacters = '\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\t\n\u{B}\u{C}\r\u{E}\u{F}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1A}\u{1B}\u{1C}\u{1D}\u{1E}\u{1F} !"#$%&\'()*+,-./0123456789:;<=>?@${letters}[\\]^_`{|}~\u{7F}'
 // Printable ASCII except `/`, `@`, `"`, and space.
 var passwordCharacters = '!#$%&\'()*+,-.0123456789:;<=>?${letters}[\\]^_`{|}~'
 
@@ -104,14 +108,16 @@ var rdsReservedWords = filter(split(replace(replace('''
   xmlnamespaces xmlparse xmlpi xmlroot xmlserialize xmltable year yes zone
 ''', '\r', ''), '\n', ' '), ' '), word => !empty(word))
 
-var databaseValid = length(database) >= 1 && length(database) <= 63 && contains(letters, substring(database, 0, min(length(database), 1))) && empty(filter(range(0, length(database)), i => !contains(identifierCharacters, substring(database, i, 1))))
-var usernameValid = length(username) >= 1 && length(username) <= 63 && contains(letters, substring(username, 0, min(length(username), 1))) && empty(filter(range(0, length(username)), i => !contains(identifierCharacters, substring(username, i, 1))))
+// An identifier starts with a letter and has only letters, digits, and
+// underscores. A character outside ASCII passes, for RDS to check.
+var databaseValid = length(database) >= 1 && length(database) <= 63 && (contains(letters, substring(database, 0, min(length(database), 1))) || !contains(asciiCharacters, substring(database, 0, min(length(database), 1)))) && empty(filter(range(0, length(database)), i => contains(asciiCharacters, substring(database, i, 1)) && !contains(identifierCharacters, substring(database, i, 1))))
+var usernameValid = length(username) >= 1 && length(username) <= 63 && (contains(letters, substring(username, 0, min(length(username), 1))) || !contains(asciiCharacters, substring(username, 0, min(length(username), 1)))) && empty(filter(range(0, length(username)), i => contains(asciiCharacters, substring(username, i, 1)) && !contains(identifierCharacters, substring(username, i, 1))))
 var passwordValid = length(password) >= 8 && length(password) <= 128 && empty(filter(range(0, length(password)), i => !contains(passwordCharacters, substring(password, i, 1))))
 
 var inputErrors = filter([
-  databaseValid ? '' : 'database \'${database}\' must be 1 to 63 characters, start with an ASCII letter, and contain only ASCII letters, digits, and underscores.'
+  databaseValid ? '' : 'database \'${database}\' must be 1 to 63 characters, start with a letter, and contain only letters, digits, and underscores.'
   databaseValid && contains(rdsReservedWords, toLower(database)) ? 'database \'${database}\' is a reserved word in RDS for PostgreSQL.' : ''
-  usernameValid ? '' : 'username \'${username}\' must be 1 to 63 characters, start with an ASCII letter, and contain only ASCII letters, digits, and underscores.'
+  usernameValid ? '' : 'username \'${username}\' must be 1 to 63 characters, start with a letter, and contain only letters, digits, and underscores.'
   usernameValid && contains(rdsReservedWords, toLower(username)) ? 'username \'${username}\' is a reserved word in RDS for PostgreSQL.' : ''
   // ARM startsWith ignores case, and RDS rejects only a lowercase pg_.
   usernameValid && substring(username, 0, min(length(username), 3)) == 'pg_' ? 'username \'${username}\' can\'t start with pg_, which PostgreSQL reserves for its roles.' : ''

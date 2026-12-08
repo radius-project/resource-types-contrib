@@ -210,9 +210,22 @@ expect_rejected "{ database: 'Select', username: 'User', password: 'Passw0rd 123
     "username 'User' is a reserved word" \
     "password must be 8 to 128 printable ASCII characters"
 
-expect_rejected "{ database: 'appdé', username: 'admin1', password: 'Passw0rd\"123' }" 'Passw0rd"123' \
-    "database 'appdé' must be 1 to 63 characters, start with an ASCII letter, and contain only ASCII letters" \
+expect_rejected "{ database: '_appdb', username: 'app user', password: 'Passw0rd\"123' }" 'Passw0rd"123' \
+    "database '_appdb' must be 1 to 63 characters, start with a letter, and contain only letters, digits, and underscores" \
+    "username 'app user' must be 1 to 63 characters" \
     "password must be 8 to 128 printable ASCII characters"
+
+# RDS accepts letters outside ASCII, and rejects other characters outside
+# ASCII, such as €. Bicep can't tell them apart, so only ASCII characters are
+# checked, and the rest go to RDS. Measured with CreateDBInstance; see the
+# pull request for the request IDs.
+out="$(resources "{ database: 'édb_数据库', username: 'αβγ_1', password: 'Passw0rd123' }")"
+jq -e '."AWS.RDS/DBInstance".properties | .DBName == "édb_数据库" and .MasterUsername == "αβγ_1"' <<<"$out" >/dev/null ||
+    fail "letters outside ASCII must reach RDS"
+resources "{ database: 'app€', username: 'user€', password: 'Passw0rd123' }" >/dev/null
+expect_rejected "{ database: 'é-db', username: 'é admin', password: 'Passw0rd123' }" '' \
+    "database 'é-db' must be 1 to 63 characters" \
+    "username 'é admin' must be 1 to 63 characters"
 
 # RDS reserves admin and PostgreSQL keywords up to version 16, in any case,
 # and role names that start with a lowercase pg_.
@@ -223,6 +236,7 @@ expect_rejected "{ database: 'appdb', username: 'ADMIN', password: 'Passw0rd123'
     "username 'ADMIN' is a reserved word"
 # RDS accepts keywords added after its list, and pg_ in another case.
 resources "{ database: 'json', username: 'Pg_App', password: 'Passw0rd123' }" >/dev/null
+resources "{ database: 'pg_app', username: 'PG_App', password: 'Passw0rd123' }" >/dev/null
 
 sql="CREATE TABLE secret_marker (id int);"
 expect_rejected "{ username: 'admin1', password: 'Passw0rd123', initSql: '$sql' }" "secret_marker" \
