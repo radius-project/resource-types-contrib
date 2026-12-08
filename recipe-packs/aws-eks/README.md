@@ -123,15 +123,23 @@ The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-
 - AWS can't change a cache's subnets. To move a cache to other subnets, delete the app and deploy it again.
 - Delete takes no final snapshot.
 
+### Redis clients and commands
+
+The same `host`, `port`, and `url` work on every platform, but commands don't always behave the same. The Kubernetes Recipe runs a standalone Redis server. ElastiCache Serverless speaks the [Redis Cluster protocol](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/wwe-troubleshooting.html), so an app that works with the Kubernetes Recipe can fail on AWS:
+
+- Use a client in cluster mode, such as `RedisCluster` in redis-py, `Redis.Cluster` in ioredis, or `ClusterClient` in go-redis. AWS supports only cluster-mode clients on Serverless. In a live test, `redis-cli` without cluster mode ran single-key commands, but don't rely on that.
+- Multi-key commands, such as `MGET` and `MSET`, transactions (`MULTI`/`EXEC`), and Lua scripts must use keys in one hash slot. Otherwise they fail with `CROSSSLOT`. A hash tag puts keys in one slot: `{user1}:cart` and `{user1}:profile` hash only `user1`. For example, `MGET foo bar` fails, and `MGET {app}:foo {app}:bar` works.
+- There is only database `0`, so `SELECT` with another database fails.
+
 ### Redis network access
 
-The cache joins the EKS cluster security group, like the MySQL DB instance. The endpoint listens on port 6379, and on 6380 for reads from replicas.
+The cache joins the EKS cluster security group, like the MySQL DB instance. The endpoint listens on port 6379, and on 6380 for reads from replicas. Some cluster clients connect to both ports for every new connection, even when the app doesn't read from replicas.
 
-**Prerequisite:** every pod that connects to the cache needs to reach it on TCP 6379, and 6380 if it reads from replicas. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows those ports from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach the cache, the deploy still succeeds and the application fails when it connects.
+**Prerequisite:** every pod that connects to the cache needs to reach it on TCP 6379 and 6380. Either the pod's traffic leaves through a security group that is a member of the cluster security group, which [allows all traffic between its members](https://docs.aws.amazon.com/eks/latest/userguide/sec-group-reqs.html), or you add an inbound rule to the cluster security group that allows both ports from the security group the pod's traffic uses. That security group's outbound rules must also allow both ports. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach the cache, the deploy still succeeds and the application fails when it connects.
 
 ### Redis testing
 
-Pull requests check what the Recipe compiles to and the pack entry with `Data/redisCaches/test/assert-aws-recipe.sh`, and the test app's connection probe with `make test-redis-connection-integration`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 6 minutes, the test app's probe passing with `url` over TLS, plaintext getting no answer, and an unchanged redeploy that made only read calls to AWS. Delete took 5 minutes and left nothing.
+Pull requests check what the Recipe compiles to and the pack entry with `Data/redisCaches/test/assert-aws-recipe.sh`, and the test app's connection probe with `make test-redis-connection-integration`. `make test-redis-cluster-commands` runs the commands in [Redis clients and commands](#redis-clients-and-commands) against a local three-node Valkey 8 cluster with TLS: same-slot multi-key commands, transactions, and scripts work through a cluster client, and cross-slot ones fail with `CROSSSLOT`. It checks the Redis Cluster rules that AWS says Serverless follows, not Serverless itself. The live test below used `redis-cli` without cluster mode and only one key per command. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 6 minutes, the test app's probe passing with `url` over TLS, plaintext getting no answer, and an unchanged redeploy that made only read calls to AWS. Delete took 5 minutes and left nothing.
 
 ## AWS credentials for containers
 

@@ -93,3 +93,18 @@ namespace and Recipe Pack:
 ```bash
 RTC_TEST_PLATFORM=azure ./.github/scripts/test-recipe-pack-entry.sh Data/redisCaches default default
 ```
+
+### Standalone and cluster Redis
+
+The Kubernetes Recipe runs a standalone Redis server. The AWS Recipe's
+ElastiCache Serverless cache speaks the Redis Cluster protocol. The connection
+values are the same, but an app that runs on both must:
+
+- Connect with a client in cluster mode on AWS, which is the only kind AWS
+  supports on ElastiCache Serverless.
+- Keep the keys of each multi-key command, transaction, and Lua script in one
+  hash slot, with a hash tag such as `{user1}:cart` and `{user1}:profile`.
+  `MGET foo bar` fails with `CROSSSLOT` on AWS.
+- Use only database `0`.
+
+See [Redis clients and commands](../../recipe-packs/aws-eks/README.md#redis-clients-and-commands).

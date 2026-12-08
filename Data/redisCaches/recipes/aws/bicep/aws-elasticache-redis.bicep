@@ -49,9 +49,9 @@ var tags = [
 //
 // The cache joins the EKS cluster security group, which allows all traffic
 // between its members, like the MySQL Recipe. Workloads that aren't in that
-// group need a rule that allows TCP 6379, and 6380 for reads from replicas.
-// See recipe-packs/aws-eks/README.md. A security group of its own is a
-// follow-up.
+// group need a rule that allows TCP 6379 and 6380, because some cluster clients
+// connect to both. See recipe-packs/aws-eks/README.md. A security group of its
+// own is a follow-up.
 //////////////////////////////////////////
 
 resource eksCluster 'AWS.EKS/Cluster@default' existing = {
@@ -65,7 +65,8 @@ resource eksCluster 'AWS.EKS/Cluster@default' existing = {
 // Cache
 //
 // Valkey speaks the Redis protocol. ElastiCache Serverless always encrypts
-// traffic, so clients must use TLS. Like the Kubernetes Recipe, the cache has
+// traffic, so clients must use TLS, and it speaks the Redis Cluster protocol,
+// so clients must run in cluster mode. Like the Kubernetes Recipe, the cache has
 // no password: any client that can reach the endpoint can use it. A password
 // would have to come from the template, and Bicep can only generate one that
 // changes on every deploy.
