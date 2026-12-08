@@ -443,6 +443,17 @@ grep -q 'merge the matching Recipe test sources first' "$TEST_ROOT/missing-mongo
 rm "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform/kubernetes-terraform.bicep"
 rmdir "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform"
 rm "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
+
+# Current namespace sources enforce MySQL TLS; older pinned sources above do not.
+mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep"
+cp "$REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep" \
+    "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
+: >"$CALL_LOG"
+run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
+    fail "expected current Kubernetes MySQL transport tests to pass"
+grep -q 'test-recipe-pack-entry.sh Data/mySqlDatabases kubernetes-ws kubernetes-env verify-transport' "$CALL_LOG" ||
+    fail "current Kubernetes MySQL must test both transport policies"
+rm "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
 : >"$CALL_LOG"
 run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
     fail "expected legacy pinned PostgreSQL sources to retain the generic test"

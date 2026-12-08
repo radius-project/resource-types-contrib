@@ -159,8 +159,10 @@ arguments are strings, not Booleans. The client readiness probe reads
 `@@GLOBAL.require_secure_transport` from the deployed server and requires `1`
 or `0`, respectively. CI waits for that probe before it reports success.
 Reversed mappings fail even when a database connection succeeds. Pack entries
-that do not enforce transport policy, such as the Kubernetes MySQL recipe, use
-the connection-only probe.
+with current Kubernetes MySQL Recipes also run both policy checks. Test
+selection reads the namespace's Recipe source, including the source restored
+by release-candidate pin overlays. Older pinned Kubernetes sources without
+the transport argument keep the connection-only probe.
 
 ### Testing a Radius release candidate
 
