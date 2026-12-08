@@ -30,6 +30,9 @@ param appPermissionsBoundaryArn string
 @minValue(10)
 param searchVolumeSize int = 10
 
+@description('Amazon Bedrock model ID or inference profile ID that every Radius.AI/models resource uses, such as global.amazon.nova-2-lite-v1:0. See recipe-packs/aws-eks/README.md.')
+param modelsBedrockModelId string = 'global.amazon.nova-2-lite-v1:0'
+
 resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'aws-eks'
   properties: {
@@ -58,6 +61,20 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           eksClusterName: eksClusterName
           subnetIds: subnetIds
           volumeSize: searchVolumeSize
+        }
+      }
+      'Radius.Storage/objectStorage': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/objectstorage:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+        }
+      }
+      'Radius.AI/models': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/models:latest'
+        parameters: {
+          bedrockModelId: modelsBedrockModelId
         }
       }
       'Radius.Compute/persistentVolumes': {
