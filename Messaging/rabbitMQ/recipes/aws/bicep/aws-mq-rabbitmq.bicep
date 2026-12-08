@@ -186,8 +186,9 @@ resource broker 'AWS.AmazonMQ/Broker@default' = {
 //////////////////////////////////////////
 
 var queuePodSpec = {
+  // No deadline: a Pod that stops retrying stays failed, and an unchanged
+  // deploy doesn't replace it.
   restartPolicy: 'OnFailure'
-  activeDeadlineSeconds: 900
   automountServiceAccountToken: false
   securityContext: {
     // The image's user is curl_user. Kubernetes checks runAsNonRoot only

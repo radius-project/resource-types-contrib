@@ -182,7 +182,8 @@ expect_other_name us-west-2 cluster-a-ns a "$ID"
 # user, with the password from the developer's secret. Kubernetes refuses
 # runAsNonRoot for an image whose user isn't numeric, so the user is numeric.
 # Kubernetes can't change most of a Pod's spec, so any change to it must
-# change the Pod name. Radius can delete Pods but not Jobs.
+# change the Pod name. Radius can delete Pods but not Jobs. A deadline would
+# leave a failed Pod that an unchanged deploy doesn't replace, so it has none.
 jq -e --arg name "$name" '
   ."core/Pod" as $queue_pod | $queue_pod.spec as $pod |
   ($pod.containers[0].env | map({key: .name, value: .}) | from_entries) as $vars |
@@ -190,6 +191,7 @@ jq -e --arg name "$name" '
   ($queue_pod.metadata.name | length) <= 63 and
   $queue_pod.metadata.namespace == "ns-a" and
   $pod.restartPolicy == "OnFailure" and
+  ($pod | has("activeDeadlineSeconds") | not) and
   $pod.automountServiceAccountToken == false and
   $pod.securityContext.runAsNonRoot == true and
   ($pod.securityContext.runAsUser | type) == "number" and
