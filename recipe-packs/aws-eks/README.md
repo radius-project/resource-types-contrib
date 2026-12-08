@@ -140,11 +140,12 @@ The domain joins the EKS cluster security group, like the MySQL DB instance, and
 - A single node has no replica: when it restarts, for example during a service software update, the domain is unavailable.
 - Creating the domain took 21 minutes in a live test, and deleting it took 16.
 - The credentials Radius uses for AWS need permission to manage OpenSearch Service domains (`es:*Domain*`, `es:DescribeDomainChangeProgress`, `es:AddTags`, `es:ListTags`, `es:RemoveTags`) and to describe the EKS cluster. OpenSearch Service creates the domain's network interfaces with its service-linked role. The first VPC domain in an account needs `iam:CreateServiceLinkedRole` to create that role.
+- The first Search deploy in an account that never had a VPC OpenSearch domain fails with `Before you can proceed, you must enable a service-linked role to give Amazon OpenSearch Service permissions to access your VPC.` OpenSearch Service creates the `AWSServiceRoleForAmazonOpenSearchService` role during that call, but doesn't wait for it. Nothing else is left behind. Deploy again, and the domain is created. To avoid the failed deploy, create the role first with `aws iam create-service-linked-role --aws-service-name opensearchservice.amazonaws.com`.
 - Delete takes no final snapshot.
 
 ### Search testing
 
-Pull requests check what the Recipe compiles to and the pack entry with `AI/search/test/assert-aws-recipe.sh`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0, the deploy permissions Radius Canvas grants, and the `Radius.AI/search` type from this repository: create in 21 minutes, and a connected container indexing and searching a document with SigV4-signed requests. A container without the connection and unsigned requests got `403`. An unchanged redeploy made only read calls to AWS. Delete took 16 minutes and left nothing.
+Pull requests check what the Recipe compiles to and the pack entry with `AI/search/test/assert-aws-recipe.sh`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0, the deploy permissions Radius Canvas grants, and the `Radius.AI/search` type from this repository: create in 21 minutes, and a connected container indexing and searching a document with SigV4-signed requests. A container without the connection and unsigned requests got `403`. An unchanged redeploy made only read calls to AWS. Delete took 16 minutes and left nothing. A separate check created a domain through Cloud Control with only the permissions Radius Canvas grants, in an account without the service-linked role: the first create failed as described in [Search requirements and limitations](#search-requirements-and-limitations), and the second created the domain in 18 minutes.
 
 ## AWS credentials for containers
 
