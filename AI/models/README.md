@@ -15,6 +15,8 @@ Developer documentation is embedded in the resource type definition YAML file an
 | `model` | string | Optional | The model deployment to provision. Defaults to `gpt-5-mini`. |
 | `modelVersion` | string | Optional | The model version to provision. Defaults to `2025-08-07` for `gpt-5-mini`. Choose a version supported by the selected model and Azure region. |
 | `endpoint` | string | Read only | The base URL used to call the model inference endpoint. Set from the Recipe module's output. |
+| `region` | string | Read only | The AWS Region to call Amazon Bedrock in. Set by the Amazon Bedrock recipe. |
+| `awsIamPolicy` | string | Read only | The JSON IAM policy that lets a connected container call the Bedrock model. Set by the Amazon Bedrock recipe. |
 | `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource; `secrets.apiKey` is the secret key (delivered via that managed secret, never stored on the resource). |
 
 ## Recipe Packs
@@ -24,12 +26,18 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 | Platform | Recipe Pack | Recipe source |
 | --- | --- | --- |
 | Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | Direct module — Azure Verified Module `mcr.microsoft.com/bicep/avm/res/cognitive-services/account:0.19.3` |
+| AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | [`recipes/aws/bicep/aws-bedrock-models.bicep`](recipes/aws/bicep/aws-bedrock-models.bicep), an Amazon Bedrock model. See [Models on Amazon Bedrock](../../recipe-packs/aws-eks/README.md#models-on-amazon-bedrock). |
 
 Use account module `0.19.3` or later. Earlier versions read the account keys while the model deployment is still provisioning, which can fail with `RequestConflict` ([Azure/bicep-registry-modules#7612](https://github.com/Azure/bicep-registry-modules/issues/7612)).
 
 The Azure Recipe maps `model` and `modelVersion` to the deployment's model name
 and version. The version is not inferred from the model name. If you change
 `model`, also set a supported `modelVersion`.
+
+The AWS Recipe creates no AWS resource and returns no API key. It replaces
+`model` with the Bedrock model ID that the pack's `modelsBedrockModelId` sets,
+and ignores `modelVersion`. Apps call the model through their own IAM role with a
+Bedrock Runtime client.
 
 This mapping requires Radius v0.60.0 or later to apply schema defaults and a
 registered `Radius.AI` namespace that includes `modelVersion`. Register the

@@ -239,6 +239,10 @@ jobs:
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh mysqldatabases Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep
           - name: Publish aws-eks containers
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh containers Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep
+          - name: Publish aws-eks objectstorage
+            run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh objectstorage Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep
+          - name: Publish aws-eks models
+            run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh models AI/models/recipes/aws/bicep/aws-bedrock-models.bicep
           - name: Publish aws-eks rabbitmq
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh rabbitmq Messaging/rabbitMQ/recipes/aws/bicep/aws-mq-rabbitmq.bicep
 
