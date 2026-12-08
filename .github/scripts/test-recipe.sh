@@ -173,6 +173,17 @@ fi
 
 # Recipes come from the Recipe Pack bound to the Environment, so a failed test
 # has no per-type registration to undo.
+if [[ "$RESOURCE_TYPE" == "Radius.Data/mySqlDatabases" && "$PLATFORM" == kubernetes ]] &&
+    grep -Fq -- '--require-secure-transport=' "$RESOURCE_TYPE_PATH/recipes/kubernetes/bicep/kubernetes-mysql.bicep"; then
+    for tls_policy in required optional; do
+        RTC_TEST_PLATFORM="$PLATFORM" rtc_deploy_and_assert_test_app "$TEST_FILE" "$RESOURCE_TYPE" "testapp-$tls_policy" \
+            "$ENVIRONMENT_PATH" "$WORKSPACE_NAME" "$KUBERNETES_NAMESPACE" \
+            --parameters "tls=$tls_policy" --parameters "@$RESOURCE_TYPE_PATH/test/verify-transport.parameters.json" || exit 1
+    done
+    echo "==> Test completed successfully"
+    exit 0
+fi
+
 if ! RTC_TEST_PLATFORM="$PLATFORM" rtc_deploy_and_assert_test_app "$TEST_FILE" "$RESOURCE_TYPE" "testapp" "$ENVIRONMENT_PATH" "$WORKSPACE_NAME" "$KUBERNETES_NAMESPACE"; then
     exit 1
 fi

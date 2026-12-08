@@ -107,9 +107,17 @@ run_test() {
 
 run_entry_test() {
     (
-        export EXPECT_VERIFY_TRANSPORT="${EXPECT_VERIFY_TRANSPORT:-true}"
         cd "$FIXTURE_ROOT"
-        PATH="$TEST_ROOT/bin:$PATH" "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" "$@"
+        EXPECT_VERIFY_TRANSPORT="${EXPECT_VERIFY_TRANSPORT:-true}" PATH="$TEST_ROOT/bin:$PATH" \
+            "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" "$@"
+    )
+}
+
+run_recipe_test() {
+    (
+        cd "$FIXTURE_ROOT"
+        EXPECT_VERIFY_TRANSPORT=true PATH="$TEST_ROOT/bin:$PATH" \
+            "$REPO_ROOT/.github/scripts/test-recipe.sh" "$@"
     )
 }
 
@@ -167,6 +175,23 @@ EOF
     if RTC_TEST_PLATFORM=kubernetes run_entry_test "$type_dir" fixture-ws fixture-env verify-kubernetes-credentials; then
         fail "missing credential helper must fail, not skip"
     fi
+done
+
+# Both local Recipe kinds must use the existing typed policy test application.
+mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/"{bicep,terraform}
+cp "$REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep" \
+    "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
+touch "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf"
+for kind in bicep terraform; do
+    : >"$CALL_LOG"
+    run_recipe_test "Data/mySqlDatabases/recipes/kubernetes/$kind" >/dev/null ||
+        fail "expected the $kind single-recipe runner to verify transport"
+    for tls in required optional; do
+        grep -q "^rad deploy .*--parameters tls=$tls --parameters @Data/mySqlDatabases/test/verify-transport.parameters.json" "$CALL_LOG" ||
+            fail "$kind must test $tls with a typed transport assertion"
+    done
+    [[ "$(grep -c '^rad app delete' "$CALL_LOG")" == 2 ]] ||
+        fail "$kind must clean up both transport cases"
 done
 
 # --- successful deploy: resolves environment, deploys, asserts, cleans up ---

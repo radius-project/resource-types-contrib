@@ -10,6 +10,13 @@ The pack declares one `Radius.Core/recipePacks` resource for the non-AI default 
 
 **PostgreSQL TLS:** Both transport policies enable TLS. An absent or empty `<resource-name>-tls` Secret selects a generated self-signed development certificate. For verified identity, supply an operator certificate and configure clients to trust its CA. Invalid supplied material fails initialization, and the Recipe never deletes the operator Secret. See [Kubernetes TLS](../../Data/postgreSqlDatabases/README.md#kubernetes-tls) for setup, verification, migration, and manual rotation.
 
+**MySQL TLS:** Updated Bicep and Terraform Recipes enforce `required` by
+default; `optional` permits plaintext. The deployment tests query the server
+setting for both policies, not just connection success. Older pinned Recipe
+sources keep their connection-only test mode. See the
+[MySQL guide](../../Data/mySqlDatabases/README.md#kubernetes-recipes) for
+certificate trust, credential handling, and data-loss limits.
+
 ## Recipes in this pack
 
 Kube-recipes tagged `:edge` are rebuilt on every push to `main`. `:latest` and the version tags track stable releases, but `:latest` moves to a new digest each time a release publishes, so pin a version tag if you need a reproducible deployment.
@@ -103,7 +110,7 @@ Before deploying or releasing this pack, confirm every referenced Recipe is publ
 RECIPE_PACK=kubernetes bash .github/scripts/release/verify-recipe-pack-sources.sh
 ```
 
-Kafka (#514), RabbitMQ (#513), and Azurite Blob object storage (#517) are on `main`. The pack includes all 13 supported non-AI types, including the checked-in containerImages recipe with literal registry settings. Kafka and Blob still need the publication inputs added by this pack change. MySQL (#512), MongoDB (#516), and SQL Server (#515) remain open at this update. Their latest reviewed recipes are the expected integration baseline, not a claim that those PRs have merged. They must be present in the selected source revision before deployment or release; their implementations are not copied into this PR.
+Kafka (#514), RabbitMQ (#513), Azurite Blob object storage (#517), and MySQL (#512) are on `main`. The pack includes all 13 supported non-AI types, including the checked-in containerImages recipe with literal registry settings. Kafka and Blob still need the publication inputs added by this pack change. MongoDB (#516) and SQL Server (#515) remain open at this update. Their latest reviewed recipes are the expected integration baseline, not a claim that those PRs have merged. They must be present in the selected source revision before deployment or release; their implementations are not copied into this PR.
 
 The four new Recipe sources are `mongodatabases`, `sqlserverdatabases`, `kafka`, and `objectstorage`. Merged source code alone does not make an artifact available. A push to `main` publishes commit and `:edge` tags, not `:latest`. Stable publication must follow the [Recipe publication lifecycle](../README.md#release-readiness); a pack release or namespace release alone does not advance `:latest`. Repeat the source check before use or release. Verify that MongoDB and objectStorage artifacts include the existing-Secret contract, not an earlier raw-credential input.
 
