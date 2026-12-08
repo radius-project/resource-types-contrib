@@ -62,6 +62,7 @@
 
 # Guard against double-sourcing.
 if [[ -n "${RTC_LIB_RECIPE_PACKS_SOURCED:-}" ]]; then
+    # shellcheck disable=SC2317 # Sourced-file guard also supports direct execution.
     return 0 2>/dev/null || exit 0
 fi
 RTC_LIB_RECIPE_PACKS_SOURCED=1
@@ -314,6 +315,13 @@ rtc_recipe_pack_entry_body() {
     ' "$bicep_file" 2>/dev/null
 }
 
+# Pinned namespace sources select the test capability, as with PostgreSQL.
+# Old Kubernetes Recipes without TLS arguments retain connection-only tests.
+rtc_mysql_kubernetes_verifies_transport() {
+    local recipe="$RTC_REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
+    [[ -f "$recipe" ]] && grep -Fq -- '--require-secure-transport=' "$recipe"
+}
+
 # Compile a pack's Bicep template and print the ARM JSON. `extension radius`
 # needs a bicepconfig.json next to the file, so compile a copy in a scratch
 # directory. Needs the Bicep CLI that the rad CLI installs.
@@ -370,11 +378,12 @@ rtc_check_recipe_pack_params() {
     }
 }
 
-# True when a pack's MySQL entry maps the Radius tls property to the server's
-# require_secure_transport setting. Callers use this to choose between a
-# transport-policy assertion and a connection-only probe.
+# True when a pack's MySQL entry enforces the requested server transport policy.
 rtc_recipe_pack_verifies_mysql_transport() {
     local pack_id="$1" bicep_file body
+    if [[ "$pack_id" == kubernetes ]] && rtc_mysql_kubernetes_verifies_transport; then
+        return 0
+    fi
     bicep_file="$(rtc_recipe_pack_template "$pack_id")" || return 1
     body="$(rtc_recipe_pack_entry_body "$bicep_file" "Radius.Data/mySqlDatabases")" || return 1
     grep -Fq "name: 'require_secure_transport'" <<<"$body" &&

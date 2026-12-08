@@ -72,6 +72,14 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           bedrockModelId: modelsBedrockModelId
         }
       }
+      'Radius.Messaging/rabbitMQ': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/rabbitmq:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+        }
+      }
       'Radius.Compute/persistentVolumes': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/persistentvolumes:latest'
