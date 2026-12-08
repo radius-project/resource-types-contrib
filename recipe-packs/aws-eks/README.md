@@ -122,7 +122,8 @@ RDS for SQL Server can't create a database, so the Recipe also creates a Kuberne
 - The image has no arm64 build, so the Pod runs only on amd64 Linux nodes. On a cluster without one, the Pod stays pending and the database isn't created.
 - The Pod needs the same network access as the application, below. If it can't connect, it restarts for up to 30 minutes and then stops. To see why, run `kubectl logs -n <namespace> <pod>`, adding `--previous` while it restarts, where `<pod>` is `sqlserver-<hash>-db-<hash>`. A redeploy doesn't run a failed Pod again. After you fix the cause, delete the Pod with `kubectl delete pod -n <namespace> <pod>` and deploy again.
 - The Pod connects with TLS but doesn't verify the server certificate, because the image has no RDS CA bundle.
-- A new `database` or `username` gets a new Pod, and Radius deletes the old one. A deploy with a new `database` creates the new database and keeps the old one.
+- A new `database` gets a new Pod, and Radius deletes the old one. The deploy creates the new database and keeps the old one.
+- `username` is the RDS master username, which AWS can't change after the DB instance exists (`MasterUsername` is create-only), so keep it the same. A deploy with a new `username` fails with Cloud Control's `NotUpdatableException`, and the Recipe doesn't replace the instance. For an app login with another name, create it from the app with the master login, or move the data to a new `sqlServerDatabases` resource.
 - Changing `password` changes the RDS administrator password and the Secret, but doesn't run the Pod again.
 
 ### SQL Server network access
