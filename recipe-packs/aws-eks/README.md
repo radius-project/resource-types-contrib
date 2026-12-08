@@ -157,6 +157,7 @@ The connection string also sets what DocumentDB needs: `replicaSet=rs0`, `readPr
 - A deploy takes about 10 minutes and a delete about 15. Redeploying an unchanged app makes no change in AWS. Changing the password updates only the cluster.
 - After a failed deploy, `rad app delete` stops, because Radius can't tell what the failed deployment created. Fix the cause, deploy the app again, and then delete it. To delete without a successful deploy, use `rad app delete --force`, then check AWS for resources tagged with the Radius resource ID and delete them yourself.
 - The credentials Radius uses for AWS need to manage DocumentDB clusters, instances, and subnet groups (the `rds:` IAM actions), describe the EKS cluster, and create the RDS service-linked role on first use. Delete also needs `rds:CreateDBClusterSnapshot`.
+- DocumentDB creates the `AWSServiceRoleForRDS` service-linked role with the first cluster in an account that has never had RDS or DocumentDB. That first deploy may fail while AWS creates the role. If it does, deploy again. This is not verified: the test account already had the role.
 - Delete keeps a final cluster snapshot named `mongo-<hash>-final-<UTC time>`, with the cluster's `radapp.io/*` tags, and AWS bills its storage until you delete it. To find it, run `aws docdb describe-db-cluster-snapshots --db-cluster-identifier mongo-<hash> --snapshot-type manual`.
 - Radius v0.63.0 or later is required: earlier versions can't create DocumentDB clusters.
 
