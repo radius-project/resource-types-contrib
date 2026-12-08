@@ -129,7 +129,7 @@ The file keeps the password out of command-line arguments, which other users of 
 
 Don't put the password in Recipe Pack or Environment parameters, which anyone who can read the pack can see.
 
-- The password must be 8 to 99 printable ASCII characters, without `/`, `@`, `"`, or spaces, as DocumentDB requires. The Recipe checks it before it creates any AWS resource, and the error names the Secret, not the password.
+- The password must be 8 to 99 printable ASCII characters, without `/`, `@`, `"`, or spaces. DocumentDB's documentation allows 100 characters and spaces, but DocumentDB 8.0 and 5.0 reject both. The Recipe checks the password before it creates any AWS resource, and the error names the Secret, not the password.
 - Without the Secret, the deploy fails and creates nothing in AWS.
 - To change the password, update the Secret and deploy the app again. The deploy sets the new password on the cluster and in `connectionString`. Clients that use the old password fail until they read the new connection string.
 - The Secret belongs to you. Deleting the app doesn't delete it.
@@ -147,6 +147,7 @@ The connection string also sets what DocumentDB needs: `replicaSet=rs0`, `readPr
 
 ### DocumentDB requirements and limitations
 
+- `database` must be 1 to 63 bytes in UTF-8, without `/`, `\`, `.`, `"`, `$`, spaces, or null characters: DocumentDB's length limit and MongoDB's forbidden characters. The resource type allows other names, because other platforms accept them. The Recipe checks the name with the password, before it creates any AWS resource. DocumentDB creates the database when the app first writes to it.
 - DocumentDB implements the MongoDB API, but not all of it. Check [its functional differences](https://docs.aws.amazon.com/documentdb/latest/developerguide/functional-differences.html) before you move an app from the Kubernetes Recipe.
 - The cluster has one instance, so it has no failover.
 - The cluster runs the engine version that DocumentDB makes the default when the Recipe creates it, 8.0.3 in December 2026. Radius doesn't upgrade it later. The Recipe can't name a version: DocumentDB reads `8.0` as its current default 8.0.x version, so every deploy would send it as a change, and a newer default would make a deploy upgrade the cluster.

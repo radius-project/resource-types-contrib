@@ -50,22 +50,40 @@ resource credentials 'core/Secret@v1' existing = {
 var password = base64ToString(credentials.?data.?password ?? '')
 
 //////////////////////////////////////////
-// Password check
+// Input checks
 //
 // DocumentDB checks the password only when it creates the cluster, after the
-// subnet group exists. Radius records no output resources for a failed first
+// subnet group exists, and never sees the database name, which the app uses
+// only when it connects. Radius records no output resources for a failed first
 // deploy, so `rad app delete` would leave the subnet group. The subnet group
 // is the first AWS resource that the Recipe creates, and the cluster and
-// instance depend on it, so checking the password in its properties keeps a
-// bad password from creating anything. Never include the password value.
+// instance depend on it, so checking the values in its properties keeps an
+// invalid value from creating anything. Report every problem at once, and
+// never include the password.
 //////////////////////////////////////////
 
-// The rules DocumentDB 8.0 applies, measured with CreateDBCluster: 8 to 99
-// printable ASCII characters except `/`, `@`, `"`, and space. Its API reference
-// allows 100 characters and a space, but DocumentDB rejects both.
+// CreateDBCluster's rules, measured on DocumentDB 8.0.3 and 5.0.0 in us-west-2
+// on 2026-12-08: 8 to 99 printable ASCII characters except `/`, `@`, `"`, and
+// space. Its documentation allows 100 characters and a space, but DocumentDB
+// rejects both with InvalidParameterValue.
 var passwordCharacters = '!#$%&\'()*+,-.0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
 var passwordValid = length(password) >= 8 && length(password) <= 99 && empty(filter(range(0, length(password)), i => !contains(passwordCharacters, substring(password, i, 1))))
-var passwordError = 'Invalid Radius.Data/mongoDatabases credentials for Amazon DocumentDB: the password key of Kubernetes Secret \'${mongoCredentialsSecretName}\' in namespace \'${namespace}\' must be 8 to 99 printable ASCII characters, without /, @, ", or spaces. This deploy didn\'t create or change any AWS resources. Fix the Secret and deploy again'
+
+// DocumentDB's naming constraints allow database names of 1 to 63 characters
+// and list no forbidden characters. MongoDB's limits, for the API DocumentDB
+// implements, allow less than 64 bytes and forbid `/`, `\`, `.`, `"`, `$`,
+// space, and the null character. Apply both, counting bytes, the stricter
+// count: base64 of the UTF-8 name has 4 characters per 3 bytes.
+var databaseBase64 = base64(database)
+var databaseBytes = length(databaseBase64) / 4 * 3 - (endsWith(databaseBase64, '==') ? 2 : endsWith(databaseBase64, '=') ? 1 : 0)
+var databaseForbidden = ['/', '\\', '.', '"', '$', ' ', '\u{0}']
+var databaseValid = databaseBytes >= 1 && databaseBytes <= 63 && empty(filter(databaseForbidden, c => contains(database, c)))
+
+var inputErrors = filter([
+  databaseValid ? '' : 'database \'${database}\' must be 1 to 63 bytes in UTF-8, without /, \\, ., ", $, spaces, or null characters.'
+  passwordValid ? '' : 'The password key of Kubernetes Secret \'${mongoCredentialsSecretName}\' in namespace \'${namespace}\' must be 8 to 99 printable ASCII characters, without /, @, ", or spaces.'
+], message => !empty(message))
+var inputError = 'Invalid Radius.Data/mongoDatabases values for Amazon DocumentDB: ${join(inputErrors, ' ')} This deploy didn\'t create or change any AWS resources. Fix the values and deploy again'
 
 // DocumentDB names are unique per account and region, but Radius resource IDs
 // are not: every installation uses the `local` plane. The hash adds the
@@ -111,7 +129,7 @@ resource subnetGroup 'AWS.DocDB/DBSubnetGroup@default' = {
   alias: name
   properties: {
     DBSubnetGroupName: name
-    DBSubnetGroupDescription: passwordValid ? 'Radius MongoDB ${context.resource.name}' : fail(passwordError)
+    DBSubnetGroupDescription: empty(inputErrors) ? 'Radius MongoDB ${context.resource.name}' : fail(inputError)
     SubnetIds: subnetIdList
     Tags: tags
   }
