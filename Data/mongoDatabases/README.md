@@ -23,6 +23,7 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 | Platform | Recipe Pack | Recipe source |
 | --- | --- | --- |
 | Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | Direct module — Azure Verified Module `avm/res/document-db/database-account` |
+| AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | [`recipes/aws/bicep/aws-documentdb-mongo.bicep`](recipes/aws/bicep/aws-documentdb-mongo.bicep), Amazon DocumentDB. Needs a Kubernetes Secret with the password; see [MongoDB on Amazon DocumentDB](../../recipe-packs/aws-eks/README.md#mongodb-on-amazon-documentdb). |
 | Kubernetes | Register the authored Recipe in an Environment or Recipe Pack | [Bicep](recipes/kubernetes/bicep/kubernetes-mongodb.bicep) or [Terraform](recipes/kubernetes/terraform/main.tf) |
 
 ## Kubernetes recipes
