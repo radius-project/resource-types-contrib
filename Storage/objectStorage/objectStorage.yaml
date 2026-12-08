@@ -59,10 +59,22 @@ types:
       deployments, use `store.properties.secrets.name` as the `secretName` and the
       desired key in an explicitly authored `secretKeyRef`.
 
-      These recipes expose the Azure Blob API. Kubernetes recipes use Azurite,
-      not managed Azure Storage. S3 uses a different API and requires different
-      application code and an explicit recipe contract; changing a recipe does
-      not translate requests or migrate data.
+      The Azure and Kubernetes recipes expose the Azure Blob API. Kubernetes
+      recipes use Azurite, not managed Azure Storage. The AWS recipe creates an
+      Amazon S3 bucket and returns `protocol` `s3`. S3 uses a different API and
+      requires different application code; changing a recipe does not translate
+      requests or migrate data. Read `protocol` to tell them apart.
+
+      On Amazon S3 the connection injects these variables, and no keys:
+
+      - CONNECTION_STORAGE_PROTOCOL (`s3`)
+      - CONNECTION_STORAGE_CONTAINERNAME (the bucket name)
+      - CONNECTION_STORAGE_ENDPOINT
+      - CONNECTION_STORAGE_REGION
+
+      The container gets AWS credentials for the bucket from its own IAM role,
+      which an AWS SDK finds through its default credential chain. Pass the
+      bucket name and Region to the S3 client.
 
     apiVersions:
       '2025-08-01-preview':
@@ -78,15 +90,23 @@ types:
             containerName:
               type: string
               default: data
-              description: "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided."
+              description: "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided. The Amazon S3 recipe replaces it with the name of the bucket it creates, because S3 bucket names must be unique."
             protocol:
               type: string
-              enum: [azureBlob]
+              enum: [azureBlob, s3]
               readOnly: true
-              description: "(Read Only) The API served by the recipe. Kubernetes Blob recipes return azureBlob. Older recipes can omit this property."
+              description: "(Read Only) The API served by the recipe. Kubernetes Blob recipes return azureBlob, and the Amazon S3 recipe returns s3. Older recipes can omit this property."
             endpoint:
               type: string
-              description: "(Read Only) The Blob account endpoint. Set by the recipe or mapped from the Azure module's primaryBlobEndpoint output."
+              description: "(Read Only) The Blob account endpoint, or the regional Amazon S3 endpoint. Set by the recipe or mapped from the Azure module's primaryBlobEndpoint output."
+              readOnly: true
+            region:
+              type: string
+              description: "(Read Only) The AWS Region of the Amazon S3 bucket. Set by the Amazon S3 recipe."
+              readOnly: true
+            awsIamPolicy:
+              type: string
+              description: "(Read Only) The JSON IAM policy that lets a connected container use the Amazon S3 bucket. Set by the Amazon S3 recipe. The AWS EKS containers recipe adds it to the container's IAM role."
               readOnly: true
             accountName:
               type: string
