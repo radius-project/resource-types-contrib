@@ -31,6 +31,32 @@ on:
 permissions: {}
 
 jobs:
+  # The Recipe validation job is close to its timeout, so this contract check
+  # gets its own job.
+  validate-aws-postgresql-recipe:
+    name: Validate AWS PostgreSQL Recipe contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The edge Radius CLI installer pulls the CLI with ORAS.
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.0"
+
+      - name: Install Radius CLI
+        run: make install-radius-cli RAD_VERSION="${{ inputs.version || 'edge' }}"
+
+      - name: Validate AWS PostgreSQL Recipe contract
+        run: Data/postgreSqlDatabases/test/assert-aws-recipe.sh
+
   validate-release-automation:
     name: Validate Release Automation
     runs-on: ubuntu-24.04
@@ -213,6 +239,38 @@ jobs:
       # The password check fails before any AWS call.
       - name: Validate AWS MongoDB Recipe input checks
         run: Data/mongoDatabases/test/assert-aws-input-checks.sh
+
+  # The Recipe validation job is close to its timeout, so the AWS RabbitMQ
+  # Recipe checks run in their own job. Neither needs an AWS account.
+  validate-aws-rabbitmq-recipe:
+    name: Validate AWS RabbitMQ Recipe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The edge Radius CLI installer pulls the CLI with ORAS.
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.0"
+
+      - name: Install Radius CLI
+        run: make install-radius-cli RAD_VERSION="${{ inputs.version || 'edge' }}"
+
+      - name: Validate AWS RabbitMQ Recipe contract
+        run: Messaging/rabbitMQ/test/assert-aws-recipe.sh
+
+      - name: Create Radius Cluster
+        run: make create-radius-cluster
+
+      - name: Validate AWS RabbitMQ Recipe input checks
+        run: Messaging/rabbitMQ/test/assert-aws-input-checks.sh
 
   validate-resource-types:
     name: Validate Resource Types and Recipes

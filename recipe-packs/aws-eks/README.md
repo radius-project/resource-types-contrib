@@ -12,16 +12,18 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | --- | --- | --- |
 | `Radius.Data/mongoDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mongodatabases` (Amazon DocumentDB) |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
+| `Radius.Data/postgreSqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/postgresqldatabases` (Amazon RDS for PostgreSQL) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
 | `Radius.Data/redisCaches` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rediscaches` (Amazon ElastiCache Serverless for Valkey) |
 | `Radius.Storage/objectStorage` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/objectstorage` (Amazon S3 bucket) |
 | `Radius.AI/models` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/models` (Amazon Bedrock model, no AWS resource) |
+| `Radius.Messaging/rabbitMQ` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rabbitmq` (Amazon MQ for RabbitMQ) |
 | `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/kube-recipes/persistentvolumes` |
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
+The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
@@ -30,6 +32,7 @@ The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentd
 | `eksClusterName` | Name of the EKS cluster that runs the application. AWS Recipes attach their services to the cluster security group; see [Network access](#network-access) for what the workload needs. |
 | `subnetIds` | Comma-separated subnet IDs in the cluster VPC for the AWS Recipes, for example `subnet-0abc,subnet-0def`. Use subnets that span at least two Availability Zones, with at most one subnet per zone; private subnets are recommended. A JSON array string is also accepted. |
 | `mySqlAllocatedStorage` | Storage in GiB for every `Radius.Data/mySqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described in [Requirements and limitations](#requirements-and-limitations). |
+| `postgreSqlAllocatedStorage` | Storage in GiB for every `Radius.Data/postgreSqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described for [PostgreSQL](#postgresql-requirements-and-limitations). |
 | `routesGatewayName` | Name of the existing Kubernetes Gateway resource that `Radius.Compute/routes` attach to. |
 | `routesGatewayNamespace` | Namespace of the Gateway resource for `Radius.Compute/routes`. Defaults to `default`. |
 | `containerImagesRegistry` | Registry path (e.g. `ghcr.io/my-org`) that `Radius.Compute/containerImages` pushes built images to. |
@@ -161,6 +164,73 @@ The connection string also sets what DocumentDB needs: `replicaSet=rs0`, `readPr
 - DocumentDB creates the `AWSServiceRoleForRDS` service-linked role with the first cluster in an account that has never had RDS or DocumentDB. That first deploy may fail while AWS creates the role. If it does, deploy again. This is not verified: the test account already had the role.
 - Delete keeps a final cluster snapshot named `mongo-<hash>-final-<UTC time>`, with the cluster's `radapp.io/*` tags, and AWS bills its storage until you delete it. To find it, run `aws docdb describe-db-cluster-snapshots --db-cluster-identifier mongo-<hash> --snapshot-type manual`.
 - Radius v0.63.0 or later is required: earlier versions can't create DocumentDB clusters.
+
+## RabbitMQ on Amazon MQ
+
+The `Radius.Messaging/rabbitMQ` Recipe ([source](../../Messaging/rabbitMQ/recipes/aws/bicep/aws-mq-rabbitmq.bicep)) creates a private, single-instance Amazon MQ for RabbitMQ 4.3 broker on `mq.m7g.medium`, the smallest instance type that runs RabbitMQ 4. A Kubernetes Pod then declares the resource's queue through the RabbitMQ management API. The Recipe returns `host`, `port`, and `username`, the same values as the Kubernetes Recipe, but an app must handle these differences:
+
+- **TLS.** Amazon MQ accepts AMQP only over TLS, so `port` is `5671` and clients connect with `amqps://`. The broker certificate comes from a public certificate authority, so the default trust store works. A client that connects to the same host and port without TLS fails.
+- **Password.** `password` is required. The Kubernetes Recipe generates one when it's omitted, but the AWS Recipe can't, because Amazon MQ sets the broker user's password only when it creates the broker. Without `password`, the deploy fails before any AWS call. The Recipe reads the password from the Kubernetes Secret that the pack's `Radius.Security/secrets` Recipe creates.
+- **Queue type.** RabbitMQ 4 on Amazon MQ creates [quorum queues by default](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-4.html), so the queue is a quorum queue. A client that declares the same queue with another type, for example `x-queue-type: classic`, fails with `PRECONDITION_FAILED`. A client that declares it durable without a type works.
+
+The broker name is `rabbitmq-<hash>`, where the hash covers the AWS region, the EKS cluster name, the Environment's Kubernetes namespace, and the Radius resource ID, as described for MySQL. Names stay the same across redeploys, so a redeploy updates the same broker.
+
+### RabbitMQ network access
+
+The broker joins the **EKS cluster security group** and gets no other security group. It listens for AMQP on TCP 5671 and serves the management API on TCP 443. It uses one subnet: the first ID of `subnetIds` in sorted order.
+
+**Prerequisite:** every pod that connects to the broker needs to reach it on TCP 5671, and the queue Pod needs TCP 443. The workload table in [Network access](#network-access) applies, with these ports in place of 3306. If the workload can't reach the broker, the deploy still succeeds, and the application fails when it connects. If the queue Pod can't reach it, the queue isn't created, as described below.
+
+### RabbitMQ requirements and limitations
+
+- Use Radius v0.63.0 or later. Earlier versions can't find the broker again on a redeploy, because AWS generates its ID, and they copy the password into the AWS deployment responses ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)).
+- `username` must be 2 to 100 ASCII letters, digits, hyphens, periods, and underscores, and can't be `guest` in any case. `password` must be at least 12 characters with at least 4 different characters, without commas, colons, or equals signs. `queue` must be 1 to 255 bytes in UTF-8, without line breaks, and can't start with `amq.`. The Recipe checks these before it creates the broker, and its errors never show the password.
+- Don't change `username` or the password in the secret after the broker exists. Amazon MQ creates the user only when it creates the broker, and rejects a later change with `Users cannot be specified in this type of update to RabbitMQ`. The broker keeps its user. Radius v0.63.0 then sends the user again on every later deploy, even after you change the value back, so every later deploy fails. To change the user or the password, delete the app with `rad app delete --force` and deploy it again, which creates a new broker without the old queues and messages.
+- Radius sends the user again, and the deploy fails the same way, whenever it can't tell whether the password changed: on the first deploy of an existing broker from a new Radius installation, or after the `radius-aws-fingerprint-key` Secret in the Radius namespace changes. `rad shutdown` and `rad startup` don't keep that Secret, so a control plane restored with them has a new key. Deploy RabbitMQ apps from a Radius installation that keeps its key.
+- AWS can't move a broker to another subnet, and Cloud Control rejects a change to `SubnetIds`. If `subnetIds` changes so that another ID sorts first, deploys fail until it sorts first again. Keep that subnet in `subnetIds`.
+- Changing `queue` creates the new queue and leaves the old one on the broker with its messages.
+- The broker reports ready before the queue is declared, because Radius doesn't wait for the queue Pod. Clients should declare the queue themselves, or retry until it exists.
+- The queue Pod retries until it declares the queue, with Kubernetes' restart backoff of up to 5 minutes between tries. It has no deadline, so it never stops in a failed state. If the password in the secret doesn't match the broker, it keeps retrying. To check it, run `kubectl get pods -n <namespace> -l radapp.io/resource=<resource name>`. Kubernetes doesn't restart a Pod it evicts, and after the Pod succeeds it doesn't run again. If the Pod was evicted, or someone deletes the queue later, delete the Pod and deploy again, and Radius creates it again.
+- The queue Pod has the broker's management URL. If the broker is deleted outside Radius and a deploy creates a new one, the next deploys fail because Kubernetes can't change the Pod. Delete the Pod and deploy again.
+- The first broker in an AWS account creates the [Amazon MQ service-linked role](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/using-service-linked-roles.html) `AWSServiceRoleForAmazonMQ`. The credentials Radius uses for AWS need `iam:CreateServiceLinkedRole` for `mq.amazonaws.com` until the role exists. With that permission, the first deploy succeeds: Amazon MQ creates the role and then the broker in the same request. The credentials also need to manage Amazon MQ brokers and to create and delete the broker's network interfaces and VPC endpoint, and to describe the EKS cluster.
+- In a test, creating a broker took about 10 minutes and deleting it took about 2.
+
+## PostgreSQL on Amazon RDS
+
+The `Radius.Data/postgreSqlDatabases` Recipe, [`aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), creates a DB subnet group from `subnetIds`, a DB parameter group, and a single-AZ, encrypted, non-public RDS for PostgreSQL 16 instance with `gp3` storage. `size` `S` uses `db.t3.micro`, and `M` and `L` use `db.m5.large`, like the burstable and general-purpose tiers of the Azure Recipe. The storage size is `postgreSqlAllocatedStorage`, 20 GiB by default. It returns `host`, `port` (`5432`), and `database`, the same values as the Kubernetes and Azure Recipes.
+
+Resource names are `postgresql-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). The parameter group name ends with the major version, `postgresql-<hash>-16`. Changing `eksClusterName` or the Environment's Kubernetes namespace changes the names, so the next deploy creates an empty database, and Radius v0.63.0 and later delete the old one. RDS keeps a final snapshot of it. Move the data before you change either one.
+
+### PostgreSQL network access
+
+The DB instance joins the EKS cluster security group, like MySQL, and RDS listens only on port 5432.
+
+**Prerequisite:** every pod that connects to the database needs to reach the instance on TCP 5432. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows TCP 5432 from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach port 5432, the deploy still succeeds and the application fails when it connects.
+
+### PostgreSQL settings
+
+- `tls` maps to `rds.force_ssl` in the parameter group: `required` sets `1`, and `optional` sets `0`. Clients that verify the server certificate need the [RDS CA bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html).
+- `serverSettings` go to the parameter group as they are. The Recipe ignores `rds.force_ssl` and `port` there, without regard to case, as the Azure Recipe ignores its TLS and port settings. A name or value RDS doesn't accept fails the deploy when RDS creates or updates the parameter group, which can be after the subnet group exists. RDS applies a static parameter, such as `shared_preload_libraries`, only when the DB instance restarts, and the Recipe doesn't restart it. A new DB instance starts with every setting.
+- `extensions` changes nothing in AWS. RDS lets the administrator create the [extensions it supports](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html), so the application creates each one in its database, as on Azure. An extension that must be preloaded, such as `pg_cron`, also needs `shared_preload_libraries` in `serverSettings` when the DB instance is created. That value replaces the RDS default, so keep `pg_stat_statements` in it.
+- `initSql` isn't supported. A nonempty value fails the deploy before the Recipe creates any AWS resource. Run the SQL from the application.
+
+### PostgreSQL requirements and limitations
+
+- `database`, `username`, and `password` must meet the RDS for PostgreSQL rules. The Recipe checks them before it creates any AWS resource, and a failed check lists every invalid value:
+  - `database` and `username`: 1 to 63 characters. Both start with a letter, contain only letters, digits, and underscores, and can't be a word RDS reserves, in any case. RDS reserves most PostgreSQL keywords, such as `select`, `user`, and `system`, and `admin`, `public`, `template0`, `rdsadmin`, and other RDS role names. Keywords added in recent PostgreSQL versions, such as `json`, are allowed. A `username` also can't start with a lowercase `pg_`.
+  - RDS accepts letters outside ASCII, such as `é`, and rejects other characters outside ASCII, such as `€`. The Recipe can't tell them apart, so it leaves them to RDS. RDS rejects such a value after the Recipe creates the subnet group and parameter group, and `rad app delete` leaves both groups.
+  - `password`: 8 to 128 printable ASCII characters, without `/`, `"`, `@`, or spaces.
+- The PostgreSQL major version is 16, the same as the Azure and Kubernetes Recipes.
+- AWS can't change `database` or `username` after the DB instance exists (`DBName` and `MasterUsername` are create-only), so keep both the same. A deploy with a new value fails with Cloud Control's `NotUpdatableException`, and the Recipe doesn't replace the instance. For another database or an app login, create it from the app with the master login, or move the data to a new `postgreSqlDatabases` resource.
+- Storage that grows outside Radius blocks every later deploy, the same way as for MySQL. Follow the [MySQL steps](#requirements-and-limitations) with `postgreSqlAllocatedStorage` and the `postgresql-<hash>` DB instances.
+- The credentials Radius uses for AWS need permission to manage RDS instances, subnet groups, and parameter groups, to describe the EKS cluster, and `rds:CreateDBSnapshot`, for the same reason as for MySQL.
+- The first RDS DB instance in an account needs the `AWSServiceRoleForRDS` service-linked role. [AWS says](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAM.ServiceLinkedRoles.html) RDS creates it when you create a DB instance, and the credentials Radius Canvas grants allow that. This wasn't tested in an account without the role. If the first deploy in a new account fails with an error about the service-linked role, deploy again, or create the role first with `aws iam create-service-linked-role --aws-service-name rds.amazonaws.com`.
+- Delete keeps a final snapshot, named `rds-snapshot-<random>`, with the instance's `radapp.io/*` tags. AWS bills its storage until you delete it. To find it, run `aws rds describe-db-snapshots --db-instance-identifier postgresql-<hash> --snapshot-type manual`.
+- Radius v0.62.0 and earlier copy the `password` into deployment operation results, as described for MySQL ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)).
+
+### PostgreSQL testing
+
+Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/postgreSqlDatabases/test/assert-aws-recipe.sh`. The rules were measured with 1,041 `CreateDBInstance` calls that couldn't create an instance, listed in the pull request. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 12 minutes, a pod connecting with TLS to `database` while plaintext was refused, `serverSettings` applied, the app creating `pg_trgm`, `tls: optional` allowing plaintext, and an unchanged redeploy that made only read calls to AWS. Delete took 9 minutes and left only the final snapshot.
 
 ## Redis on Amazon ElastiCache Serverless
 
@@ -314,3 +384,5 @@ The MongoDB Recipe was tested by hand through Radius v0.63.0 against an EKS clus
 The object storage and models Recipes were tested by hand on an EKS cluster with Radius v0.63.0 and deploy credentials limited the way Radius Canvas limits them. A pod connected to both read, wrote, listed, and deleted objects, including a multipart upload, and called the model, with no stored keys. It couldn't list other buckets or call another model, and a pod without connections could use neither. An unchanged redeploy sent no change to AWS. Delete of a bucket with objects failed as described in [Object storage requirements and limitations](#object-storage-requirements-and-limitations); after emptying the bucket, delete removed it, and a new deploy created a bucket with the same name.
 
 The MySQL Recipe was tested by hand against an EKS cluster's subnets and security group: create, unchanged redeploy, and delete through Radius. Delete removes the instance, subnet group, parameter group, and automated backups. It keeps the final snapshot described in [Requirements and limitations](#requirements-and-limitations).
+
+Pull requests evaluate the RabbitMQ Recipe for sample inputs and check the broker, the queue Pod, and the pack parameters. They also deploy it with invalid values and check that they fail before any AWS call. The RabbitMQ Recipe was tested by hand on an EKS cluster through Radius v0.63.0: create, unchanged redeploy, an AMQP connection from a pod, and delete.

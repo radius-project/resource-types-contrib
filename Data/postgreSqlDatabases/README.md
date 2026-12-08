@@ -30,6 +30,7 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 | Platform | Recipe Pack | Recipe source |
 | --- | --- | --- |
 | Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | [Authored Recipe](recipes/azure/README.md) using Azure Verified Module `avm/res/db-for-postgre-sql/flexible-server:0.15.2` |
+| AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | `ghcr.io/radius-project/aws-eks-recipes/postgresqldatabases` (Amazon RDS for PostgreSQL). See [PostgreSQL on Amazon RDS](../../recipe-packs/aws-eks/README.md#postgresql-on-amazon-rds). |
 | Kubernetes | [`recipe-packs/kubernetes/default.bicep`](../../recipe-packs/kubernetes/default.bicep) | `ghcr.io/radius-project/kube-recipes/postgresqldatabases` |
 
 ## Using the resource type
@@ -64,6 +65,11 @@ create each extension in its database. The [Azure configuration rules](recipes/a
 define list merging, explicit clearing, operator overrides, and protected
 settings. The same document explains the AVM conversion and the publication
 prerequisite for the new Recipe image.
+
+On AWS, RDS allows the extensions it supports without a server change, so
+the application creates each extension in its database, as on Azure. Server
+settings go to the DB parameter group. See
+[PostgreSQL settings](../../recipe-packs/aws-eks/README.md#postgresql-settings).
 
 On Kubernetes, both Recipes generate `CREATE EXTENSION IF NOT EXISTS`
 statements in `/docker-entrypoint-initdb.d/00-extensions.sql`. PostgreSQL
@@ -113,7 +119,8 @@ Bicep parameter if the script contains credentials. This does not change
 the existing Kubernetes Bicep ConfigMap storage: that Recipe mounts the
 script under `/docker-entrypoint-initdb.d/` and runs it when the data
 directory is empty. It does not run changed SQL against an existing volume.
-The Kubernetes Terraform Recipe does not implement `initSql`.
+The Kubernetes Terraform Recipe does not implement `initSql`. The AWS Recipe
+rejects a nonempty `initSql` before it creates any AWS resource.
 
 ### Local settings and initialization checks
 
