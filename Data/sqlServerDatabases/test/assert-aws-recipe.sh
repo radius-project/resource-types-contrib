@@ -149,6 +149,8 @@ jq -e '."AWS.RDS/DBSubnetGroup".properties.SubnetIds == ["subnet-0abc", "subnet-
 
 # The Pod creates the database only when it's missing, with the password from
 # the Secret, never in its spec. It is a Pod because Radius can't delete Jobs.
+# Radius doesn't wait for it, so it has no deadline: it restarts until it
+# succeeds, and a Pod that stopped at a deadline would never run again.
 pod_name="$(jq -r '."core/Pod".metadata.name' <<<"$out")"
 [[ "$pod_name" == "$name-db-"* ]] || fail "the Pod must be named after the DB instance, not $pod_name"
 [[ "$(jq -r 'keys | map(select(startswith("batch/"))) | length' <<<"$out")" == 0 ]] || fail "Radius can't delete Jobs, so the Recipe must not create one"
@@ -158,7 +160,7 @@ jq -e --arg name "$name" '
 ' <<<"$out" >/dev/null || fail "the Secret must hold only the password: $(jq -c '."core/Secret".metadata' <<<"$out")"
 jq -e --arg name "$name" '
   ."core/Pod" | (.metadata.namespace == "ns-a") and (.spec |
-    .restartPolicy == "OnFailure" and .activeDeadlineSeconds == 1800 and
+    .restartPolicy == "OnFailure" and (has("activeDeadlineSeconds") | not) and
     .automountServiceAccountToken == false and .nodeSelector."kubernetes.io/arch" == "amd64" and
     .securityContext.runAsNonRoot == true and (.containers | length) == 1 and (.containers[0] |
       (.image | startswith("mcr.microsoft.com/mssql/server:2022-latest@sha256:")) and

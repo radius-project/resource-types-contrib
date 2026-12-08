@@ -212,8 +212,9 @@ resource instance 'AWS.RDS/DBInstance@default' = {
 //
 // A Pod in the app's namespace creates the database when it's missing, so
 // running it again does nothing to an existing database. It is a Pod, not a
-// Job, because Radius can delete Pods but not Jobs. It restarts until it
-// succeeds, for up to 30 minutes. Kubernetes can't change most of a Pod's
+// Job, because Radius can delete Pods but not Jobs. It has no deadline and
+// restarts until it succeeds, so it recovers by itself once the cause, such
+// as network access, is fixed. Kubernetes can't change most of a Pod's
 // spec, so the Pod name hashes what can change in it: a new database,
 // username, or image gets a new Pod, and Radius deletes the old one. Radius
 // doesn't wait for the Pod: the deploy can finish before the database exists.
@@ -250,7 +251,6 @@ resource createDatabase 'core/Pod@v1' = {
   }
   spec: {
     restartPolicy: 'OnFailure'
-    activeDeadlineSeconds: 1800
     automountServiceAccountToken: false
     // The image has no arm64 build.
     nodeSelector: {
