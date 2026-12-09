@@ -28,11 +28,11 @@ resource kubernetesTerraformRecipePack 'Radius.Core/recipePacks@2025-08-01-previ
     recipes: {
       'Radius.Compute/containers': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Compute/containers/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Compute/containers/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
       'Radius.Compute/containerImages': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Compute/containerImages/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Compute/containerImages/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
         parameters: {
           registry: containerImagesRegistry
           registrySecretName: containerImagesRegistrySecretName
@@ -40,11 +40,11 @@ resource kubernetesTerraformRecipePack 'Radius.Core/recipePacks@2025-08-01-previ
       }
       'Radius.Compute/persistentVolumes': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Compute/persistentVolumes/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Compute/persistentVolumes/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
       'Radius.Compute/routes': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Compute/routes/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Compute/routes/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
         parameters: {
           gateway_name: routesGatewayName
           gateway_namespace: routesGatewayNamespace
@@ -52,45 +52,45 @@ resource kubernetesTerraformRecipePack 'Radius.Core/recipePacks@2025-08-01-previ
       }
       'Radius.Security/secrets': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Security/secrets/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Security/secrets/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
       'Radius.Data/mySqlDatabases': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/mySqlDatabases/recipes/kubernetes/terraform?ref=65458052230283d32ebeeae273db73b586501fce'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/mySqlDatabases/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
       'Radius.Data/mongoDatabases': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/mongoDatabases/recipes/kubernetes/terraform?ref=afc04a6719dd580f0d180929f50cd9ed992f2c4d'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/mongoDatabases/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
         parameters: mongoCredentialsSecretName == '' ? {} : {
           mongoCredentialsSecretName: mongoCredentialsSecretName
         }
       }
       'Radius.Data/postgreSqlDatabases': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/postgreSqlDatabases/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/postgreSqlDatabases/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
       'Radius.Data/redisCaches': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/redisCaches/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/redisCaches/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
       'Radius.Data/sqlServerDatabases': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/sqlServerDatabases/recipes/kubernetes/terraform?ref=1f7364d24e7f244a5ae83a00855b7e2834098728'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/sqlServerDatabases/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
         parameters: sqlServerAcceptEula == 'Y' ? {
           sqlServerAcceptEula: sqlServerAcceptEula
         } : {}
       }
       'Radius.Messaging/kafka': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Messaging/kafka/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Messaging/kafka/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
       'Radius.Messaging/rabbitMQ': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Messaging/rabbitMQ/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Messaging/rabbitMQ/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
       'Radius.Storage/objectStorage': {
         kind: 'terraform'
-        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Storage/objectStorage/recipes/kubernetes/terraform?ref=4f47be7b71946da3fa883460dc029203cc2f618f'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Storage/objectStorage/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
     }
   }

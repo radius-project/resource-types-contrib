@@ -106,24 +106,16 @@ There is no Terraform publication service in this change.
 | `Radius.Security/secrets` | `Security/secrets/recipes/kubernetes/terraform` | Main pin |
 | `Radius.Data/postgreSqlDatabases` | `Data/postgreSqlDatabases/recipes/kubernetes/terraform` | Main pin |
 | `Radius.Data/redisCaches` | `Data/redisCaches/recipes/kubernetes/terraform` | Main pin |
-| `Radius.Data/mySqlDatabases` | `Data/mySqlDatabases/recipes/kubernetes/terraform` | [#512](https://github.com/radius-project/resource-types-contrib/pull/512): `65458052230283d32ebeeae273db73b586501fce` |
+| `Radius.Data/mySqlDatabases` | `Data/mySqlDatabases/recipes/kubernetes/terraform` | Main pin (merged #512) |
 | `Radius.Messaging/rabbitMQ` | `Messaging/rabbitMQ/recipes/kubernetes/terraform` | Main pin (merged #513) |
 | `Radius.Messaging/kafka` | `Messaging/kafka/recipes/kubernetes/terraform` | Main pin (merged #514) |
-| `Radius.Data/sqlServerDatabases` | `Data/sqlServerDatabases/recipes/kubernetes/terraform` | [#515](https://github.com/radius-project/resource-types-contrib/pull/515): `1f7364d24e7f244a5ae83a00855b7e2834098728` |
-| `Radius.Data/mongoDatabases` | `Data/mongoDatabases/recipes/kubernetes/terraform` | [#516](https://github.com/radius-project/resource-types-contrib/pull/516): `afc04a6719dd580f0d180929f50cd9ed992f2c4d` |
+| `Radius.Data/sqlServerDatabases` | `Data/sqlServerDatabases/recipes/kubernetes/terraform` | Main pin (merged #515) |
+| `Radius.Data/mongoDatabases` | `Data/mongoDatabases/recipes/kubernetes/terraform` | Main pin (merged #516) |
 | `Radius.Storage/objectStorage` | `Storage/objectStorage/recipes/kubernetes/terraform` | Main pin (merged #517) |
 
-The main pin is `4f47be7b71946da3fa883460dc029203cc2f618f`.
-The three database PRs (#512, #515, and #516) were still open when these pins
-were refreshed on 2026-12-08. Their code is fetched from the listed commits,
-not from main. This pack assumes they will merge; it does not mark them as
-merged. Register their matching Resource Type schemas before deployment.
-Do not treat this pack as a stable release until those Recipes are reviewed
-and merged and the final pins are checked. A merge does not update the pins
-automatically.
-The pack is independent of the proposed default-pack changes in
-[#518](https://github.com/radius-project/resource-types-contrib/pull/518) and
-does not change another author's work in [#359](https://github.com/radius-project/resource-types-contrib/pull/359).
+All 13 entries use main revision `14a0f2370eb153e6de73a4505929d1a25a8ecdfc`, selected on 2026-12-09 after #512, #515, and #516 merged. Their matching shared applications and helpers are now on main. Register the Resource Type schemas from this revision before deployment. Later merges do not update these immutable pins automatically.
+
+The pack is independent of the proposed default-pack changes in [#518](https://github.com/radius-project/resource-types-contrib/pull/518) and does not change another author's work in [#359](https://github.com/radius-project/resource-types-contrib/pull/359).
 
 The pinned PostgreSQL Terraform Recipe supports TLS and settings, but does
 not run `initSql`. That fix is tracked in
@@ -182,15 +174,7 @@ skipped without operator consent, and image builds retain the shared
 registry-test exclusion tracked in #398. No live deployment is implied by
 successful static checks or module downloads.
 
-Deployment tests also need the matching shared applications and helpers from
-the three database PRs after they merge. The pack does not copy their test or
-Recipe code. MongoDB pack entries pass `terraform` to the authenticated
-write/read lifecycle; this uses state-backed credentials and does not create
-the Bicep input Secret. A missing MongoDB helper is an error, not a generic
-test pass. Until the matching sources are present, static validation and
-module downloads do not prove that these deployment tests work. The current
-MySQL pack-entry selection remains connection-only; it does not claim
-transport-policy coverage.
+Deployment tests use the merged shared applications and helpers; the pack does not copy their test or Recipe code. MongoDB pack entries pass `terraform` to the authenticated write/read lifecycle; this uses state-backed credentials and does not create the Bicep input Secret. A missing MongoDB helper is an error, not a generic test pass. The current MySQL pack-entry selection tests both required and optional transport policies when the matching merged namespace sources are present. Static validation and module downloads do not prove live deployment behavior.
 
 Both outer test drivers count entry exit code `77` as skipped, not tested or
 failed, and continue with other entries. If every selected test is skipped
