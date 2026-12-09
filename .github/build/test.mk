@@ -109,6 +109,10 @@ test-direct-module-recipes-unit: test-recipe-pack-entries-unit ## Compatibility 
 test-redis-connection-integration: ## Test the Redis probe with real local TLS Redis (requires Docker and OpenSSL)
 	@bash ./.github/scripts/tests/test-redis-connection-integration.sh
 
+.PHONY: test-redis-cluster-commands
+test-redis-cluster-commands: ## Test the Redis Cluster command rules the AWS Redis Recipe documents, against a local Valkey cluster (requires Docker and OpenSSL)
+	@bash ./.github/scripts/tests/test-redis-cluster-commands.sh
+
 .PHONY: test-recipe-pack-entries-unit
 test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pack entry test scripts (no live environment needed)
 	@bash ./.github/scripts/tests/test-azure-cli-with-refresh.sh
