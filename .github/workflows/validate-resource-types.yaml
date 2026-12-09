@@ -31,6 +31,32 @@ on:
 permissions: {}
 
 jobs:
+  # The Recipe validation job is close to its timeout, so this contract check
+  # gets its own job.
+  validate-aws-postgresql-recipe:
+    name: Validate AWS PostgreSQL Recipe contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The edge Radius CLI installer pulls the CLI with ORAS.
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.0"
+
+      - name: Install Radius CLI
+        run: make install-radius-cli RAD_VERSION="${{ inputs.version || 'edge' }}"
+
+      - name: Validate AWS PostgreSQL Recipe contract
+        run: Data/postgreSqlDatabases/test/assert-aws-recipe.sh
+
   validate-release-automation:
     name: Validate Release Automation
     runs-on: ubuntu-24.04
@@ -262,6 +288,10 @@ jobs:
         if: matrix.recipe == 'bicep'
         run: node --test .github/scripts/tests/test-kafka-kubernetes.js
 
+      - name: Test SQL Server bootstrap and Bicep contract
+        if: matrix.recipe == 'bicep'
+        run: node --test .github/scripts/tests/test-sqlserver-kubernetes.js
+
       - name: Test Redis client authentication
         if: matrix.recipe == 'bicep'
         run: make test-redis-connection-integration
@@ -292,6 +322,10 @@ jobs:
       - name: Test Kafka Terraform inputs
         if: matrix.recipe == 'terraform'
         run: make test-kafka-inputs
+
+      - name: Test SQL Server Terraform inputs
+        if: matrix.recipe == 'terraform'
+        run: make test-sqlserver-inputs
 
       # this setups a local k3d cluster for testing purposes, creates workspace, group and  env preview
       - name: Create Radius Cluster
