@@ -207,6 +207,11 @@ jobs:
       - name: Create Radius Cluster
         run: make create-radius-cluster
 
+      # Registers this checkout's type, so the checks use its schema rather
+      # than the copy built into Radius.
+      - name: Build MongoDB resource type
+        run: make build-resource-type TYPE_FOLDER=Data/mongoDatabases
+
       # The password check fails before any AWS call.
       - name: Validate AWS MongoDB Recipe input checks
         run: Data/mongoDatabases/test/assert-aws-input-checks.sh
@@ -239,6 +244,11 @@ jobs:
 
       - name: Create Radius Cluster
         run: make create-radius-cluster
+
+      # Registers this checkout's type, so the checks use its schema rather
+      # than the copy built into Radius.
+      - name: Build RabbitMQ resource type
+        run: make build-resource-type TYPE_FOLDER=Messaging/rabbitMQ
 
       - name: Validate AWS RabbitMQ Recipe input checks
         run: Messaging/rabbitMQ/test/assert-aws-input-checks.sh
