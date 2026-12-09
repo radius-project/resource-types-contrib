@@ -1,5 +1,115 @@
 # Plan: CI coverage for committed Recipe Packs (Issue #312)
 
+## Managed Kubernetes deployment tests (AKS and EKS)
+
+`managed-kubernetes-recipe-pack-tests.yaml` adds a manual, opt-in cloud test
+path. Select `aks`, `eks`, or `both`. There is no Kubernetes version matrix
+and no schedule. AKS uses its service default version. EKS uses the default
+version of the pinned `eksctl` tool.
+
+Each selected provider gets a **new cluster for that run**. The workflow does
+not attach to an existing cluster. It installs the same Radius, Contour, Dapr,
+and HPA permissions as the KinD path, then creates the existing `default`
+workspace and `radius-recipe-validation` namespace. It checks managed node
+provider IDs and a default StorageClass. The pack runner checks a run-owned
+ConfigMap before it changes the cluster context's resources. EKS uses the EBS CSI add-on with an
+IAM role and a `gp3` default class with `WaitForFirstConsumer` and `Delete`.
+AKS uses its installed default class.
+
+These are the generic **Kubernetes** recipes running on AKS or EKS. The
+`azure-aks` and `aws-eks` packs provision cloud services and are not selected.
+Blob/Azurite remains the Kubernetes object storage contract; these tests do
+not substitute S3 or Azure Storage.
+
+The test runner discovers the checked-in Kubernetes pack entries, publishes
+their recipes from the checkout, and runs their existing `test/app.bicep`
+applications through the shared pack-entry lifecycle. The Bicep pack keeps
+its mappings; only repository-owned source locations and HTTP transport
+change. A generated Terraform pack tests the same type set with the same
+applications. Checked-in Terraform packs are also tested when present and
+mapped to the `kubernetes` platform group. A missing Terraform backend fails
+the run instead of reducing coverage.
+
+The registry runs inside the cluster. The runner publishes through a local
+port-forward; Radius reads recipes through cluster DNS. The existing
+Terraform module server supplies the Terraform archives.
+
+### Operator setup and approval
+
+Configure these **repository** variables before dispatch:
+
+| Variable | Purpose |
+| --- | --- |
+| `RTC_AKS_TESTS_ENABLED` | Set to `true` only after AKS approvals, trust, and budget are ready. |
+| `RTC_AKS_TEST_REGION` | Azure region with quota for two `Standard_D4s_v5` nodes. |
+| `RTC_EKS_TESTS_ENABLED` | Set to `true` only after EKS approvals, trust, and budget are ready. |
+| `RTC_EKS_TEST_REGION` | AWS region with quota for two `m5.xlarge` nodes. |
+| `AWS_ACCOUNT_ID` | Expected 12-digit AWS account ID. |
+
+AKS uses the existing `azure` environment approval gate and the existing
+`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` secrets.
+The Azure identity needs rights to create and delete the test resource group,
+AKS cluster, managed identity, and managed node resources. It needs permission
+to fetch the new cluster's admin credentials. No Radius Azure provider or
+`TEST_AZURE_OIDC_JSON` is needed for these Kubernetes workloads.
+
+EKS requires a protected `aws` environment and an `AWS_ROLE_TO_ASSUME` OIDC
+role secret. Configure that role for a six-hour session. It needs the
+permissions required by `eksctl` for EKS, managed node groups, CloudFormation,
+VPC resources, IAM roles, OIDC, and the EBS CSI role. Node roles need image
+pull access; CSI needs disk create/delete access. No long-lived AWS access
+keys are used.
+
+Set required reviewers and allowed deployment branches on both environments.
+The separate approval job follows the existing Azure approval pattern. OIDC
+uses the selected branch, not an environment subject. Restrict cloud trust
+to this repository and approved refs. The test job runs the selected
+checkout after approval; do not approve an untrusted ref. Environment-only
+secrets are not passed from the separate gate: use repository secrets, as
+the existing Azure validation path does.
+
+Dispatch from the Actions page, or, after the workflow is available:
+
+```bash
+gh workflow run managed-kubernetes-recipe-pack-tests.yaml \
+  --ref main -f provider=both -f version=edge
+```
+
+### Cleanup and coverage limits
+
+Cloud resources use `rtc-<aks|eks>-<run-id>-<attempt>` names and an `rtc-owner`
+tag containing the repository, run ID, and attempt. Setup refuses an existing
+group or cluster stack. Cleanup checks the account and ownership tag before
+deletion. Failed setup still enables cleanup once creation can start.
+EKS cleanup removes load balancer Services and the test, Radius, and Dapr
+namespaces while the CSI controller still runs. It waits for their PV deletion,
+then waits for `eksctl` deletion.
+AKS cleanup waits for deletion of the owned resource group and cluster.
+Cleanup failures fail the job.
+
+Runner loss, forced cancellation, provider outages, or an expired credential
+can prevent cleanup. Check the named resource group or `eksctl-<name>-cluster`
+stack and its ownership tag. Recover with the cloud tools only after checking
+the account, tag, node groups, load balancers, disks, and stacks. Never delete
+an unrelated cluster or shared resource group.
+
+`containerImages` is still skipped under #398. Managed-cluster SQL Server
+tests are explicitly skipped: this lane does not grant operator license
+consent. Kubernetes object storage uses its existing Secret lifecycle helper;
+credential values are never Recipe Pack or Environment parameters.
+
+This branch starts from `main`. PRs #512, #515, #516, #518, and #547 were open
+when the implementation was added; their unmerged recipe code is not copied
+here. The baseline Bicep pack has eight entries. The expanded packs can add
+coverage after their prerequisite recipes and test lifecycles merge. Their
+merge state is not evidence that these cloud tests passed.
+
+Offline checks use `make test-managed-kubernetes-unit` and the existing pack
+script tests. They check ownership, failed creation, cleanup, source routing,
+backend selection, failure handling, and explicit exclusions. **A passing
+offline run does not prove a live AKS or EKS deployment.** No cloud deployment
+is claimed until an approved workflow run succeeds.
+
 ## Problem
 
 The checked-in Recipe Packs are the files users actually install:
@@ -53,7 +163,7 @@ Three testing layers use these shared helpers:
   per-template parameter detection from `deploy-checked-in-azure-recipe-pack.sh`,
   generalized). This replaces the two hand-written Azure steps and adds the
   missing Kubernetes step, with one call per platform group:
-  - `validate-resource-types.yaml` calls it with `kubernetes` (local k3d, free).
+  - `validate-resource-types.yaml` calls it with `kubernetes` (local KinD, free).
   - `validate-azure-recipes.yaml` calls it with `azure` (real Azure resources,
     already gated by the existing approval flow for forks).
   These calls run in the Bicep jobs, after the build step.
@@ -127,8 +237,9 @@ The implementation follows these steps:
 - Testing every possible property value, including every declared `enum`
   value. Deployment tests use the test app's values, with explicit checks
   for both MySQL TLS values.
-- Any new cloud platform support — the framework only covers platform groups
-  that already have a CI job (`kubernetes`, `azure`) to plug into.
+- Cloud-resource packs outside the existing `azure` tests. The manual managed
+  cluster lane above tests the `kubernetes` platform group on AKS and EKS, not
+  the `aws` cloud-resource group.
 
 ## Open Questions / Risks
 

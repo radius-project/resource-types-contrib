@@ -1,0 +1,106 @@
+#!/bin/bash
+# Copyright 2026 The Radius Authors.
+# Licensed under the Apache License, Version 2.0.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=.github/scripts/lib-recipe-packs.sh
+source "$script_dir/lib-recipe-packs.sh"
+export RTC_TEST_PLATFORM=kubernetes RTC_MANAGED_CLUSTER_TESTS=1
+export RTC_RECIPE_REGISTRY=reciperegistry.radius-recipe-registry.svc.cluster.local:5000
+
+[[ "${GITHUB_REPOSITORY:-}" == radius-project/resource-types-contrib &&
+    "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]] || {
+    echo "Error: managed pack tests require a GitHub run identity." >&2; exit 1;
+}
+marker="$(kubectl get configmap rtc-managed-cluster-owner --namespace kube-system -o json)"
+jq -e --arg owner "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
+    '.data.owner == $owner' <<<"$marker" >/dev/null || {
+    echo "Error: current Kubernetes context is not owned by this test run." >&2; exit 1;
+}
+
+tmp="$(mktemp -d "$RTC_REPO_ROOT/.rtc-managed-packs-XXXXXX")"
+forward_pid=""
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [[ -n "$forward_pid" ]]; then
+        kill "$forward_pid" 2>/dev/null || true
+        wait "$forward_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$tmp"
+    exit "$status"
+}
+trap cleanup EXIT
+
+kubectl create namespace radius-recipe-registry
+kubectl apply -n radius-recipe-registry -f "$RTC_REPO_ROOT/.github/build/recipe-registry.yaml"
+kubectl rollout status deployment/reciperegistry -n radius-recipe-registry --timeout=180s
+kubectl port-forward -n radius-recipe-registry service/reciperegistry 5000:5000 >"$tmp/registry-forward.log" 2>&1 &
+forward_pid=$!
+ready=false
+for ((attempt=0; attempt<30; attempt++)); do
+    if ! kill -0 "$forward_pid" 2>/dev/null; then
+        cat "$tmp/registry-forward.log" >&2
+        echo "Error: recipe registry port-forward stopped." >&2
+        exit 1
+    fi
+    if curl --max-time 2 -fsS http://localhost:5000/v2/ >/dev/null 2>&1; then ready=true; break; fi
+    sleep 2
+done
+[[ "$ready" == true ]] || { echo "Error: recipe registry is not ready." >&2; exit 1; }
+
+# Register and publish only types present in the checked-in Kubernetes packs.
+# Do not pull implementations from open integration PRs or test cloud-resource packs.
+packs="$(rtc_recipe_packs_for_platform_group kubernetes)"
+[[ -n "$packs" ]] || { echo "Error: no Kubernetes packs found." >&2; exit 1; }
+registered="$(rad resource-type list)"
+types=""
+while IFS= read -r pack; do
+    pack_types="$(rtc_list_recipe_pack_types "$pack")"
+    types+="$pack_types"$'\n'
+done <<<"$packs"
+types="$(sort -u <<<"$types")"
+while IFS= read -r type; do
+    [[ -n "$type" ]] || continue
+    if ! awk -v type="Radius.$type" '{for (i=1;i<=NF;i++) if ($i==type) found=1}
+        END {exit !found}' <<<"$registered"; then
+        bash "$script_dir/build-resource-type.sh" "$RTC_REPO_ROOT/$type"
+    else
+        # A local Bicep extension is still needed for the checkout's test apps.
+        rad bicep publish-extension -f "$RTC_REPO_ROOT/$type/${type##*/}.yaml" \
+            --target "$RTC_REPO_ROOT/$type/${type##*/}.yaml-extension.tgz"
+    fi
+done <<<"$types"
+bash "$script_dir/update-bicepconfig.sh"
+
+# Build the module server before deploying any checked-in Terraform pack.
+while IFS= read -r type; do
+    [[ -n "$type" ]] || continue
+    bash "$script_dir/build-terraform-recipe.sh" "$RTC_REPO_ROOT/$type/recipes/kubernetes/terraform"
+done <<<"$types"
+kubectl rollout status deployment/tf-module-server -n radius-test-tf-module-server --timeout=180s
+
+failures=0
+while IFS= read -r pack; do
+    template="$(rtc_recipe_pack_template "$pack")"
+    # Keep the committed Bicep mappings; change only repo-owned source transport.
+    local_template="$tmp/$pack.bicep"
+    if RECIPE_PACK_USE_LOCAL_RECIPES=true bash "$script_dir/prepare-local-recipe-pack.sh" "$template" "$local_template" &&
+        rad deploy "$local_template" --group default --environment default &&
+        bash "$script_dir/test-all-recipe-pack-entries.sh" kubernetes default default "$local_template"; then
+        echo "==> PASSED: $pack"
+    else
+        echo "Error: checked-in Kubernetes pack '$pack' failed." >&2
+        failures=$((failures + 1))
+    fi
+done <<<"$packs"
+
+terraform_pack="$tmp/managedterraform.bicep"
+RTC_RECIPE_PACK_TYPES="$types" RECIPE_PLATFORM_FILTER=kubernetes \
+    bash "$script_dir/generate-recipe-pack.sh" "$RTC_REPO_ROOT" managedterraform "$terraform_pack"
+if ! { rad deploy "$terraform_pack" --group default --environment default &&
+    bash "$script_dir/test-all-recipe-pack-entries.sh" kubernetes default default "$terraform_pack"; }; then
+    failures=$((failures + 1))
+fi
+[[ "$failures" == 0 ]]

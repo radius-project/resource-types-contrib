@@ -93,6 +93,9 @@ jobs:
       - name: Run workspace bootstrap tests
         run: make test-workspace-bootstrap
 
+      - name: Test managed Kubernetes infrastructure offline
+        run: make test-managed-kubernetes-unit
+
       - name: Run Bicep configuration tests
         run: make test-bicepconfig
 

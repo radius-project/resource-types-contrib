@@ -1,0 +1,298 @@
+#!/bin/bash
+# Copyright 2026 The Radius Authors.
+# Licensed under the Apache License, Version 2.0.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+mkdir -p "$tmp/bin" "$tmp/scripts"
+cp "$root/.github/scripts/managed-kubernetes-cluster.sh" "$tmp/scripts/"
+export CALL_LOG="$tmp/calls" STORAGE_MANIFEST="$tmp/storage.yaml"
+export GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=2 GITHUB_REPOSITORY=radius-project/resource-types-contrib
+export RUNNER_TEMP="$tmp" GITHUB_OUTPUT="$tmp/output" GITHUB_ENV="$tmp/env"
+export RTC_CLOUD_TESTS_APPROVED=true RTC_CLOUD_REGION=test-region
+export AZURE_SUBSCRIPTION_ID=test-subscription AWS_ACCOUNT_ID=123456789012
+export PATH="$tmp/bin:$PATH"
+owner="$GITHUB_REPOSITORY/123/2"
+export MOCK_OWNER="$owner" MOCK_EXISTS=false MOCK_CLUSTER_MISSING=true
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+reset_calls() { : >"$CALL_LOG"; : >"$GITHUB_OUTPUT"; : >"$GITHUB_ENV"; }
+reject() {
+    if bash "$tmp/scripts/managed-kubernetes-cluster.sh" "$@" >"$tmp/transcript" 2>&1; then
+        fail "expected rejection: $*"
+    fi
+}
+cat >"$tmp/bin/az" <<'EOF'
+#!/bin/bash
+echo "az $*" >>"$CALL_LOG"
+case "$1 $2" in
+    'account show') echo "${MOCK_SUBSCRIPTION:-test-subscription}" ;;
+    'group exists') echo "$MOCK_EXISTS" ;;
+    'group show') echo "$MOCK_OWNER" ;;
+    'group delete') exit "${MOCK_DELETE_STATUS:-0}" ;;
+    'aks create') exit "${MOCK_CREATE_STATUS:-0}" ;;
+    *) exit 0 ;;
+esac
+EOF
+cat >"$tmp/bin/aws" <<'EOF'
+#!/bin/bash
+echo "aws $*" >>"$CALL_LOG"
+case "$1 $2" in
+    'sts get-caller-identity') echo "${MOCK_ACCOUNT:-123456789012}" ;;
+    'cloudformation describe-stacks')
+        if [[ "${MOCK_DENIED:-false}" == true ]]; then echo AccessDenied >&2; exit 1; fi
+        if [[ "$MOCK_EXISTS" == false ]]; then
+            echo 'ValidationError: Stack with id eksctl-rtc-eks-123-2-cluster does not exist' >&2
+            exit 1
+        fi
+        jq -n --arg owner "$MOCK_OWNER" '{Stacks:[{Tags:[{Key:"rtc-owner",Value:$owner}]}]}'
+        ;;
+    'eks describe-cluster')
+        if [[ "$MOCK_CLUSTER_MISSING" == true ]]; then echo ResourceNotFoundException >&2; exit 1; fi
+        jq -n --arg owner "$MOCK_OWNER" '{cluster:{status:"ACTIVE",tags:{"rtc-owner":$owner}}}'
+        ;;
+    'eks update-kubeconfig') ;;
+    *) exit 99 ;;
+esac
+EOF
+cat >"$tmp/bin/eksctl" <<'EOF'
+#!/bin/bash
+echo "eksctl $*" >>"$CALL_LOG"
+[[ "$1" != create ]] || exit "${MOCK_CREATE_STATUS:-0}"
+exit "${MOCK_DELETE_STATUS:-0}"
+EOF
+cat >"$tmp/bin/kubectl" <<'EOF'
+#!/bin/bash
+echo "kubectl $*" >>"$CALL_LOG"
+case "$1 $2" in
+    'get nodes')
+        jq -n --arg provider "${MOCK_PROVIDER:-aws}" '
+            {items:[range(2) | {spec:{providerID:($provider + ":///node")},
+                status:{conditions:[{type:"Ready",status:"True"}]}}]}'
+        ;;
+    'get storageclasses')
+        echo '{"items":[{"metadata":{"name":"default","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"reclaimPolicy":"Delete"}]}'
+        ;;
+    'get services')
+        echo '{"items":[{"metadata":{"name":"envoy","namespace":"radius-system"},"spec":{"type":"LoadBalancer"}}]}'
+        ;;
+    'get persistentvolumes')
+        echo '{"items":[{"metadata":{"name":"test-disk"},"spec":{"claimRef":{"namespace":"radius-recipe-validation"}}},{"metadata":{"name":"dapr-disk"},"spec":{"claimRef":{"namespace":"dapr-system"}}}]}'
+        ;;
+    'get configmap')
+        jq -n --arg owner "$MOCK_OWNER" '{data:{owner:$owner}}'
+        ;;
+    'apply -f') cat >"$STORAGE_MANIFEST" ;;
+esac
+if [[ "$1" == port-forward ]]; then exec sleep 120; fi
+exit 0
+EOF
+for script in install-test-radius verify-ucp-readiness create-workspace; do
+    # shellcheck disable=SC2016
+    printf '#!/bin/bash\necho "%s" >>"$CALL_LOG"\n' "$script" >"$tmp/scripts/$script.sh"
+done
+chmod +x "$tmp/bin/"*
+
+reset_calls
+RTC_CLOUD_TESTS_APPROVED=false reject create aks
+[[ ! -s "$CALL_LOG" ]] || fail "unapproved test touched the cloud"
+RTC_CLOUD_TESTS_APPROVED=false reject delete eks
+[[ ! -s "$CALL_LOG" ]] || fail "unapproved cleanup touched the cloud"
+MOCK_SUBSCRIPTION=wrong reject create aks
+! grep -q 'group create' "$CALL_LOG" || fail "wrong subscription created infrastructure"
+reset_calls
+MOCK_EXISTS=true reject create aks
+[[ ! -s "$GITHUB_OUTPUT" ]] || fail "existing group became eligible for cleanup"
+reset_calls
+MOCK_ACCOUNT=000000000000 reject create eks
+! grep -q cloudformation "$CALL_LOG" || fail "wrong AWS account touched stacks"
+MOCK_DENIED=true reject delete eks
+! grep -q 'eksctl delete' "$CALL_LOG" || fail "authorization failure became a missing cluster"
+reset_calls
+MOCK_EXISTS=true MOCK_OWNER=foreign reject delete aks
+MOCK_EXISTS=true MOCK_OWNER=foreign reject delete eks
+! grep -qE 'az group delete|eksctl delete' "$CALL_LOG" || fail "foreign resources were deleted"
+MOCK_EXISTS=true MOCK_OWNER="" reject delete eks
+MOCK_EXISTS=true MOCK_DELETE_STATUS=1 reject delete aks
+MOCK_EXISTS=true MOCK_DELETE_STATUS=1 reject delete eks
+
+reset_calls
+MOCK_CREATE_STATUS=1 reject create aks
+grep -Fxq cleanup=true "$GITHUB_OUTPUT" || fail "partial Azure create lost cleanup eligibility"
+! grep -q install-test-radius "$CALL_LOG" || fail "failed create installed Radius"
+MOCK_EXISTS=true bash "$tmp/scripts/managed-kubernetes-cluster.sh" delete aks
+grep -Fq 'az group delete --name rtc-aks-123-2 --yes' "$CALL_LOG" || fail "owned Azure group not deleted"
+
+reset_calls
+MOCK_CREATE_STATUS=1 reject create eks
+grep -Fxq cleanup=true "$GITHUB_OUTPUT" || fail "partial EKS create lost cleanup eligibility"
+jq -e --arg owner "$owner" '
+    .metadata.tags["rtc-owner"] == $owner and
+    (.metadata | has("version") | not) and .iam.withOIDC and
+    .addons[0].name == "aws-ebs-csi-driver" and
+    (.addons[0].attachPolicyARNs | length) == 1
+' "$tmp/rtc-eks-123-2.eksctl.json" >/dev/null || fail "EKS config lost storage, ownership, or default-version policy"
+MOCK_EXISTS=true bash "$tmp/scripts/managed-kubernetes-cluster.sh" delete eks
+grep -Fq 'eksctl delete cluster --name rtc-eks-123-2 --region test-region --wait' "$CALL_LOG" ||
+    fail "partial EKS stack was not deleted"
+
+reset_calls
+MOCK_PROVIDER=kind reject create aks
+! grep -q install-test-radius "$CALL_LOG" || fail "local cluster passed managed-cluster verification"
+reset_calls
+bash "$tmp/scripts/managed-kubernetes-cluster.sh" create eks
+grep -Fq "KUBECONFIG=$tmp/rtc-eks-123-2.kubeconfig" "$GITHUB_ENV" || fail "cluster context not isolated"
+grep -q 'ebs.csi.aws.com' "$STORAGE_MANIFEST" || fail "EKS did not install a CSI-backed default"
+grep -q WaitForFirstConsumer "$STORAGE_MANIFEST" || fail "EKS storage lost topology-aware binding"
+grep -q 'reclaimPolicy: Delete' "$STORAGE_MANIFEST" || fail "test volumes can outlive their claims"
+grep -q create-workspace "$CALL_LOG" || fail "managed setup did not use existing environment bootstrap"
+reset_calls
+MOCK_EXISTS=true MOCK_CLUSTER_MISSING=false bash "$tmp/scripts/managed-kubernetes-cluster.sh" delete eks
+grep -q 'kubectl delete namespace radius-recipe-validation' "$CALL_LOG" || fail "PVC cleanup must precede EKS deletion"
+grep -q 'kubectl delete service envoy -n radius-system' "$CALL_LOG" || fail "load balancer cleanup was omitted"
+grep -q 'kubectl wait --for=delete persistentvolume/test-disk' "$CALL_LOG" || fail "disk deletion must finish before EKS deletion"
+grep -q 'kubectl wait --for=delete persistentvolume/dapr-disk' "$CALL_LOG" || fail "Dapr disks can outlive EKS deletion"
+[[ "$(tail -n1 "$CALL_LOG")" == 'eksctl delete cluster --name rtc-eks-123-2 --region test-region --wait' ]] ||
+    fail "EKS was deleted before Kubernetes cloud resources"
+
+cat >"$tmp/bin/rad" <<'EOF'
+#!/bin/bash
+echo "rad $*" >>"$CALL_LOG"
+EOF
+cat >"$tmp/bin/helm" <<'EOF'
+#!/bin/bash
+echo "helm $*" >>"$CALL_LOG"
+EOF
+chmod +x "$tmp/bin/rad" "$tmp/bin/helm"
+reset_calls
+bash "$root/.github/scripts/install-test-radius.sh"
+grep -Fxq 'rad install kubernetes --set rp.publicEndpointOverride=localhost:8081 --set dashboard.enabled=false' "$CALL_LOG" ||
+    fail "shared installer changed the default Radius install"
+grep -q 'helm upgrade --install dapr' "$CALL_LOG" || fail "shared installer lost Dapr"
+grep -q radius-hpa-manager "$STORAGE_MANIFEST" || fail "shared installer lost HPA permissions"
+reset_calls
+AZURE_WORKLOAD_IDENTITY_ENABLED=true AZURE_CLIENT_ID=test-client bash "$root/.github/scripts/install-test-radius.sh"
+grep -q -- '--set global.azureWorkloadIdentity.enabled=true' "$CALL_LOG" ||
+    fail "shared installer lost the KinD Azure workload identity option"
+
+# Exercise the real pack orchestration and entry selection, not cloud APIs.
+cp "$root/.github/scripts/"*.sh "$tmp/scripts/"
+fixture="$tmp/repo"
+mkdir -p "$fixture/recipe-packs/kubernetes" "$fixture/.github/build"
+cp "$root/.github/build/recipe-registry.yaml" "$fixture/.github/build/"
+cat >"$fixture/recipe-packs/kubernetes/default.bicep" <<'EOF'
+extension radius
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'default'
+  properties: {
+    recipes: {
+      'Radius.Data/widgets': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/widgets:latest'
+      }
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/sqlserverdatabases:latest'
+      }
+      'Radius.Compute/containerImages': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/containerimages:latest'
+      }
+    }
+  }
+}
+EOF
+for type in Data/widgets Data/sqlServerDatabases Compute/containerImages AI/models; do
+    mkdir -p "$fixture/$type/recipes/kubernetes/bicep" "$fixture/$type/recipes/kubernetes/terraform" "$fixture/$type/test"
+    printf 'param context object\n' >"$fixture/$type/recipes/kubernetes/bicep/main.bicep"
+    printf 'variable "context" {}\n' >"$fixture/$type/recipes/kubernetes/terraform/main.tf"
+    printf 'param applicationName string\n' >"$fixture/$type/test/app.bicep"
+done
+for script in build-resource-type build-bicep-recipe build-terraform-recipe update-bicepconfig; do
+    # shellcheck disable=SC2016
+    printf '#!/bin/bash\necho "%s $*" >>"$CALL_LOG"\n' "$script" >"$tmp/scripts/$script.sh"
+done
+cat >"$tmp/bin/rad" <<'EOF'
+#!/bin/bash
+echo "rad $*" >>"$CALL_LOG"
+if [[ "$1 $2" == 'resource-type list' ]]; then
+    echo 'Radius.Data/widgets'
+elif [[ "$1" == deploy ]]; then
+    cp "$2" "$RUNNER_TEMP/captured-$(basename "$2")"
+fi
+EOF
+cat >"$tmp/bin/curl" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+cat >"$tmp/scripts/test-recipe-pack-entry.sh" <<'EOF'
+#!/bin/bash
+echo "entry $1 kind=$RTC_RECIPE_PACK_TEST_KIND" >>"$CALL_LOG"
+[[ "$RTC_RECIPE_PACK_TEST_KIND" != "${FAIL_ENTRY_KIND:-}" ]]
+EOF
+chmod +x "$tmp/bin/"* "$tmp/scripts/"*.sh
+reset_calls
+if (
+    cd "$fixture"
+    RTC_REPO_ROOT="$fixture" MOCK_OWNER=foreign bash "$tmp/scripts/test-managed-kubernetes-packs.sh"
+) >"$tmp/pack-output" 2>&1; then
+    fail "managed pack tests accepted an unowned Kubernetes context"
+fi
+! grep -q 'kubectl create namespace' "$CALL_LOG" || fail "unowned context was changed"
+reset_calls
+(
+    cd "$fixture"
+    RTC_REPO_ROOT="$fixture" bash "$tmp/scripts/test-managed-kubernetes-packs.sh"
+) >"$tmp/pack-output" 2>&1 || { cat "$tmp/pack-output"; fail "managed pack orchestration failed"; }
+grep -q 'entry Data/widgets kind=bicep' "$CALL_LOG" || fail "checked-in Bicep pack was not tested"
+grep -q 'entry Data/widgets kind=terraform' "$CALL_LOG" || fail "Terraform equivalent was not tested"
+! grep -q '^entry Data/sqlServerDatabases' "$CALL_LOG" || fail "SQL license terms were silently accepted"
+! grep -q '^entry Compute/containerImages' "$CALL_LOG" || fail "containerImages exclusion was bypassed"
+! grep -q 'build-resource-type.*Data/widgets' "$CALL_LOG" || fail "registered resource type was rebuilt"
+grep -q 'rad bicep publish-extension.*Data/widgets/widgets.yaml' "$CALL_LOG" ||
+    fail "registered type lost its local extension"
+! grep -q 'AI/models' "$CALL_LOG" || fail "unselected AI recipes were built or tested"
+grep -q 'reciperegistry.radius-recipe-registry.svc.cluster.local:5000/' "$tmp/captured-kubernetes.bicep" ||
+    fail "managed Bicep sources still depend on KinD networking"
+! grep -q 'Radius.AI/models' "$tmp/captured-managedterraform.bicep" || fail "Terraform pack gained unselected entries"
+reset_calls
+if (
+    cd "$fixture"
+    RTC_REPO_ROOT="$fixture" FAIL_ENTRY_KIND=bicep bash "$tmp/scripts/test-managed-kubernetes-packs.sh"
+) >"$tmp/pack-output" 2>&1; then
+    fail "managed orchestration hid the Bicep failure"
+fi
+grep -q 'entry Data/widgets kind=terraform' "$CALL_LOG" || fail "Bicep failure prevented Terraform coverage"
+
+python3 - "$root" <<'PY'
+from pathlib import Path
+import os
+import subprocess
+import sys
+import textwrap
+
+root = Path(sys.argv[1])
+workflow = (root / ".github/workflows/managed-kubernetes-recipe-pack-tests.yaml").read_text()
+reuse = (root / ".github/workflows/test-managed-kubernetes-recipes.yaml").read_text()
+assert "  workflow_dispatch:" in workflow
+assert "  schedule:" not in workflow and "  pull_request" not in workflow
+assert "matrix:" not in workflow + reuse
+assert "environment: ${{ inputs.provider == 'aks' && 'azure' || 'aws' }}" in reuse
+assert "needs: approval" in reuse
+assert "always() && steps.cluster.outputs.cleanup == 'true'" in reuse
+assert "persist-credentials: false" in reuse
+approval = reuse.split("      - name: Require explicit cloud test enablement", 1)[1].split("\n  test:", 1)[0]
+script = textwrap.dedent(approval.split("        run: |\n", 1)[1])
+for provider, aks, eks, allowed in [
+    ("aks", "", "true", False), ("eks", "true", "", False),
+    ("aks", "false", "true", False), ("eks", "true", "false", False),
+    ("aks", "true", "", True), ("eks", "", "true", True),
+]:
+    result = subprocess.run(["bash", "-c", script],
+        env={**os.environ, "PROVIDER": provider, "AKS_ENABLED": aks, "EKS_ENABLED": eks},
+        capture_output=True)
+    assert (result.returncode == 0) == allowed, (provider, aks, eks, result.stderr)
+PY
+echo "Managed Kubernetes ownership and workflow tests passed"

@@ -91,7 +91,10 @@ if [[ "$RESOURCE_TYPE" == "Radius.Data/postgreSqlDatabases" && "$TEST_MODE" == "
         exit 1
     fi
     exec "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" \
-        "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" bicep
+        "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" "${RTC_RECIPE_PACK_TEST_KIND:-bicep}"
+elif [[ "$RESOURCE_TYPE" == "Radius.Storage/objectStorage" && "${RTC_TEST_PLATFORM:-}" == kubernetes ]]; then
+    exec "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" \
+        "${RTC_RECIPE_PACK_TEST_KIND:-bicep}"
 elif [[ "$RESOURCE_TYPE" == "Radius.Data/mySqlDatabases" && "$TEST_MODE" == "verify-transport" ]]; then
     for tls_policy in required optional; do
         echo "==> Testing MySQL transport policy: $tls_policy"
