@@ -14,6 +14,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
 | `Radius.Data/postgreSqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/postgresqldatabases` (Amazon RDS for PostgreSQL) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
+| `Radius.Data/redisCaches` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rediscaches` (Amazon ElastiCache Serverless for Valkey) |
 | `Radius.Storage/objectStorage` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/objectstorage` (Amazon S3 bucket) |
 | `Radius.AI/models` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/models` (Amazon Bedrock model, no AWS resource) |
 | `Radius.Messaging/rabbitMQ` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rabbitmq` (Amazon MQ for RabbitMQ) |
@@ -22,7 +23,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
+The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
@@ -230,6 +231,39 @@ The DB instance joins the EKS cluster security group, like MySQL, and RDS listen
 ### PostgreSQL testing
 
 Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/postgreSqlDatabases/test/assert-aws-recipe.sh`. The rules were measured with 1,041 `CreateDBInstance` calls that couldn't create an instance, listed in the pull request. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 12 minutes, a pod connecting with TLS to `database` while plaintext was refused, `serverSettings` applied, the app creating `pg_trgm`, `tls: optional` allowing plaintext, and an unchanged redeploy that made only read calls to AWS. Delete took 9 minutes and left only the final snapshot.
+
+## Redis on Amazon ElastiCache Serverless
+
+The `Radius.Data/redisCaches` Recipe, [`aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), creates an ElastiCache Serverless cache with the Valkey 8 engine, which speaks the Redis protocol. Valkey costs less than Redis OSS on ElastiCache Serverless and bills at least 100 MB of data instead of 1 GB. The cache endpoint uses the subnets in `subnetIds`. It returns `host`, `port` (`6379`), and the `url` secret `rediss://<host>:6379`, the same keys as the Kubernetes Recipe.
+
+The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). Changing `eksClusterName` or the Environment's Kubernetes namespace changes the name, so the next deploy creates an empty cache, and Radius v0.63.0 and later delete the old one without a snapshot.
+
+- ElastiCache Serverless encrypts every connection, so clients must use TLS. Clients that read `url` get TLS from the `rediss` scheme. Clients that take `host` and `port` must turn on TLS themselves. The server certificate is issued by Amazon. In a live test, `redis-cli` in `redis:7-alpine` trusted it with the image's CA bundle.
+- The cache has no password, like the Kubernetes Recipe, so there is no `accessKey` secret. Any client that can reach the endpoint can read and write every key. A password would have to come from the Recipe, and Bicep can only generate one that changes on every deploy.
+- `size` doesn't change the cache. ElastiCache Serverless scales with use and bills for the data stored and the requests served.
+- The credentials Radius uses for AWS need permission to manage ElastiCache Serverless caches and their tags, to describe the EKS cluster, and `ec2:CreateVpcEndpoint` and `ec2:CreateTags`, because ElastiCache creates the cache endpoint in the VPC with the caller's credentials. The first cache in an account also needs `iam:CreateServiceLinkedRole` for the ElastiCache service-linked role.
+- The first ElastiCache cache in an account needs the `AWSServiceRoleForElastiCache` service-linked role. This wasn't tested for a Serverless cache in an account without the role. In the test account, ElastiCache created the role during the first deploy of a node-based cache, and that deploy succeeded. If the first deploy fails with `ServiceLinkedRoleNotFoundFault`, [the error `CreateServerlessCache` returns without the role](https://docs.aws.amazon.com/AmazonElastiCache/latest/APIReference/API_CreateServerlessCache.html), deploy again, or create the role first with `aws iam create-service-linked-role --aws-service-name elasticache.amazonaws.com`.
+- The cache endpoint takes at most one subnet per Availability Zone, unlike an RDS subnet group. If `subnetIds` has two subnets in one zone, for example a public and a private subnet, the deploy fails with `Invalid subnetIds: <subnet> is in the same availability zone as <subnet>` and creates nothing.
+- AWS can't change a cache's subnets. To move a cache to other subnets, delete the app and deploy it again.
+- Delete takes no final snapshot.
+
+### Redis clients and commands
+
+The same `host`, `port`, and `url` work on every platform, but commands don't always behave the same. The Kubernetes Recipe runs a standalone Redis server. ElastiCache Serverless speaks the [Redis Cluster protocol](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/wwe-troubleshooting.html), so an app that works with the Kubernetes Recipe can fail on AWS:
+
+- Use a client in cluster mode, such as `RedisCluster` in redis-py, `Redis.Cluster` in ioredis, or `ClusterClient` in go-redis. AWS supports only cluster-mode clients on Serverless. In a live test, `redis-cli` without cluster mode ran single-key commands, but don't rely on that.
+- Multi-key commands, such as `MGET` and `MSET`, transactions (`MULTI`/`EXEC`), and Lua scripts must use keys in one hash slot. Otherwise they fail with `CROSSSLOT`. A hash tag puts keys in one slot: `{user1}:cart` and `{user1}:profile` hash only `user1`. For example, `MGET foo bar` fails, and `MGET {app}:foo {app}:bar` works.
+- There is only database `0`, so `SELECT` with another database fails.
+
+### Redis network access
+
+The cache joins the EKS cluster security group, like the MySQL DB instance. The endpoint listens on port 6379, and on 6380 for reads from replicas. Some cluster clients connect to both ports for every new connection, even when the app doesn't read from replicas.
+
+**Prerequisite:** every pod that connects to the cache needs to reach it on TCP 6379 and 6380. Either the pod's traffic leaves through a security group that is a member of the cluster security group, which [allows all traffic between its members](https://docs.aws.amazon.com/eks/latest/userguide/sec-group-reqs.html), or you add an inbound rule to the cluster security group that allows both ports from the security group the pod's traffic uses. That security group's outbound rules must also allow both ports. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach the cache, the deploy still succeeds and the application fails when it connects.
+
+### Redis testing
+
+Pull requests check what the Recipe compiles to and the pack entry with `Data/redisCaches/test/assert-aws-recipe.sh`, and the test app's connection probe with `make test-redis-connection-integration`. `make test-redis-cluster-commands` runs the commands in [Redis clients and commands](#redis-clients-and-commands) against a local three-node Valkey 8 cluster with TLS: same-slot multi-key commands, transactions, and scripts work through a cluster client, and cross-slot ones fail with `CROSSSLOT`. It checks the Redis Cluster rules that AWS says Serverless follows, not Serverless itself. The live test below used `redis-cli` without cluster mode and only one key per command. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 6 minutes, the test app's probe passing with `url` over TLS, plaintext getting no answer, and an unchanged redeploy that made only read calls to AWS. Delete took 5 minutes and left nothing.
 
 ## AWS credentials for containers
 

@@ -71,6 +71,14 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           appPermissionsBoundaryArn: appPermissionsBoundaryArn
         }
       }
+      'Radius.Data/redisCaches': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/rediscaches:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+        }
+      }
       'Radius.Storage/objectStorage': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/aws-eks-recipes/objectstorage:latest'
