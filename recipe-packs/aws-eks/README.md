@@ -13,7 +13,9 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Data/mongoDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mongodatabases` (Amazon DocumentDB) |
 | `Radius.Data/mySqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/mysqldatabases` (Amazon RDS for MySQL) |
 | `Radius.Data/postgreSqlDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/postgresqldatabases` (Amazon RDS for PostgreSQL) |
+| `Radius.Data/sqlServerDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/sqlserverdatabases` (Amazon RDS for SQL Server, Express edition) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
+| `Radius.Data/redisCaches` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rediscaches` (Amazon ElastiCache Serverless for Valkey) |
 | `Radius.Storage/objectStorage` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/objectstorage` (Amazon S3 bucket) |
 | `Radius.AI/models` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/models` (Amazon Bedrock model, no AWS resource) |
 | `Radius.Messaging/rabbitMQ` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rabbitmq` (Amazon MQ for RabbitMQ) |
@@ -22,7 +24,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
+The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep`](../../Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep), [`Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
@@ -32,6 +34,7 @@ The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentd
 | `subnetIds` | Comma-separated subnet IDs in the cluster VPC for the AWS Recipes, for example `subnet-0abc,subnet-0def`. Use subnets that span at least two Availability Zones, with at most one subnet per zone; private subnets are recommended. A JSON array string is also accepted. |
 | `mySqlAllocatedStorage` | Storage in GiB for every `Radius.Data/mySqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described in [Requirements and limitations](#requirements-and-limitations). |
 | `postgreSqlAllocatedStorage` | Storage in GiB for every `Radius.Data/postgreSqlDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described for [PostgreSQL](#postgresql-requirements-and-limitations). |
+| `sqlServerAllocatedStorage` | Storage in GiB for every `Radius.Data/sqlServerDatabases` DB instance. Optional; defaults to `20`, the minimum. Change it only after storage grows outside Radius, as described for [SQL Server](#sql-server-requirements-and-limitations). |
 | `routesGatewayName` | Name of the existing Kubernetes Gateway resource that `Radius.Compute/routes` attach to. |
 | `routesGatewayNamespace` | Namespace of the Gateway resource for `Radius.Compute/routes`. Defaults to `default`. |
 | `containerImagesRegistry` | Registry path (e.g. `ghcr.io/my-org`) that `Radius.Compute/containerImages` pushes built images to. |
@@ -230,6 +233,81 @@ The DB instance joins the EKS cluster security group, like MySQL, and RDS listen
 ### PostgreSQL testing
 
 Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/postgreSqlDatabases/test/assert-aws-recipe.sh`. The rules were measured with 1,041 `CreateDBInstance` calls that couldn't create an instance, listed in the pull request. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 12 minutes, a pod connecting with TLS to `database` while plaintext was refused, `serverSettings` applied, the app creating `pg_trgm`, `tls: optional` allowing plaintext, and an unchanged redeploy that made only read calls to AWS. Delete took 9 minutes and left only the final snapshot.
+
+## Redis on Amazon ElastiCache Serverless
+
+The `Radius.Data/redisCaches` Recipe, [`aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), creates an ElastiCache Serverless cache with the Valkey 8 engine, which speaks the Redis protocol. Valkey costs less than Redis OSS on ElastiCache Serverless and bills at least 100 MB of data instead of 1 GB. The cache endpoint uses the subnets in `subnetIds`. It returns `host`, `port` (`6379`), and the `url` secret `rediss://<host>:6379`, the same keys as the Kubernetes Recipe.
+
+The cache name is `redis-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). Changing `eksClusterName` or the Environment's Kubernetes namespace changes the name, so the next deploy creates an empty cache, and Radius v0.63.0 and later delete the old one without a snapshot.
+
+- ElastiCache Serverless encrypts every connection, so clients must use TLS. Clients that read `url` get TLS from the `rediss` scheme. Clients that take `host` and `port` must turn on TLS themselves. The server certificate is issued by Amazon. In a live test, `redis-cli` in `redis:7-alpine` trusted it with the image's CA bundle.
+- The cache has no password, like the Kubernetes Recipe, so there is no `accessKey` secret. Any client that can reach the endpoint can read and write every key. A password would have to come from the Recipe, and Bicep can only generate one that changes on every deploy.
+- `size` doesn't change the cache. ElastiCache Serverless scales with use and bills for the data stored and the requests served.
+- The credentials Radius uses for AWS need permission to manage ElastiCache Serverless caches and their tags, to describe the EKS cluster, and `ec2:CreateVpcEndpoint` and `ec2:CreateTags`, because ElastiCache creates the cache endpoint in the VPC with the caller's credentials. The first cache in an account also needs `iam:CreateServiceLinkedRole` for the ElastiCache service-linked role.
+- The first ElastiCache cache in an account needs the `AWSServiceRoleForElastiCache` service-linked role. This wasn't tested for a Serverless cache in an account without the role. In the test account, ElastiCache created the role during the first deploy of a node-based cache, and that deploy succeeded. If the first deploy fails with `ServiceLinkedRoleNotFoundFault`, [the error `CreateServerlessCache` returns without the role](https://docs.aws.amazon.com/AmazonElastiCache/latest/APIReference/API_CreateServerlessCache.html), deploy again, or create the role first with `aws iam create-service-linked-role --aws-service-name elasticache.amazonaws.com`.
+- The cache endpoint takes at most one subnet per Availability Zone, unlike an RDS subnet group. If `subnetIds` has two subnets in one zone, for example a public and a private subnet, the deploy fails with `Invalid subnetIds: <subnet> is in the same availability zone as <subnet>` and creates nothing.
+- AWS can't change a cache's subnets. To move a cache to other subnets, delete the app and deploy it again.
+- Delete takes no final snapshot.
+
+### Redis clients and commands
+
+The same `host`, `port`, and `url` work on every platform, but commands don't always behave the same. The Kubernetes Recipe runs a standalone Redis server. ElastiCache Serverless speaks the [Redis Cluster protocol](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/wwe-troubleshooting.html), so an app that works with the Kubernetes Recipe can fail on AWS:
+
+- Use a client in cluster mode, such as `RedisCluster` in redis-py, `Redis.Cluster` in ioredis, or `ClusterClient` in go-redis. AWS supports only cluster-mode clients on Serverless. In a live test, `redis-cli` without cluster mode ran single-key commands, but don't rely on that.
+- Multi-key commands, such as `MGET` and `MSET`, transactions (`MULTI`/`EXEC`), and Lua scripts must use keys in one hash slot. Otherwise they fail with `CROSSSLOT`. A hash tag puts keys in one slot: `{user1}:cart` and `{user1}:profile` hash only `user1`. For example, `MGET foo bar` fails, and `MGET {app}:foo {app}:bar` works.
+- There is only database `0`, so `SELECT` with another database fails.
+
+### Redis network access
+
+The cache joins the EKS cluster security group, like the MySQL DB instance. The endpoint listens on port 6379, and on 6380 for reads from replicas. Some cluster clients connect to both ports for every new connection, even when the app doesn't read from replicas.
+
+**Prerequisite:** every pod that connects to the cache needs to reach it on TCP 6379 and 6380. Either the pod's traffic leaves through a security group that is a member of the cluster security group, which [allows all traffic between its members](https://docs.aws.amazon.com/eks/latest/userguide/sec-group-reqs.html), or you add an inbound rule to the cluster security group that allows both ports from the security group the pod's traffic uses. That security group's outbound rules must also allow both ports. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach the cache, the deploy still succeeds and the application fails when it connects.
+
+### Redis testing
+
+Pull requests check what the Recipe compiles to and the pack entry with `Data/redisCaches/test/assert-aws-recipe.sh`, and the test app's connection probe with `make test-redis-connection-integration`. `make test-redis-cluster-commands` runs the commands in [Redis clients and commands](#redis-clients-and-commands) against a local three-node Valkey 8 cluster with TLS: same-slot multi-key commands, transactions, and scripts work through a cluster client, and cross-slot ones fail with `CROSSSLOT`. It checks the Redis Cluster rules that AWS says Serverless follows, not Serverless itself. The live test below used `redis-cli` without cluster mode and only one key per command. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 6 minutes, the test app's probe passing with `url` over TLS, plaintext getting no answer, and an unchanged redeploy that made only read calls to AWS. Delete took 5 minutes and left nothing.
+
+## SQL Server on Amazon RDS
+
+The `Radius.Data/sqlServerDatabases` Recipe, [`aws-rds-sqlserver.bicep`](../../Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep), creates a DB subnet group from `subnetIds`, a DB parameter group, and a single-AZ, encrypted, non-public RDS for SQL Server 2022 Express edition instance, `db.t3.micro`, with `gp3` storage. The storage size is `sqlServerAllocatedStorage`, 20 GiB by default. It returns `host`, `port` (`1433`), and `database`, the same values as the Azure Recipe.
+
+Resource names are `sqlserver-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). The parameter group name ends with the major version, `sqlserver-<hash>-1600`. Changing `eksClusterName` or the Environment's Kubernetes namespace changes the names, so the next deploy creates an empty database, and Radius v0.63.0 and later delete the old one. RDS keeps a final snapshot of it. Move the data before you change either one.
+
+RDS for SQL Server can't create a database, so the Recipe also creates a Kubernetes Pod in the Environment's namespace that creates `database` with `sqlcmd` if it doesn't exist, and a Secret, `sqlserver-<hash>-admin`, that gives the Pod the administrator password. It is a Pod, not a Job, because Radius can't delete Jobs.
+
+- Radius v0.63.0 doesn't wait for Kubernetes resources that a Recipe creates. The deploy reports success before the Pod runs, and before the database exists. It still reports success if the Pod can't create the database. The Pod usually finishes within a few minutes of the DB instance, mostly spent pulling the `mcr.microsoft.com/mssql/server:2022-latest` image, which includes `sqlcmd`. In a live test, it finished 2 minutes after the DB instance was available. Applications should retry their first connection.
+- The image has no arm64 build, so the Pod runs only on amd64 Linux nodes. On a cluster without one, the Pod stays pending and the database isn't created.
+- The Pod needs the same network access as the application, below. Until it succeeds, it restarts with growing waits of up to 5 minutes, with no deadline. Once you fix the cause, such as a missing security group rule, it creates the database on its next try, with no redeploy. In a test where the cause was fixed outside Radius, the Pod finished about 30 seconds later.
+- To check the database step, run `kubectl get pods -n <namespace> -l radapp.io/resource=<resource name>`. `Completed` means the database exists. `Error`, `CrashLoopBackOff`, `ImagePullBackOff`, or `Pending` means it doesn't yet. To see why, run `kubectl logs -n <namespace> <pod> --previous`, where `<pod>` is `sqlserver-<hash>-db-<hash>`, or `kubectl describe pod` for a Pod that never started. If the Pod is gone, for example after an eviction, deploy the app again to recreate it.
+- The Pod connects with TLS but doesn't verify the server certificate, because the image has no RDS CA bundle.
+- A new `database` gets a new Pod, and Radius deletes the old one. The deploy creates the new database and keeps the old one.
+- `username` is the RDS master username, which AWS can't change after the DB instance exists (`MasterUsername` is create-only), so keep it the same. A deploy with a new `username` fails with Cloud Control's `NotUpdatableException`, and the Recipe doesn't replace the instance. For an app login with another name, create it from the app with the master login, or move the data to a new `sqlServerDatabases` resource.
+- Changing `password` changes the RDS administrator password and the Secret, but doesn't run the Pod again.
+
+### SQL Server network access
+
+The DB instance joins the EKS cluster security group, like MySQL, and RDS listens only on port 1433.
+
+**Prerequisite:** every pod that connects to the database, including the Recipe's Pod, needs to reach the instance on TCP 1433. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows TCP 1433 from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach port 1433, the deploy still succeeds and the application fails when it connects.
+
+### SQL Server transport
+
+The parameter group sets `rds.force_ssl` to `1`, so RDS accepts only encrypted connections, like Azure SQL Database. RDS server certificates are issued by the Amazon RDS certificate authority, which clients don't trust by default. Clients that verify the server certificate, which recent SQL Server drivers do by default, need the [RDS CA bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html).
+
+### SQL Server requirements and limitations
+
+- `database`, `username`, and `password` must meet these rules. The Recipe checks them before it creates any resource, and a failed check lists every invalid value:
+  - `database`: 1 to 123 characters, because SQL Server adds a suffix to name the database's log file, and `username`: 1 to 128 characters. Both start with an ASCII letter and contain only ASCII letters, digits, and underscores. `database` can't be `master`, `model`, `msdb`, `tempdb`, or `rdsadmin`. `username` can't be a word RDS reserves, in any case: the [T-SQL reserved keywords](https://learn.microsoft.com/sql/t-sql/language-elements/reserved-keywords-transact-sql), such as `select` and `user`, and `dbo`, `guest`, `information_schema`, `public`, `rdsa`, `sys`, and `sysadmin`. It also can't be `sa` or `rdsadmin`, the names of logins that already exist.
+  - `password`: 8 to 128 printable ASCII characters, without `/`, `"`, `@`, or spaces.
+- Storage that grows outside Radius blocks every later deploy, the same way as for MySQL. Follow the [MySQL steps](#requirements-and-limitations) with `sqlServerAllocatedStorage` and the `sqlserver-<hash>` DB instances.
+- The credentials Radius uses for AWS need permission to manage RDS instances, subnet groups, and parameter groups, to describe the EKS cluster, and `rds:CreateDBSnapshot`, for the same reason as for MySQL. The credentials Radius uses for Kubernetes need to manage Pods and Secrets in the namespace.
+- The first RDS DB instance in an account needs the `AWSServiceRoleForRDS` service-linked role. [AWS says](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAM.ServiceLinkedRoles.html) RDS creates it when you create a DB instance, and the credentials Radius Canvas grants allow that. This wasn't tested in an account without the role. If the first deploy in a new account fails with an error about the service-linked role, deploy again, or create the role first with `aws iam create-service-linked-role --aws-service-name rds.amazonaws.com`.
+- Delete keeps a final snapshot, named `rds-snapshot-<random>`, with the instance's `radapp.io/*` tags. AWS bills its storage until you delete it. To find it, run `aws rds describe-db-snapshots --db-instance-identifier sqlserver-<hash> --snapshot-type manual`.
+- Radius v0.62.0 and earlier copy the `password` into deployment operation results, as described for MySQL ([radius-project/radius#13457](https://github.com/radius-project/radius/issues/13457)).
+
+### SQL Server testing
+
+Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/sqlServerDatabases/test/assert-aws-recipe.sh`. The reserved usernames were measured with `CreateDBInstance`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 21 minutes, the Pod creating `database` on its first try, a pod connecting with encryption, and an unchanged redeploy that made only read calls to AWS and kept the Pod. A new `database` and `password` created a new database with a new Pod, kept the old database, and reset the administrator password. Delete took 7 minutes and left only the final snapshot.
 
 ## AWS credentials for containers
 
