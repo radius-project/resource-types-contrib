@@ -239,6 +239,8 @@ jobs:
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh mongodatabases Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep
           - name: Publish aws-eks mysqldatabases
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh mysqldatabases Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep
+          - name: Publish aws-eks sqlserverdatabases
+            run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh sqlserverdatabases Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep
           - name: Publish aws-eks postgresqldatabases
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh postgresqldatabases Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep
           - name: Publish aws-eks containers

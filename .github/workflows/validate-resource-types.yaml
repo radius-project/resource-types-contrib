@@ -446,3 +446,29 @@ jobs:
           name: radius-pod-logs-${{ matrix.recipe }}
           path: radius-pod-logs
           if-no-files-found: warn
+
+  # The Recipe validation job is close to its timeout, so this contract check
+  # gets its own job.
+  validate-aws-sqlserver-recipe:
+    name: Validate AWS SQL Server Recipe contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The edge Radius CLI installer pulls the CLI with ORAS.
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.0"
+
+      - name: Install Radius CLI
+        run: make install-radius-cli RAD_VERSION="${{ inputs.version || 'edge' }}"
+
+      - name: Validate AWS SQL Server Recipe contract
+        run: Data/sqlServerDatabases/test/assert-aws-recipe.sh
