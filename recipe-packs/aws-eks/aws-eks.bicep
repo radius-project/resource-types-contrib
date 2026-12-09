@@ -6,9 +6,17 @@ param eksClusterName string
 @description('Comma-separated IDs of VPC subnets for AWS Recipes that need a subnet group, for example subnet-0abc,subnet-0def. Use subnets in the EKS cluster VPC that span at least two Availability Zones. A JSON array string is also accepted.')
 param subnetIds string
 
+@description('Storage in GiB for every Radius.Data/sqlServerDatabases DB instance. RDS can\'t shrink storage, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
+@minValue(20)
+param sqlServerAllocatedStorage int = 20
+
 @description('Storage in GiB for every Radius.Data/mySqlDatabases DB instance. RDS can\'t shrink storage, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
 @minValue(20)
 param mySqlAllocatedStorage int = 20
+
+@description('Storage in GiB for every Radius.Data/postgreSqlDatabases DB instance. RDS can\'t shrink storage, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
+@minValue(20)
+param postgreSqlAllocatedStorage int = 20
 
 @description('Name of the Kubernetes Gateway resource that Radius.Compute/routes attach to. Must already exist in the cluster.')
 param routesGatewayName string
@@ -55,12 +63,29 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           allocatedStorage: mySqlAllocatedStorage
         }
       }
+      'Radius.Data/postgreSqlDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/postgresqldatabases:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+          allocatedStorage: postgreSqlAllocatedStorage
+        }
+      }
       'Radius.Compute/containers': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/aws-eks-recipes/containers:latest'
         parameters: {
           eksClusterName: eksClusterName
           appPermissionsBoundaryArn: appPermissionsBoundaryArn
+        }
+      }
+      'Radius.Data/redisCaches': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/rediscaches:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
         }
       }
       'Radius.AI/search': {
@@ -86,9 +111,26 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           bedrockModelId: modelsBedrockModelId
         }
       }
+      'Radius.Messaging/rabbitMQ': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/rabbitmq:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+        }
+      }
       'Radius.Compute/persistentVolumes': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/persistentvolumes:latest'
+      }
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/sqlserverdatabases:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+          allocatedStorage: sqlServerAllocatedStorage
+        }
       }
       'Radius.Security/secrets': {
         kind: 'bicep'

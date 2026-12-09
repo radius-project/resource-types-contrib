@@ -67,6 +67,7 @@ generate-recipe-pack: ## Generate a recipe pack Bicep template from available re
 .PHONY: test-generate-recipe-pack-empty
 test-generate-recipe-pack-empty: ## Test empty Recipe Pack output cleanup (no live environment needed)
 	@bash ./.github/scripts/tests/test-generate-recipe-pack-empty.sh
+	@bash ./.github/scripts/tests/test-sqlserver-eula.sh
 
 .PHONY: deploy-recipe-pack
 deploy-recipe-pack: ## Deploy a recipe pack using a Bicep template (requires BICEP_FILE parameter)
@@ -107,6 +108,10 @@ test-direct-module-recipes-unit: test-recipe-pack-entries-unit ## Compatibility 
 .PHONY: test-redis-connection-integration
 test-redis-connection-integration: ## Test the Redis probe with real local TLS Redis (requires Docker and OpenSSL)
 	@bash ./.github/scripts/tests/test-redis-connection-integration.sh
+
+.PHONY: test-redis-cluster-commands
+test-redis-cluster-commands: ## Test the Redis Cluster command rules the AWS Redis Recipe documents, against a local Valkey cluster (requires Docker and OpenSSL)
+	@bash ./.github/scripts/tests/test-redis-cluster-commands.sh
 
 .PHONY: test-recipe-pack-entries-unit
 test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pack entry test scripts (no live environment needed)
@@ -177,6 +182,17 @@ test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provi
 	trap 'rm -rf "$$test_dir"' EXIT; \
 	cp -R Data/postgreSqlDatabases/recipes/kubernetes/terraform/. "$$test_dir/"; \
 	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" test -no-color
+
+.PHONY: test-sqlserver-inputs
+test-sqlserver-inputs: ## Test SQL Server in a temporary module (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-sqlserver-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp Data/sqlServerDatabases/recipes/kubernetes/terraform/main.tf Data/sqlServerDatabases/recipes/kubernetes/terraform/bootstrap.sh "$$test_dir/"; \
+	cp -R Data/sqlServerDatabases/recipes/kubernetes/terraform/tests "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" validate -no-color; \
 	terraform -chdir="$$test_dir" test -no-color
 
 .PHONY: test-kafka-inputs
