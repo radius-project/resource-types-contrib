@@ -444,6 +444,32 @@ rm "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform/kubernetes-terraform.bicep"
 rmdir "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform"
 rm "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
 
+# A pack whose entries are all excluded before dispatch is skipped, not an error.
+mkdir -p "$FIXTURE_ROOT/recipe-packs/aws-eks"
+cat >"$FIXTURE_ROOT/recipe-packs/aws-eks/aws-eks.bicep" <<'EOF'
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'aws-eks'
+  properties: {
+    recipes: {
+      'Radius.Compute/containerImages': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Compute/containerImages/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+    }
+  }
+}
+EOF
+: >"$CALL_LOG"
+set +e
+output="$(run_driver aws aws-ws aws-env 2>&1)"
+status=$?
+set -e
+[[ "$status" -eq 77 ]] || fail "a pack with only pre-dispatch skips must exit 77, got $status"
+grep -q '0 tested, 1 skipped, 0 failed' <<<"$output" ||
+    fail "pre-dispatch skips must be counted"
+rm "$FIXTURE_ROOT/recipe-packs/aws-eks/aws-eks.bicep"
+rmdir "$FIXTURE_ROOT/recipe-packs/aws-eks"
+
 # Current namespace sources enforce MySQL TLS; older pinned sources above do not.
 mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep"
 cp "$REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep" \

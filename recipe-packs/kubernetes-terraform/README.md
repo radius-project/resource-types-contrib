@@ -174,7 +174,7 @@ skipped without operator consent, and image builds retain the shared
 registry-test exclusion tracked in #398. No live deployment is implied by
 successful static checks or module downloads.
 
-Deployment tests use the merged shared applications and helpers; the pack does not copy their test or Recipe code. MongoDB pack entries pass `terraform` to the authenticated write/read lifecycle; this uses state-backed credentials and does not create the Bicep input Secret. A missing MongoDB helper is an error, not a generic test pass. The current MySQL pack-entry selection tests both required and optional transport policies when the matching merged namespace sources are present. Static validation and module downloads do not prove live deployment behavior.
+Deployment tests use the merged shared applications and helpers; the pack does not copy their test or Recipe code. MongoDB pack entries pass `terraform` to the authenticated write/read lifecycle; this uses state-backed credentials and does not create the Bicep input Secret. A missing MongoDB helper is an error, not a generic test pass. The current MySQL pack-entry selection tests both required and optional transport policies, because the checked-out Terraform module sets `--require-secure-transport`. Static validation and module downloads do not prove live deployment behavior.
 
 Both outer test drivers count entry exit code `77` as skipped, not tested or
 failed, and continue with other entries. If every selected test is skipped

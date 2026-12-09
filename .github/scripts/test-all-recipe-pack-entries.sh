@@ -162,12 +162,14 @@ for pack_id in "${packs[@]}"; do
 
     rad env update "$environment_name" --workspace "$workspace_name" --recipe-packs "$pack_name"
     pack_tested=0
+    pack_skipped=0
 
     while IFS= read -r resource_type_dir; do
         [[ -z "$resource_type_dir" ]] && continue
         if reason="$(rtc_recipe_pack_entry_skip_reason "$pack_id" "$resource_type_dir")"; then
             echo "==> SKIPPED: $resource_type_dir from pack '$pack_id': $reason"
             skipped=$((skipped + 1))
+            pack_skipped=$((pack_skipped + 1))
             continue
         fi
 
@@ -228,7 +230,7 @@ for pack_id in "${packs[@]}"; do
         fi
     done <<<"$resource_types"
 
-    if [[ "$pack_tested" -eq 0 ]]; then
+    if [[ "$pack_tested" -eq 0 && "$pack_skipped" -eq 0 ]]; then
         echo "Error: Recipe Pack '$pack_id' has no entries with test applications." >&2
         empty_packs=$((empty_packs + 1))
     fi

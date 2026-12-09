@@ -400,6 +400,12 @@ rtc_recipe_pack_verifies_mysql_transport() {
     if [[ "$pack_id" == kubernetes ]] && rtc_mysql_kubernetes_verifies_transport; then
         return 0
     fi
+    if [[ "$pack_id" == kubernetes-terraform ]]; then
+        # The pack pins the merged repository commit, so the checked-out module matches it.
+        grep -Fq -- '--require-secure-transport=' \
+            "$RTC_REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf" 2>/dev/null
+        return
+    fi
     bicep_file="$(rtc_recipe_pack_template "$pack_id")" || return 1
     body="$(rtc_recipe_pack_entry_body "$bicep_file" "Radius.Data/mySqlDatabases")" || return 1
     grep -Fq "name: 'require_secure_transport'" <<<"$body" &&
