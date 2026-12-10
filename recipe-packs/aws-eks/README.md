@@ -16,6 +16,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Data/sqlServerDatabases` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/sqlserverdatabases` (Amazon RDS for SQL Server, Express edition) |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/containers` (Kubernetes Deployment with an EKS Pod Identity role) |
 | `Radius.Data/redisCaches` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rediscaches` (Amazon ElastiCache Serverless for Valkey) |
+| `Radius.AI/search` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/search` (Amazon OpenSearch Service) |
 | `Radius.Storage/objectStorage` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/objectstorage` (Amazon S3 bucket) |
 | `Radius.AI/models` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/models` (Amazon Bedrock model, no AWS resource) |
 | `Radius.Messaging/rabbitMQ` | Bicep | `ghcr.io/radius-project/aws-eks-recipes/rabbitmq` (Amazon MQ for RabbitMQ) |
@@ -24,7 +25,7 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep`](../../Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep), [`Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
+The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep`](../../Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep), [`Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), [`AI/search/recipes/aws/bicep/aws-opensearch.bicep`](../../AI/search/recipes/aws/bicep/aws-opensearch.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
 
 ## Parameters
 
@@ -40,6 +41,7 @@ The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentd
 | `containerImagesRegistry` | Registry path (e.g. `ghcr.io/my-org`) that `Radius.Compute/containerImages` pushes built images to. |
 | `containerImagesRegistrySecretName` | Name of the Kubernetes Secret holding registry credentials for `Radius.Compute/containerImages`. Optional; leave empty for an unauthenticated registry. |
 | `appPermissionsBoundaryArn` | ARN of the IAM managed policy that is the permissions boundary of the roles that `Radius.Compute/containers` creates. The roles go under the policy's IAM path. See [AWS credentials for containers](#aws-credentials-for-containers). |
+| `searchVolumeSize` | EBS volume size in GiB for every `Radius.AI/search` OpenSearch Service domain. Optional; from `10`, the default, to `100`, the [gp3 range](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/limits.html#ebsresource) for `t3.small.search`. Each deploy sets the domain to this size, so after storage grows outside Radius, set it to at least the largest current size. |
 | `modelsBedrockModelId` | Amazon Bedrock model ID or inference profile ID that every `Radius.AI/models` resource uses. Optional; defaults to `global.amazon.nova-2-lite-v1:0`. See [Models on Amazon Bedrock](#models-on-amazon-bedrock). |
 
 The AWS region and account come from the Environment's AWS provider, not from the pack.
@@ -308,6 +310,40 @@ The parameter group sets `rds.force_ssl` to `1`, so RDS accepts only encrypted c
 ### SQL Server testing
 
 Pull requests check what the Recipe compiles to, its input checks, and the pack entry with `Data/sqlServerDatabases/test/assert-aws-recipe.sh`. The reserved usernames were measured with `CreateDBInstance`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0 and the deploy permissions Radius Canvas grants: create in 21 minutes, the Pod creating `database` on its first try, a pod connecting with encryption, and an unchanged redeploy that made only read calls to AWS and kept the Pod. A new `database` and `password` created a new database with a new Pod, kept the old database, and reset the administrator password. Delete took 7 minutes and left only the final snapshot.
+
+## Search on Amazon OpenSearch Service
+
+The `Radius.AI/search` Recipe, [`aws-opensearch.bicep`](../../AI/search/recipes/aws/bicep/aws-opensearch.bicep), creates an OpenSearch Service domain running OpenSearch 2.19 on one `t3.small.search` node with `searchVolumeSize` GiB of `gp3` storage, 10 by default, in the first subnet of `subnetIds`. The domain encrypts data at rest and between nodes, and accepts only HTTPS with TLS 1.2 or 1.3 and forward-secret ciphers (`Policy-Min-TLS-1-2-PFS-2023-10`). A client that supports only TLS 1.2 without forward secrecy can't connect. AWS changes a domain's TLS policy in place, usually without a blue/green deployment. It returns `endpoint`, the domain's `https://` URL, and `awsIamPolicy`.
+
+The domain name is `search-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). Changing `eksClusterName` or the Environment's Kubernetes namespace changes the name, so the next deploy creates an empty domain, and Radius v0.63.0 and later delete the old one, with its indexes, without a snapshot. Before you change either one, [take a manual snapshot](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/managedomains-snapshots.html) and restore it into the new domain.
+
+### Search access
+
+OpenSearch Service has no API keys, so the AWS Recipe returns no `apiKey` secret. Instead, apps sign each request with AWS credentials ([SigV4](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/request-signing.html)), which most OpenSearch clients support:
+
+- The domain's access policy allows the account and leaves the decision to IAM, so only principals whose own policy allows `es:ESHttp*` on the domain get in.
+- `awsIamPolicy` allows the HTTP methods on this domain only. A `Radius.Compute/containers` resource that connects to the search resource gets it on its role through [EKS Pod Identity](#aws-credentials-for-containers), so its pods can call the domain and others can't.
+- An app written for the Azure Recipe's `apiKey` and the Azure AI Search API doesn't work against OpenSearch. Both platforms return `endpoint`, but the APIs differ.
+- A pod that is denied can keep getting `403` after its role gets access, for example when you add the connection to a running app. In a live test, a pod stayed denied for at least 3 minutes, and restarting it, which gets new credentials, fixed it.
+- `awsIamPolicy` is new in the `Radius.AI/search` Resource Type. Radius drops a Recipe output that the registered type doesn't declare, and the type Radius v0.63.0 registers doesn't have it, so connected containers get no access. Until a Radius release includes it, register the type from this repository with `rad resource-type create --from-file AI/search/search.yaml`.
+
+### Search network access
+
+The domain joins the EKS cluster security group, like the MySQL DB instance, and the endpoint listens only on HTTPS.
+
+**Prerequisite:** every pod that connects to the domain needs to reach it on TCP 443. Either the pod's traffic leaves through a security group that is a member of the cluster security group, or you add an inbound rule to the cluster security group that allows TCP 443 from the security group the pod's traffic uses. [Network access](#network-access) shows how this applies to each kind of workload. If the workload can't reach the domain, the deploy still succeeds and the application fails when it connects.
+
+### Search requirements and limitations
+
+- A single node has no replica: when it restarts, for example during a service software update, the domain is unavailable.
+- Creating the domain took 21 minutes in a live test, and deleting it took 16.
+- The credentials Radius uses for AWS need permission to manage OpenSearch Service domains (`es:*Domain*`, `es:DescribeDomainChangeProgress`, `es:AddTags`, `es:ListTags`, `es:RemoveTags`) and to describe the EKS cluster. OpenSearch Service creates the domain's network interfaces with its service-linked role. The first VPC domain in an account needs `iam:CreateServiceLinkedRole` to create that role.
+- The first Search deploy in an account that never had a VPC OpenSearch domain fails with `Before you can proceed, you must enable a service-linked role to give Amazon OpenSearch Service permissions to access your VPC.` OpenSearch Service creates the `AWSServiceRoleForAmazonOpenSearchService` role during that call, but doesn't wait for it. Nothing else is left behind. Deploy again, and the domain is created. To avoid the failed deploy, create the role first with `aws iam create-service-linked-role --aws-service-name opensearchservice.amazonaws.com`.
+- Delete takes no final snapshot.
+
+### Search testing
+
+Pull requests check what the Recipe compiles to and the pack entry with `AI/search/test/assert-aws-recipe.sh`. The Recipe was tested by hand on an EKS cluster with Radius v0.63.0, the deploy permissions Radius Canvas grants, and the `Radius.AI/search` type from this repository: create in 21 minutes, and a connected container indexing and searching a document with SigV4-signed requests. A container without the connection and unsigned requests got `403`. An unchanged redeploy made only read calls to AWS. Delete took 16 minutes and left nothing. A separate check created a domain through Cloud Control with only the permissions Radius Canvas grants, in an account without the service-linked role: the first create failed as described in [Search requirements and limitations](#search-requirements-and-limitations), and the second created the domain in 18 minutes.
 
 ## AWS credentials for containers
 

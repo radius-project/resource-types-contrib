@@ -34,6 +34,11 @@ param containerImagesRegistrySecretName string = ''
 @minLength(1)
 param appPermissionsBoundaryArn string
 
+@description('EBS volume size in GiB for every Radius.AI/search OpenSearch Service domain, from 10 to 100, the gp3 range for t3.small.search. Each deploy sets the domain to this size, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
+@minValue(10)
+@maxValue(100)
+param searchVolumeSize int = 10
+
 @description('Amazon Bedrock model ID or inference profile ID that every Radius.AI/models resource uses, such as global.amazon.nova-2-lite-v1:0. See recipe-packs/aws-eks/README.md.')
 param modelsBedrockModelId string = 'global.amazon.nova-2-lite-v1:0'
 
@@ -81,6 +86,15 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         parameters: {
           eksClusterName: eksClusterName
           subnetIds: subnetIds
+        }
+      }
+      'Radius.AI/search': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/search:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+          volumeSize: searchVolumeSize
         }
       }
       'Radius.Storage/objectStorage': {
