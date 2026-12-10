@@ -39,8 +39,6 @@ Kube-recipes tagged `:edge` are rebuilt on every push to `main`. `:latest` and t
 
 `rad init` and `rad env create` (without `--recipe-packs`) link Radius's built-in default pack, `/planes/radius/local/resourceGroups/default/providers/Radius.Core/recipePacks/default`. Current Radius source builds embed the compiled pack selected by `recipePacks[].ref` in `deploy/manifest/defaults.yaml`; they do not fetch this working copy at runtime. The CLI pins each recipe source to its namespace's resource-types-contrib commit for that Radius release (`:edge` for edge builds). Older CLI releases can contain a smaller pack. **Deploying this file to the same pack ID overwrites the built-in pack for every Environment that references it and switches all of its sources to `:latest`.** To get the built-in pack back, see [Restoring Radius's default pack](#restoring-radiuss-default-pack).
 
-In Radius 0.61 and earlier, `rad init` and `rad env create` target `Radius.Core` only with `--preview`. Add `--preview` to the `rad init` and `rad env create` commands in this README when you use those versions.
-
 ## Service prerequisites
 
 These are development services, not managed production services. Check each Recipe's README before use. Kafka uses a single broker with plaintext transport. Object storage uses the Azurite Blob emulator over HTTP, not an S3 endpoint or the full Azure Storage service. Persistent services need a suitable storage provisioner and enough capacity. Deploying the pack registers recipes only; it does not create their workloads, credentials, or volumes.
