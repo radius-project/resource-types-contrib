@@ -7,6 +7,12 @@ path. Select `aks`, `eks`, or `both`. There is no Kubernetes version matrix
 and no schedule. AKS uses its service default version. EKS uses the default
 version of the pinned `eksctl` tool.
 
+An offline job checks that every selected type has its schema and Kubernetes
+Bicep and Terraform backends before the approval gate or cloud login. Runnable
+types also need their existing test application. Missing prerequisites fail
+without creating a billed cluster. The pack runner repeats the check before
+it changes Kubernetes resources.
+
 Each selected provider gets a **new cluster for that run**. The workflow does
 not attach to an existing cluster. It installs the same Radius, Contour, Dapr,
 and HPA permissions as the KinD path, then creates the existing `default`
@@ -56,9 +62,11 @@ to fetch the new cluster's admin credentials. No Radius Azure provider or
 EKS requires a protected `aws` environment and an `AWS_ROLE_TO_ASSUME` OIDC
 role secret. Configure that role for a six-hour session. It needs the
 permissions required by `eksctl` for EKS, managed node groups, CloudFormation,
-VPC resources, IAM roles, OIDC, and the EBS CSI role. Node roles need image
-pull access; CSI needs disk create/delete access. No long-lived AWS access
-keys are used.
+VPC resources, IAM roles, OIDC, and the EBS CSI role. Cleanup also needs permission
+to inspect and delete owned classic/v2 load balancers, inspect and delete tagged
+EBS volumes, wait for volume deletion, and remove the owned EKS worker group
+through the AWS API. Node roles need image pull access; CSI needs disk
+create/delete access. No long-lived AWS access keys are used.
 
 Set required reviewers and allowed deployment branches on both environments.
 The separate approval job follows the existing Azure approval pattern. OIDC
@@ -83,7 +91,23 @@ group or cluster stack. Cleanup checks the account and ownership tag before
 deletion. Failed setup still enables cleanup once creation can start.
 EKS cleanup removes load balancer Services and the test, Radius, and Dapr
 namespaces while the CSI controller still runs. It waits for their PV deletion,
-then waits for `eksctl` deletion.
+including a second PV list after namespace deletion. Kubernetes operations use
+three bounded attempts within a ten-minute phase limit.
+
+Before cluster deletion, an AWS recovery phase checks the account, root stack,
+and cluster ownership again. It removes only load balancers in the owned
+cluster's VPC with that cluster's exact `owned` tag. The EKS StorageClass tags
+test disks with `rtc-owner`, `rtc-cluster`, and `rtc-test-volume=true`. Recovery
+requires all three tags and waits for disk release before deletion. If test
+disks remain attached, it verifies the worker group's run ownership and removes
+that worker group through the AWS API first, without a Kubernetes drain.
+It never force-detaches a disk. Node root disks are not selected by the test disk
+tags.
+
+The AWS phase has a 25-minute limit; root cluster deletion has a 20-minute limit.
+Unknown ownership, failed AWS inventories, or remaining disks/load balancers
+block root teardown with an error for operator recovery. A failed Kubernetes
+phase still fails the job even when AWS recovery and root deletion succeed.
 AKS cleanup waits for deletion of the owned resource group and cluster.
 Cleanup failures fail the job.
 
@@ -98,11 +122,11 @@ tests are explicitly skipped: this lane does not grant operator license
 consent. Kubernetes object storage uses its existing Secret lifecycle helper;
 credential values are never Recipe Pack or Environment parameters.
 
-This branch starts from `main`. PRs #512, #515, #516, #518, and #547 were open
-when the implementation was added; their unmerged recipe code is not copied
-here. The baseline Bicep pack has eight entries. The expanded packs can add
-coverage after their prerequisite recipes and test lifecycles merge. Their
-merge state is not evidence that these cloud tests passed.
+This branch is rebased onto `main`, which now includes recipe prerequisites
+#512, #515, and #516. Pack integration PRs #518 and #547 remain separate; their
+unmerged code is not copied here. The baseline Bicep pack has eight entries.
+The expanded packs can add coverage after their integration changes merge.
+Their merge state is not evidence that these cloud tests passed.
 
 Offline checks use `make test-managed-kubernetes-unit` and the existing pack
 script tests. They check ownership, failed creation, cleanup, source routing,

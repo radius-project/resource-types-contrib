@@ -72,7 +72,7 @@ else
             apiVersion:"eksctl.io/v1alpha5",kind:"ClusterConfig",
             metadata:{name:$name,region:$region,tags:{"rtc-owner":$owner}},
             iam:{withOIDC:true},
-            managedNodeGroups:[{name:"recipes",instanceType:"m5.xlarge",desiredCapacity:2,
+            managedNodeGroups:[{name:"recipes",tags:{"rtc-owner":$owner},instanceType:"m5.xlarge",desiredCapacity:2,
                 minSize:2,maxSize:2,volumeSize:80}],
             addons:[{name:"aws-ebs-csi-driver",
                 attachPolicyARNs:["arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"]}]
@@ -91,33 +91,26 @@ else
             [[ "$cluster_owner" == "$owner" ]] || {
                 echo "Error: refusing Kubernetes cleanup on an unowned EKS cluster." >&2; exit 1;
             }
-            if [[ "$(jq -r '.cluster.status' <<<"$cluster_json")" == ACTIVE ]]; then
-                aws eks update-kubeconfig --name "$name" --region "$RTC_CLOUD_REGION" --kubeconfig "$KUBECONFIG"
-                # Delete cloud-backed Kubernetes resources while their controllers still run.
-                volumes="$(kubectl get persistentvolumes -o json)"
-                services="$(kubectl get services --all-namespaces -o json)"
-                while IFS=$'\t' read -r namespace service; do
-                    [[ -n "$namespace" ]] || continue
-                    kubectl delete service "$service" -n "$namespace" --timeout=300s
-                done < <(jq -r '.items[] | select(.spec.type == "LoadBalancer") |
-                    [.metadata.namespace,.metadata.name] | @tsv' <<<"$services")
-                # Radius and Dapr can allocate disks too. Keep kube-system (CSI)
-                # running until all disks belonging to this installation are gone.
-                namespaces='["radius-recipe-validation","radius-system","dapr-system","radius-test-tf-module-server","radius-recipe-registry"]'
-                kubectl delete namespace radius-recipe-validation radius-system dapr-system \
-                    radius-test-tf-module-server radius-recipe-registry --ignore-not-found --timeout=600s
-                while IFS= read -r volume; do
-                    [[ -n "$volume" ]] || continue
-                    kubectl wait --for=delete "persistentvolume/$volume" --timeout=300s
-                done < <(jq -r --argjson namespaces "$namespaces" '.items[] |
-                    select(.spec.claimRef.namespace as $ns | $namespaces | index($ns)) |
-                    .metadata.name' <<<"$volumes")
+            if [[ -n "$(jq -r '.cluster.resourcesVpcConfig.vpcId // ""' <<<"$cluster_json")" ]]; then
+                cleanup_status=0
+                if ! timeout --kill-after=15s 600s bash "$script_dir/cleanup-managed-eks.sh" kubernetes; then
+                    echo "Error: Kubernetes cleanup failed; attempting ownership-checked AWS recovery." >&2
+                    cleanup_status=1
+                fi
+                if ! timeout --kill-after=15s 1500s bash "$script_dir/cleanup-managed-eks.sh" cloud; then
+                    echo "Error: EKS recovery could not confirm disk/load balancer cleanup. Preserving $name for operator recovery." >&2
+                    exit 1
+                fi
+            elif [[ "$(jq -r '.cluster.status' <<<"$cluster_json")" != CREATING ]]; then
+                echo "Error: cannot determine the owned EKS VPC; refusing unchecked cluster teardown." >&2
+                exit 1
             fi
         elif ! grep -Fq ResourceNotFoundException "$error_file"; then
             cat "$error_file" >&2
             exit 1
         fi
-        eksctl delete cluster --name "$name" --region "$RTC_CLOUD_REGION" --wait
+        timeout --kill-after=15s 1200s eksctl delete cluster --name "$name" --region "$RTC_CLOUD_REGION" --wait
+        exit "${cleanup_status:-0}"
     fi
 fi
 
@@ -142,7 +135,7 @@ if [[ "$action" == create ]]; then
             kubectl annotate storageclass "$class" storageclass.kubernetes.io/is-default-class-
         done < <(jq -r '.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") |
             .metadata.name' <<<"$classes")
-        kubectl apply -f - <<'EOF'
+        kubectl apply -f - <<EOF
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -153,6 +146,9 @@ provisioner: ebs.csi.aws.com
 parameters:
   type: gp3
   encrypted: "true"
+  tagSpecification_1: "rtc-owner=$owner"
+  tagSpecification_2: "rtc-cluster=$name"
+  tagSpecification_3: "rtc-test-volume=true"
 reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true

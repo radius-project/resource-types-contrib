@@ -8,6 +8,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/scripts"
 cp "$root/.github/scripts/managed-kubernetes-cluster.sh" "$tmp/scripts/"
+cp "$root/.github/scripts/cleanup-managed-eks.sh" "$tmp/scripts/"
 export CALL_LOG="$tmp/calls" STORAGE_MANIFEST="$tmp/storage.yaml"
 export GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=2 GITHUB_REPOSITORY=radius-project/resource-types-contrib
 export RUNNER_TEMP="$tmp" GITHUB_OUTPUT="$tmp/output" GITHUB_ENV="$tmp/env"
@@ -51,9 +52,13 @@ case "$1 $2" in
         ;;
     'eks describe-cluster')
         if [[ "$MOCK_CLUSTER_MISSING" == true ]]; then echo ResourceNotFoundException >&2; exit 1; fi
-        jq -n --arg owner "$MOCK_OWNER" '{cluster:{status:"ACTIVE",tags:{"rtc-owner":$owner}}}'
+        jq -n --arg owner "$MOCK_OWNER" '{cluster:{status:"ACTIVE",tags:{"rtc-owner":$owner},
+            resourcesVpcConfig:{vpcId:"vpc-abc123"}}}'
         ;;
     'eks update-kubeconfig') ;;
+    'elb describe-load-balancers') echo '{"LoadBalancerDescriptions":[]}' ;;
+    'elbv2 describe-load-balancers') echo '{"LoadBalancers":[]}' ;;
+    'ec2 describe-volumes') echo '{"Volumes":[]}' ;;
     *) exit 99 ;;
 esac
 EOF
@@ -130,6 +135,7 @@ MOCK_CREATE_STATUS=1 reject create eks
 grep -Fxq cleanup=true "$GITHUB_OUTPUT" || fail "partial EKS create lost cleanup eligibility"
 jq -e --arg owner "$owner" '
     .metadata.tags["rtc-owner"] == $owner and
+    .managedNodeGroups[0].tags["rtc-owner"] == $owner and
     (.metadata | has("version") | not) and .iam.withOIDC and
     .addons[0].name == "aws-ebs-csi-driver" and
     (.addons[0].attachPolicyARNs | length) == 1
@@ -147,6 +153,9 @@ grep -Fq "KUBECONFIG=$tmp/rtc-eks-123-2.kubeconfig" "$GITHUB_ENV" || fail "clust
 grep -q 'ebs.csi.aws.com' "$STORAGE_MANIFEST" || fail "EKS did not install a CSI-backed default"
 grep -q WaitForFirstConsumer "$STORAGE_MANIFEST" || fail "EKS storage lost topology-aware binding"
 grep -q 'reclaimPolicy: Delete' "$STORAGE_MANIFEST" || fail "test volumes can outlive their claims"
+grep -Fq "rtc-owner=$owner" "$STORAGE_MANIFEST" || fail "test disks lost the run ownership tag"
+grep -Fq 'rtc-cluster=rtc-eks-123-2' "$STORAGE_MANIFEST" || fail "test disks lost their cluster tag"
+grep -Fq 'rtc-test-volume=true' "$STORAGE_MANIFEST" || fail "test disks cannot be distinguished from node root disks"
 grep -q create-workspace "$CALL_LOG" || fail "managed setup did not use existing environment bootstrap"
 reset_calls
 MOCK_EXISTS=true MOCK_CLUSTER_MISSING=false bash "$tmp/scripts/managed-kubernetes-cluster.sh" delete eks
@@ -209,7 +218,22 @@ for type in Data/widgets Data/sqlServerDatabases Compute/containerImages AI/mode
     printf 'param context object\n' >"$fixture/$type/recipes/kubernetes/bicep/main.bicep"
     printf 'variable "context" {}\n' >"$fixture/$type/recipes/kubernetes/terraform/main.tf"
     printf 'param applicationName string\n' >"$fixture/$type/test/app.bicep"
+    printf 'namespace: Radius.%s\ntypes: {}\n' "${type%%/*}" >"$fixture/$type/${type##*/}.yaml"
 done
+reset_calls
+RTC_REPO_ROOT="$fixture" bash "$tmp/scripts/managed-kubernetes-preflight.sh" >"$tmp/selected-types"
+! grep -q AI/models "$tmp/selected-types" || fail "preflight selected an unrelated type"
+mv "$fixture/Data/widgets/recipes/kubernetes/terraform/main.tf" "$tmp/held-main.tf"
+if RTC_REPO_ROOT="$fixture" bash "$tmp/scripts/managed-kubernetes-preflight.sh" >"$tmp/preflight-output" 2>&1; then
+    fail "missing Terraform backend passed offline preflight"
+fi
+grep -q 'missing Kubernetes Terraform backend for Data/widgets' "$tmp/preflight-output" ||
+    fail "missing backend error did not name the prerequisite"
+if RTC_REPO_ROOT="$fixture" bash "$tmp/scripts/test-managed-kubernetes-packs.sh" >"$tmp/pack-output" 2>&1; then
+    fail "pack runner accepted a missing Terraform backend"
+fi
+[[ ! -s "$CALL_LOG" ]] || fail "missing backend caused cloud or Kubernetes calls"
+mv "$tmp/held-main.tf" "$fixture/Data/widgets/recipes/kubernetes/terraform/main.tf"
 for script in build-resource-type build-bicep-recipe build-terraform-recipe update-bicepconfig; do
     # shellcheck disable=SC2016
     printf '#!/bin/bash\necho "%s $*" >>"$CALL_LOG"\n' "$script" >"$tmp/scripts/$script.sh"
@@ -281,6 +305,10 @@ assert "  schedule:" not in workflow and "  pull_request" not in workflow
 assert "matrix:" not in workflow + reuse
 assert "environment: ${{ inputs.provider == 'aks' && 'azure' || 'aws' }}" in reuse
 assert "needs: approval" in reuse
+assert "needs: preflight" in reuse
+preflight = reuse.split("  preflight:", 1)[1].split("\n  approval:", 1)[0]
+assert "run: bash .github/scripts/managed-kubernetes-preflight.sh" in preflight
+assert "id-token:" not in preflight and "secrets." not in preflight
 assert "always() && steps.cluster.outputs.cleanup == 'true'" in reuse
 assert "persist-credentials: false" in reuse
 approval = reuse.split("      - name: Require explicit cloud test enablement", 1)[1].split("\n  test:", 1)[0]

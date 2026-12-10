@@ -9,6 +9,8 @@ source "$script_dir/lib-recipe-packs.sh"
 export RTC_TEST_PLATFORM=kubernetes RTC_MANAGED_CLUSTER_TESTS=1
 export RTC_RECIPE_REGISTRY=reciperegistry.radius-recipe-registry.svc.cluster.local:5000
 
+types="$(bash "$script_dir/managed-kubernetes-preflight.sh")"
+packs="$(rtc_recipe_packs_for_platform_group kubernetes)"
 [[ "${GITHUB_REPOSITORY:-}" == radius-project/resource-types-contrib &&
     "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]] || {
     echo "Error: managed pack tests require a GitHub run identity." >&2; exit 1;
@@ -52,15 +54,7 @@ done
 
 # Register and publish only types present in the checked-in Kubernetes packs.
 # Do not pull implementations from open integration PRs or test cloud-resource packs.
-packs="$(rtc_recipe_packs_for_platform_group kubernetes)"
-[[ -n "$packs" ]] || { echo "Error: no Kubernetes packs found." >&2; exit 1; }
 registered="$(rad resource-type list)"
-types=""
-while IFS= read -r pack; do
-    pack_types="$(rtc_list_recipe_pack_types "$pack")"
-    types+="$pack_types"$'\n'
-done <<<"$packs"
-types="$(sort -u <<<"$types")"
 while IFS= read -r type; do
     [[ -n "$type" ]] || continue
     if ! awk -v type="Radius.$type" '{for (i=1;i<=NF;i++) if ($i==type) found=1}
@@ -97,7 +91,10 @@ while IFS= read -r pack; do
 done <<<"$packs"
 
 terraform_pack="$tmp/managedterraform.bicep"
-RTC_RECIPE_PACK_TYPES="$types" RECIPE_PLATFORM_FILTER=kubernetes \
+# The generator now excludes SQL Server unless the operator accepts its EULA.
+# This lane never grants consent; the checked-in entry tests report its skip.
+terraform_types="$(sed '/^Data\/sqlServerDatabases$/d' <<<"$types")"
+RTC_RECIPE_PACK_TYPES="$terraform_types" RECIPE_PLATFORM_FILTER=kubernetes \
     bash "$script_dir/generate-recipe-pack.sh" "$RTC_REPO_ROOT" managedterraform "$terraform_pack"
 if ! { rad deploy "$terraform_pack" --group default --environment default &&
     bash "$script_dir/test-all-recipe-pack-entries.sh" kubernetes default default "$terraform_pack"; }; then
