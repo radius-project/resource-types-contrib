@@ -13,6 +13,7 @@ Developer documentation is embedded in the resource type definition YAML file an
 | `environment` | string | Required | The Radius Environment ID. Typically set by the `rad` CLI. |
 | `application` | string | Optional | The Radius Application ID. |
 | `database` | string | Optional | The Mongo database name. Defaults to `mongo_db`. |
+| `password` | string | Optional, sensitive | The administrator password. The AWS Recipe uses it, and reads a Kubernetes Secret when it's not set. The Azure and Kubernetes Recipes ignore it. Keep the same value on every deploy. |
 | `endpoint` | string | Read only | The endpoint used to connect to the database. Set from the Recipe module's output. |
 | `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource; `secrets.connectionString` is the secret key (delivered via that managed secret, never stored on the resource). |
 
@@ -23,7 +24,7 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 | Platform | Recipe Pack | Recipe source |
 | --- | --- | --- |
 | Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | Direct module — Azure Verified Module `avm/res/document-db/database-account` |
-| AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | [`recipes/aws/bicep/aws-documentdb-mongo.bicep`](recipes/aws/bicep/aws-documentdb-mongo.bicep), Amazon DocumentDB. Needs a Kubernetes Secret with the password; see [MongoDB on Amazon DocumentDB](../../recipe-packs/aws-eks/README.md#mongodb-on-amazon-documentdb). |
+| AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | [`recipes/aws/bicep/aws-documentdb-mongo.bicep`](recipes/aws/bicep/aws-documentdb-mongo.bicep), Amazon DocumentDB. Set `password`, or create a Kubernetes Secret with the password; see [MongoDB on Amazon DocumentDB](../../recipe-packs/aws-eks/README.md#mongodb-on-amazon-documentdb). |
 | Kubernetes | Register the authored Recipe in an Environment or Recipe Pack | [Bicep](recipes/kubernetes/bicep/kubernetes-mongodb.bicep) or [Terraform](recipes/kubernetes/terraform/main.tf) |
 
 ## Kubernetes recipes
