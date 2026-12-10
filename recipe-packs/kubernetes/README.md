@@ -120,6 +120,14 @@ The latest anonymous check could not pull these four `:latest` sources; the othe
 
 The current template uses literal recipe definitions, as required by the Radius embedded-pack loader. It does not include the configurable Bicep parameter expressions proposed in #359. Blob storage remains the default here; an S3 pack is a separate choice, not a replacement for the Blob source.
 
+## Prerequisite: persistent storage
+
+Applications that use `Radius.Compute/persistentVolumes`, including containers that mount them, need a working Kubernetes storage provisioner. Configure either a default StorageClass on the cluster or an explicit class through the Bicep recipe's `storageClass` parameter in a customized pack. The selected class must support the requested access mode. This pack does not install storage drivers or create StorageClasses.
+
+On standard Amazon EKS with EC2 worker nodes, install the Amazon EBS CSI driver with the required AWS IAM permissions and create a suitable StorageClass, such as `gp3`. Setting a default class alone is not enough without its driver and permissions. See [Persistent storage on Amazon EKS](https://docs.radapp.io/edge/installation/#persistent-storage-on-amazon-eks) for setup steps and the different storage provisioner used by EKS Auto Mode.
+
+PVC creation alone does not prove that storage works. Verify that a consuming Pod can mount, write, and read the volume. With `WaitForFirstConsumer`, binding waits for a consuming Pod so the provisioner can use its scheduling requirements.
+
 ## Prerequisite: `bicepconfig.json`
 
 `rad deploy` needs a `bicepconfig.json` that registers the `radius` extension. This repo does not commit one. Before deploying, create one above `recipe-packs/` (Bicep looks for `bicepconfig.json` by walking up from the `.bicep` file's directory, not your current directory), for example:
