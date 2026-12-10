@@ -102,6 +102,12 @@ case "$1 $2" in
         if [[ -n "${APP_DELETE_DELAY_SECONDS:-}" ]]; then
             sleep "$APP_DELETE_DELAY_SECONDS"
         fi
+        if [[ "${APP_DELETE_FAILED_RECIPE_REQUIRES_FORCE:-0}" == 1 ]] &&
+            grep -q '^rad deploy ' "$CALL_LOG" &&
+            [[ "$(grep -c '^rad deploy ' "$CALL_LOG")" == 1 && " $* " != *" --force "* ]]; then
+            echo "RecipeCleanupInventoryUnavailable: delete again with force" >&2
+            exit 1
+        fi
         [[ -n "${APP_DELETE_OUTPUT:-}" ]] && echo "$APP_DELETE_OUTPUT" >&2
         exit "${APP_DELETE_EXIT_CODE:-0}"
         ;;
@@ -885,6 +891,8 @@ if grep -q '^rad recipe ' "$CALL_LOG"; then
 fi
 
 POSTGRES_CAPACITY_ERROR='Error: {"code":"DeploymentFailed","details":[{"code":"ResourceDeploymentFailure","target":"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg","message":"{\"code\":\"SkuNotAvailable\",\"message\":\"capacity unavailable\"}"}]}'
+POSTGRES_ACTUAL_ERROR='Error: {"code":"DeploymentFailed","details":[{"code":"ResourceDeploymentFailure","target":"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg","details":[{"code":"SkuNotAvailable","message":"Specified SKU is not supported in this region. Please choose a different SKU."}]}]}'
+POSTGRES_BICEP_WARNING='WARNING: The following experimental Bicep features have been enabled: OCI registry support. Experimental features should be enabled for testing purposes only, as there are no guarantees about the quality or stability of these features. Do not enable these settings for any production usage, or your production environment may be subject to breaking.'
 POSTGRES_TEST_APP_BICEP="$REPO_ROOT/Data/postgreSqlDatabases/test/app.bicep"
 cat >"$MOCK_BIN/timeout" <<'EOF'
 #!/bin/bash
@@ -1030,6 +1038,16 @@ assert_eq 2 "$(grep '^rad deploy ' "$CALL_LOG" | sed -E 's/.*applicationName=([^
 awk '/^rad app delete / { cleaned++ } /^az resource list / { snapshots++ }
     /^rad deploy / { attempts++; if (attempts == 2 && (cleaned != 1 || snapshots < 3)) exit 1 }' "$CALL_LOG" ||
     fail "recovery must follow Radius cleanup and Azure deletion verification"
+
+: >"$CALL_LOG"
+APP_DELETE_FAILED_RECIPE_REQUIRES_FORCE=1 DEPLOY_FAILURES=1 \
+    DEPLOY_ERROR="$POSTGRES_BICEP_WARNING"$'\n'"$POSTGRES_ACTUAL_ERROR"$'\n''TraceId: 408a583df844a9595584800abf3f3685' \
+    run_postgres >/dev/null || fail "actual Bicep capacity failure must recover after forced cleanup"
+assert_eq 2 "$(grep -c '^rad deploy ' "$CALL_LOG")" "actual Bicep recovery attempts"
+grep '^rad app delete ' "$CALL_LOG" | head -1 | grep -q -- ' --force$' ||
+    fail "failed capacity deployment must use forced cleanup"
+grep '^rad app delete ' "$CALL_LOG" | tail -1 | grep -qv -- ' --force' ||
+    fail "successful deployment must use normal cleanup"
 
 (
     export GITHUB_ACTIONS=true RTC_AZURE_TEST_STEP_DEADLINE_EPOCH="$(( $(date +%s) + 2700 ))"

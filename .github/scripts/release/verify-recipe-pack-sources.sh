@@ -22,9 +22,13 @@
 # Fail a recipe pack release when any supported Recipe source the pack references
 # cannot be pulled anonymously. Registering a pack only records the source
 # strings; Radius pulls them when a resource is deployed. Without this check a
-# pack could be released while a referenced tag (for example a new registry's
-# `latest`, which needs a one-time bootstrap before its first stable release)
-# does not exist yet, or while its GHCR package is still private.
+# pack could be released while a referenced tag does not exist, or while its
+# GHCR package is still private.
+#
+# `latest` is promoted only by a stable Radius publication; pushes to `main`
+# publish `edge`. Monitoring callers may set ALLOW_EDGE_FALLBACK=true to report
+# an unresolved `:latest` with a resolvable `:edge` as pending. Release callers
+# remain strict by default, since the authored pack still references `:latest`.
 #
 # Checks literal OCI references and full-commit-pinned GitHub Git modules.
 # Git checks inspect the public archive for the referenced module's main.tf;
@@ -33,6 +37,8 @@
 # Inputs (environment variables):
 #   RECIPE_PACK         required, e.g. azure-aci
 #   REPO_ROOT           repository root (default: git toplevel, else CWD)
+#   ALLOW_EDGE_FALLBACK optionally tolerate a missing `:latest` when `:edge`
+#                       resolves; intended for monitoring only (default: false)
 #   CHECK_SOURCE_CMD    optional command run as `$CHECK_SOURCE_CMD <reference>`
 #                       instead of the built-in anonymous registry check
 #                       (used by tests)
@@ -49,6 +55,7 @@ source "$SCRIPT_DIR/lib.sh"
 
 RECIPE_PACK="${RECIPE_PACK:-}"
 CHECK_SOURCE_CMD="${CHECK_SOURCE_CMD:-}"
+ALLOW_EDGE_FALLBACK="${ALLOW_EDGE_FALLBACK:-false}"
 
 if [[ -z "$RECIPE_PACK" ]]; then
     echo "Error: RECIPE_PACK is required" >&2
@@ -103,7 +110,9 @@ check_source() {
         status="$(curl -sS -o /dev/null -w '%{http_code}' -I -H "Accept: ${MANIFEST_ACCEPT}" \
             -H "Authorization: Bearer ${token}" "$url" || echo 000)"
     fi
-    [[ "$status" == "200" ]]
+    [[ "$status" == "200" ]] && return 0
+    [[ "$status" == "404" ]] && return 10
+    return 1
 }
 
 sources=()
@@ -120,35 +129,54 @@ if [[ "${#sources[@]}" -eq 0 ]]; then
     exit 1
 fi
 
-missing=()
 for source in "${sources[@]}"; do
     if [[ ! "$source" =~ $OCI_REFERENCE && ! "$source" =~ $GIT_REFERENCE ]]; then
         echo "Error: unsupported or unpinned Recipe source '$source'." >&2
         exit 1
     fi
+done
+
+resolves() {
     if [[ -n "$CHECK_SOURCE_CMD" ]]; then
-        if $CHECK_SOURCE_CMD "$source"; then ok=true; else ok=false; fi
-    elif check_source "$source"; then
-        ok=true
+        $CHECK_SOURCE_CMD "$1"
     else
-        ok=false
+        check_source "$1"
     fi
-    if [[ "$ok" == "true" ]]; then
+}
+
+missing=()
+pending=()
+resolved=0
+for source in "${sources[@]}"; do
+    if resolves "$source"; then
         echo "ok       $source" >&2
+        ((resolved += 1))
     else
-        echo "MISSING  $source" >&2
-        missing+=("$source")
+        status=$?
+        if [[ "$ALLOW_EDGE_FALLBACK" == "true" && "$status" == "10" &&
+            "$source" == *:latest ]] && resolves "${source%:latest}:edge"; then
+            echo "PENDING  $source (latest could not be resolved; edge is available; verify publication status)" >&2
+            pending+=("$source")
+        else
+            echo "MISSING  $source" >&2
+            missing+=("$source")
+        fi
     fi
 done
+
+if [[ "${#pending[@]}" -gt 0 && "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    for source in "${pending[@]}"; do
+        echo "::warning::$source latest could not be resolved; edge is available; verify publication status."
+    done
+fi
 
 if [[ "${#missing[@]}" -gt 0 ]]; then
     {
         echo "Error: ${#missing[@]} Recipe source(s) in the '$RECIPE_PACK' pack cannot be pulled anonymously."
-        echo "Check that Git revisions contain the module paths and OCI packages are public before releasing this pack."
-        echo "Bootstrap a new registry's 'latest' with the one-time steps in the Radius recipe pack guide:"
-        echo "https://github.com/radius-project/radius/blob/main/docs/contributing/contributing-recipe-packs.md#3-publish-new-recipe-images"
+        echo "Check the MISSING references above, that Git revisions contain the module paths, and that GHCR packages are public."
+        echo "For missing :latest tags, see the tracked first-publication fix: https://github.com/radius-project/resource-types-contrib/issues/572"
     } >&2
     exit 1
 fi
 
-echo "All ${#sources[@]} Recipe sources in the '$RECIPE_PACK' pack resolve." >&2
+echo "Resolved $resolved of ${#sources[@]} Recipe sources in the '$RECIPE_PACK' pack; ${#pending[@]} have latest unavailable but edge resolves." >&2

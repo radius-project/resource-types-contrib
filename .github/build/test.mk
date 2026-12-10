@@ -210,6 +210,10 @@ test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out 
 	terraform -chdir="$$test_dir" test -no-color -test-directory=contract-tests
 	@bash ./.github/scripts/tests/test-kafka-packaging.sh
 
+.PHONY: test-aws-recipe-checks-job
+test-aws-recipe-checks-job: ## Check that the AWS Recipe checks job needs every Recipe job and fails unless all succeed (requires yq and jq)
+	@bash ./.github/scripts/tests/test-aws-recipe-checks-job.sh
+
 .PHONY: test-bicepconfig
 test-bicepconfig: ## Run offline Bicep extension configuration tests
 	@./.github/scripts/tests/test-update-bicepconfig.sh

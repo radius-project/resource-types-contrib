@@ -179,7 +179,12 @@ bare_failure = re.compile(
 )
 harmless_progress = re.compile(
     r"\s*(?:Location:\s*[a-z][a-z0-9-]*|Status:\s*(?:Running|Accepted|Succeeded)"
-    r"|WARNING: Radius type compatibility is not verified\.)\s*"
+    r"|WARNING: Radius type compatibility is not verified\."
+    r"|WARNING: The following experimental Bicep features have been enabled: OCI registry support\. "
+    r"Experimental features should be enabled for testing purposes only, as there are no guarantees "
+    r"about the quality or stability of these features\. Do not enable these settings for any production "
+    r"usage, or your production environment may be subject to breaking\."
+    r"|TraceId:\s*[0-9a-fA-F]{32})\s*"
 )
 line_start = 0
 for line in transcript.splitlines(keepends=True):
@@ -1137,7 +1142,11 @@ rtc_deploy_and_assert_test_app_once() {
 
     echo "==> Cleaning up test application"
     local cleanup_status=0
-    if ! ${cleanup_timeout[@]+"${cleanup_timeout[@]}"} rad app delete "$app_name" --workspace "$workspace_name" --yes; then
+    local -a delete_args=()
+    if [[ "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" == 1 && "$deploy_status" == 42 ]]; then
+        delete_args+=(--force)
+    fi
+    if ! ${cleanup_timeout[@]+"${cleanup_timeout[@]}"} rad app delete "$app_name" --workspace "$workspace_name" --yes "${delete_args[@]}"; then
         cleanup_status=1
         if [[ "$deploy_status" == 0 ]]; then
             rtc_collect_test_diagnostics "$resource_type" "$app_name" "$started" ||

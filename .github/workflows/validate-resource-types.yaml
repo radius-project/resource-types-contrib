@@ -96,6 +96,9 @@ jobs:
       - name: Run Bicep configuration tests
         run: make test-bicepconfig
 
+      - name: Test AWS Recipe checks job
+        run: make test-aws-recipe-checks-job
+
       - name: Run resource type extension tests
         run: make test-resource-type-extensions
 
@@ -181,7 +184,7 @@ jobs:
   # The Recipe validation job is close to its timeout, so these contract checks
   # get their own job.
   validate-aws-recipe-contracts:
-    name: Validate AWS object storage and models Recipe contracts
+    name: Validate AWS object storage, models, and Search Recipe contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -206,6 +209,9 @@ jobs:
 
       - name: Validate AWS models Recipe contract
         run: AI/models/test/assert-aws-recipe.sh
+
+      - name: Validate AWS Search Recipe contract
+        run: AI/search/test/assert-aws-recipe.sh
 
   # The Recipe validation job is close to its time limit, so the MongoDB
   # Recipe's AWS checks get their own job. Neither needs an AWS account.
@@ -235,6 +241,11 @@ jobs:
 
       - name: Create Radius Cluster
         run: make create-radius-cluster
+
+      # Registers this checkout's type, so the checks use its schema rather
+      # than the copy built into Radius.
+      - name: Build MongoDB resource type
+        run: make build-resource-type TYPE_FOLDER=Data/mongoDatabases
 
       # The password check fails before any AWS call.
       - name: Validate AWS MongoDB Recipe input checks
@@ -269,8 +280,97 @@ jobs:
       - name: Create Radius Cluster
         run: make create-radius-cluster
 
+      # Registers this checkout's type, so the checks use its schema rather
+      # than the copy built into Radius.
+      - name: Build RabbitMQ resource type
+        run: make build-resource-type TYPE_FOLDER=Messaging/rabbitMQ
+
       - name: Validate AWS RabbitMQ Recipe input checks
         run: Messaging/rabbitMQ/test/assert-aws-input-checks.sh
+
+  # These checks need no cluster, so they run here instead of adding minutes to
+  # the Recipe validation job, which is close to its timeout.
+  test-recipe-contracts:
+    name: Test Recipe contracts and settings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      # The edge Radius CLI installer pulls the CLI with ORAS.
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.0"
+
+      - name: Install Radius CLI
+        run: make install-radius-cli RAD_VERSION="${{ inputs.version || 'edge' }}"
+
+      - name: Validate MySQL Recipe result contract
+        run: Data/mySqlDatabases/test/assert-recipe-result.sh
+
+      - name: Test PostgreSQL settings
+        run: make test-postgresql-settings
+
+      - name: Test Kafka startup settings
+        run: node --test .github/scripts/tests/test-kafka-kubernetes.js
+
+      - name: Test SQL Server bootstrap and Bicep contract
+        run: node --test .github/scripts/tests/test-sqlserver-kubernetes.js
+
+      - name: Test Redis client authentication
+        run: make test-redis-connection-integration
+
+      - name: Validate AWS containers Recipe contract
+        run: Compute/containers/test/assert-aws-recipe.sh
+
+      - name: Test object storage contract
+        run: make test-objectstorage-contract
+
+  # The Recipe validation job is close to its timeout, so the AWS MySQL Recipe
+  # input checks get their own job. They need no AWS account: the checks fail
+  # before any AWS call.
+  validate-aws-mysql-recipe:
+    name: Validate AWS MySQL Recipe input checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The edge Radius CLI installer pulls the CLI with ORAS.
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.0"
+
+      - name: Install Radius CLI
+        run: make install-radius-cli RAD_VERSION="${{ inputs.version || 'edge' }}"
+
+      - name: Create Radius Cluster
+        run: make create-radius-cluster
+
+      # Registers this checkout's type, so the checks use its schema rather
+      # than the copy built into Radius.
+      - name: Build MySQL resource type
+        run: make build-resource-type TYPE_FOLDER=Data/mySqlDatabases
+
+      - name: Validate AWS MySQL Recipe input checks
+        run: Data/mySqlDatabases/test/assert-aws-input-checks.sh
 
   validate-resource-types:
     name: Validate Resource Types and Recipes
@@ -304,34 +404,6 @@ jobs:
 
       - name: Install Radius CLI
         run: make install-radius-cli RAD_VERSION="${{ inputs.version || 'edge' }}"
-
-      - name: Validate MySQL Recipe result contract
-        if: matrix.recipe == 'bicep'
-        run: Data/mySqlDatabases/test/assert-recipe-result.sh
-
-      - name: Test PostgreSQL settings
-        if: matrix.recipe == 'bicep'
-        run: make test-postgresql-settings
-
-      - name: Test Kafka startup settings
-        if: matrix.recipe == 'bicep'
-        run: node --test .github/scripts/tests/test-kafka-kubernetes.js
-
-      - name: Test SQL Server bootstrap and Bicep contract
-        if: matrix.recipe == 'bicep'
-        run: node --test .github/scripts/tests/test-sqlserver-kubernetes.js
-
-      - name: Test Redis client authentication
-        if: matrix.recipe == 'bicep'
-        run: make test-redis-connection-integration
-
-      - name: Validate AWS containers Recipe contract
-        if: matrix.recipe == 'bicep'
-        run: Compute/containers/test/assert-aws-recipe.sh
-
-      - name: Test object storage contract
-        if: matrix.recipe == 'bicep'
-        run: make test-objectstorage-contract
 
       - name: Validate containerImages local context resolver
         if: matrix.recipe == 'terraform'
@@ -376,11 +448,6 @@ jobs:
       - name: Deploy checked-in AWS Recipe Packs
         if: matrix.recipe == 'bicep'
         run: .github/scripts/deploy-all-checked-in-recipe-packs.sh aws "$RAD_ENVIRONMENT_NAME"
-
-      # Also needs no AWS account: the checks fail before any AWS call.
-      - name: Validate AWS MySQL Recipe input checks
-        if: matrix.recipe == 'bicep'
-        run: Data/mySqlDatabases/test/assert-aws-input-checks.sh
 
       # Generates the bicep definition for recipe pack in recipe-pack-{bicep|terraform}.bicep
       - name: Generate Recipe Pack
@@ -476,3 +543,36 @@ jobs:
 
       - name: Validate AWS SQL Server Recipe contract
         run: Data/sqlServerDatabases/test/assert-aws-recipe.sh
+
+  # One required check that stands in for the Recipe jobs it needs. GitHub
+  # treats a skipped required check as passing, so this job fails unless every
+  # job it needs succeeded. Add each new Recipe job to its needs.
+  aws-recipe-checks:
+    name: AWS Recipe checks
+    needs:
+      - test-recipe-contracts
+      - validate-aws-mysql-recipe
+      - test-mysql-recipe-contract
+      - validate-aws-postgresql-recipe
+      - validate-aws-sqlserver-recipe
+      - validate-aws-redis-recipe
+      - validate-aws-mongodb-recipe
+      - validate-aws-rabbitmq-recipe
+      - validate-aws-recipe-contracts
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check AWS Recipe job results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS_JSON")"
+          if [[ "$(jq 'length' <<<"$NEEDS_JSON")" -eq 0 || -n "$failed" ]]; then
+            echo "::error::These AWS Recipe jobs didn't succeed:"
+            echo "${failed:-none reported}"
+            exit 1
+          fi
+          echo "All AWS Recipe jobs succeeded."
