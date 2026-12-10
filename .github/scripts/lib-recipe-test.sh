@@ -1225,7 +1225,10 @@ rtc_deploy_and_assert_test_app_once() {
     echo "==> Cleaning up test application"
     local cleanup_status=0
     local -a delete_args=()
-    if [[ "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" == 1 && "$deploy_status" == 42 ]]; then
+    # Radius deletes an app with a failed Recipe deployment whose inventory is unknown only
+    # with --force. The Azure inventory check below still blocks a retry if anything remains.
+    if [[ ( "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" == 1 && "$deploy_status" == 42 ) ||
+          ( "${RTC_ACI_QUOTA_RECOVERY:-0}" == 1 && "$deploy_status" == 43 ) ]]; then
         delete_args+=(--force)
     fi
     if ! rtc_delete_test_app "$cleanup_minutes" "$app_name" "$workspace_name" "${delete_args[@]}"; then

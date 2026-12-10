@@ -42,6 +42,12 @@ case "$1 $2" in
         ;;
     "app delete")
         if [[ "${CLEANUP_BUDGET_REQUIRED:-0}" == 1 && "${TEST_TIMEOUT_BUDGET:-}" != 6m ]]; then exit 124; fi
+        # Radius needs --force when a failed Recipe deployment's inventory can't be recovered.
+        if [[ "${REQUIRE_FORCE:-0}" == 1 && " $* " != *" --force "* ]] &&
+            (($(grep -c '^rad app delete ' "$CALL_LOG") <= ${FAILURES:-1})); then
+            echo "Error: cannot confirm which resources failed deployment; delete again with force (--force in rad, or force=true on the DELETE request)" >&2
+            exit 1
+        fi
         if (($(grep -c '^rad app delete ' "$CALL_LOG") <= ${DELETE_CONFLICTS:-0})); then
             cat "${DELETE_CONFLICT_OUTPUT:-$FIXTURES/aci-delete-in-progress-output.txt}"
             exit 1
@@ -130,6 +136,8 @@ run_test() {
 
 run_test || { cat "$TEST_ROOT/output"; fail "quota followed by success"; }
 attempts 2
+REQUIRE_FORCE=1 run_test || { cat "$TEST_ROOT/output"; fail "quota cleanup must force deletion"; }
+attempts 2
 [[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 2 ]] || fail "both attempts need cleanup"
 [[ "$(grep -c '^sleep 60$' "$CALL_LOG")" == 1 ]] || fail "one 60-second quota backoff required"
 awk '/^rad app delete / { cleaned++ } /^az resource list / { snapshots++ }
@@ -198,9 +206,13 @@ done
 CAPACITY="$FIXTURES/aci-capacity-deploy-output.txt"
 PUBLIC_IP_LIMIT="$FIXTURES/aci-public-ip-limit-deploy-output.txt"
 for transcript in "$CAPACITY" "$PUBLIC_IP_LIMIT"; do
-    DEPLOY_TRANSCRIPT="$transcript" run_test ||
+    REQUIRE_FORCE=1 DEPLOY_TRANSCRIPT="$transcript" run_test ||
         { cat "$TEST_ROOT/output"; fail "$(basename "$transcript") must retry after confirmed cleanup"; }
     attempts 2
+    [[ "$(grep -c '^rad app delete .* --force$' "$CALL_LOG")" == 1 ]] ||
+        fail "only the classified failure's cleanup may force deletion"
+    awk '/^rad app delete / { n++; if (n == 1 && $0 !~ / --force$/) exit 1 }' "$CALL_LOG" ||
+        fail "classified capacity failure cleanup must force deletion"
     [[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 2 ]] || fail "capacity retry needs cleanup first"
     [[ "$(grep -c '^sleep 60$' "$CALL_LOG")" == 1 ]] || fail "capacity retry needs one 60-second backoff"
     grep -q 'regional capacity limit reached; resource deletion confirmed' "$TEST_ROOT/output" ||
@@ -218,6 +230,7 @@ while IFS='|' read -r source expression; do
     if cmp -s "$source" "$TEST_ROOT/case"; then fail "variant did not change the fixture: $expression"; fi
     if DEPLOY_TRANSCRIPT="$TEST_ROOT/case" run_test; then fail "unconfirmed capacity error must fail: $expression"; fi
     attempts 1
+    if grep -q -- '--force' "$CALL_LOG"; then fail "unclassified failures must not force deletion: $expression"; fi
     if grep -q '^sleep ' "$CALL_LOG"; then fail "unconfirmed capacity error must not back off: $expression"; fi
 done <<EOF
 $CAPACITY|s/is not available in the location 'westus3' at this moment/is not available for this subscription/
