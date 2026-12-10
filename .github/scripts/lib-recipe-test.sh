@@ -614,6 +614,17 @@ aci_group = re.compile(
     r"/subscriptions/[^/]+/resourceGroups/[^/]+/providers/"
     r"Microsoft\.ContainerInstance/ngroups/[^/]+", re.I
 )
+aci_capacity = re.compile(
+    r"The requested resource is not available in the location '[a-z0-9]+' at this moment\. "
+    r"Please retry with a different resource request or in another location\."
+)
+public_ip = re.compile(
+    r"/subscriptions/[^/]+/resourceGroups/[^/]+/providers/"
+    r"Microsoft\.Network/publicIPAddresses/[^/]+", re.I
+)
+public_ip_limit = re.compile(
+    r"Cannot create more than \d+ public IP addresses for this subscription in this region\."
+)
 provider_reset = re.compile(
     r'Failed to install provider\s+'
     r'Error while installing [\w./-]+ v[\w.+-]+:\s+'
@@ -628,7 +639,12 @@ bare_failure = re.compile(
 )
 harmless_progress = re.compile(
     r"\s*(?:Location:\s*[a-z][a-z0-9-]*|Status:\s*(?:Running|Accepted|Succeeded)"
-    r"|WARNING: Radius type compatibility is not verified\.)\s*"
+    r"|WARNING: Radius type compatibility is not verified\."
+    # Bicep prints this on every CI deployment because OCI registry support is enabled.
+    r"|WARNING: The following experimental Bicep features have been enabled: [A-Za-z0-9 ,()-]+\. "
+    r"Experimental features should be enabled for testing purposes only, as there are no guarantees "
+    r"about the quality or stability of these features\. Do not enable these settings for any production "
+    r"usage, or your production environment may be subject to breaking\.)\s*"
 )
 harmless_cli_metadata = re.compile(r"\s*TraceId:\s+[0-9a-fA-F]{32}\s*")
 wrappers = {"DeploymentFailed", "RecipeDeploymentFailed", "ResourceDeploymentFailure", "ResourceOperationFailure"}
@@ -682,6 +698,25 @@ def visit(value, failure_context=False, resource_target=""):
                     reasons.append("Azure Container Instance regional core quota reached")
                 else:
                     invalid = True
+            elif quota_only and code == "AzureContainerInstance/InternalOperationError":
+                if (
+                    aci_group.fullmatch(resource_target)
+                    and status not in {"Succeeded", "Running", "Accepted"}
+                    and isinstance(message, str)
+                    and '"ErrorCode": "AzureContainerInstance/InternalOperationError"' in message
+                    and aci_capacity.search(message)
+                ):
+                    reasons.append("Azure Container Instance capacity is unavailable in the region")
+                else:
+                    invalid = True
+            elif quota_only and code == "PublicIPCountLimitReached":
+                if (
+                    public_ip.fullmatch(resource_target)
+                    and isinstance(message, str) and public_ip_limit.fullmatch(message)
+                ):
+                    reasons.append("Azure regional public IP address limit reached")
+                else:
+                    invalid = True
             elif not quota_only and code == "AzureContainerInstance/ContainerGroupTransitioning":
                 if (
                     re.fullmatch(
@@ -717,6 +752,14 @@ def visit(value, failure_context=False, resource_target=""):
             and status not in {"Succeeded", "Running", "Accepted"}
         ):
             reasons.append("Azure Container Instance regional core quota reached")
+        elif (
+            quota_only
+            and value.get("ErrorCode") == "AzureContainerInstance/InternalOperationError"
+            and aci_group.fullmatch(resource_target)
+            and isinstance(value.get("SampleErrorMessage"), str)
+            and aci_capacity.fullmatch(value["SampleErrorMessage"].split(" Resource requested: ", 1)[0])
+        ):
+            reasons.append("Azure Container Instance capacity is unavailable in the region")
         elif (
             not quota_only
             and value.get("ErrorCode") == "AzureContainerInstance/ContainerGroupTransitioning"
@@ -873,6 +916,44 @@ rtc_collect_test_diagnostics() {
     fi
 }
 
+# Radius rejects deletion with 409 while it still applies an earlier operation on the
+# application, such as a deployment stopped at its time limit. Retry only that
+# rejection, within the same overall limit.
+# Usage: rtc_delete_test_app <limit-minutes|""> <app-name> <workspace-name> [rad app delete args...]
+rtc_delete_test_app() (
+    local limit_minutes="$1" app_name="$2" workspace_name="$3" output started remaining attempt=1
+    local -a limit=() pipeline_status=()
+    shift 3
+    output=$(mktemp "${TMPDIR:-/tmp}/rtc-delete-XXXXXX") || return 1
+    trap 'rm -f "$output"' EXIT
+    started=$(date +%s)
+    if [[ -n "$limit_minutes" ]]; then limit=(timeout --kill-after=5s "${limit_minutes}m"); fi
+
+    while true; do
+        ${limit[@]+"${limit[@]}"} rad app delete "$app_name" --workspace "$workspace_name" --yes "$@" 2>&1 |
+            tee "$output"
+        pipeline_status=("${PIPESTATUS[@]}")
+        if [[ "${pipeline_status[0]}" == 0 && "${pipeline_status[1]}" == 0 ]]; then return 0; fi
+        if [[ "${pipeline_status[0]}" == 0 ]]; then return 1; fi
+        if ! grep -q '^RESPONSE 409: 409 Conflict$' "$output" ||
+            ! grep -q '^ERROR CODE: Conflict$' "$output" ||
+            ! grep -Eq '"message": "The target resource is in progress state: [A-Za-z]+\."' "$output"; then
+            return "${pipeline_status[0]}"
+        fi
+        if [[ -n "$limit_minutes" ]]; then
+            remaining=$((limit_minutes * 60 - ($(date +%s) - started) - 20))
+        fi
+        if ((attempt >= 10)) || { [[ -n "$limit_minutes" ]] && ((remaining <= 0)); }; then
+            echo "Error: Radius was still applying an earlier operation on $app_name, such as a deployment stopped at its time limit; the application was not deleted." >&2
+            return 1
+        fi
+        echo "==> Radius is still applying an earlier operation on $app_name; retrying deletion in 20 seconds."
+        sleep 20 || return 1
+        if [[ -n "$limit_minutes" ]]; then limit=(timeout --kill-after=5s "${remaining}s"); fi
+        attempt=$((attempt + 1))
+    done
+)
+
 # Deploy a Resource Type's test/app.bicep against an already-ready
 # environment and run its post-deploy assertion, then clean up. The
 # environment must already be able to satisfy the type (either a
@@ -894,7 +975,8 @@ rtc_deploy_and_assert_test_app_once() {
     local openai_cleanup=false
     local step_remaining="" step_deadline="${RTC_AZURE_TEST_STEP_DEADLINE_EPOCH:-}" step_reserve=360
     local diagnostics_collected=0
-    local -a params=() deploy_timeout=() cleanup_timeout=()
+    local cleanup_minutes=""
+    local -a params=() deploy_timeout=()
     local -a deploy_command=(rtc_deploy_with_retry)
     shift 6
 
@@ -945,9 +1027,9 @@ rtc_deploy_and_assert_test_app_once() {
             return 1
         fi
         if [[ "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" == 1 ]]; then
-            cleanup_timeout=(timeout --kill-after=5s 12m)
+            cleanup_minutes=12
         else
-            cleanup_timeout=(timeout --kill-after=5s 6m)
+            cleanup_minutes=6
         fi
     elif [[ "${GITHUB_ACTIONS:-}" == true && "${RTC_TEST_PLATFORM:-}" == azure &&
           "$resource_type" == Radius.Compute/containers ]]; then
@@ -1102,7 +1184,7 @@ rtc_deploy_and_assert_test_app_once() {
     if [[ "$deploy_status" -ne 0 ]]; then
         if [[ "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" != 1 && "${RTC_ACI_QUOTA_RECOVERY:-0}" != 1 &&
               ( -n "$step_remaining" || -n "${deploy_timeout[*]:-}" ) ]]; then
-            cleanup_timeout=(timeout --kill-after=5s 3m)
+            cleanup_minutes=3
         fi
         rtc_collect_test_diagnostics "$resource_type" "$app_name" "$started" ||
             echo "Error: Diagnostic collection failed; continuing cleanup." >&2
@@ -1122,7 +1204,7 @@ rtc_deploy_and_assert_test_app_once() {
             echo "Error: Continuing with bounded Radius application deletion without lock ownership data." >&2
             inventory_locks=""
             deploy_status=1
-            cleanup_timeout=(timeout --kill-after=5s 3m)
+            cleanup_minutes=3
             if [[ "$diagnostics_collected" == 0 ]]; then
                 rtc_collect_test_diagnostics "$resource_type" "$app_name" "$started" ||
                     echo "Error: Diagnostic collection failed after lock inventory failure; continuing cleanup." >&2
@@ -1146,7 +1228,7 @@ rtc_deploy_and_assert_test_app_once() {
     if [[ "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" == 1 && "$deploy_status" == 42 ]]; then
         delete_args+=(--force)
     fi
-    if ! ${cleanup_timeout[@]+"${cleanup_timeout[@]}"} rad app delete "$app_name" --workspace "$workspace_name" --yes "${delete_args[@]}"; then
+    if ! rtc_delete_test_app "$cleanup_minutes" "$app_name" "$workspace_name" "${delete_args[@]}"; then
         cleanup_status=1
         if [[ "$deploy_status" == 0 ]]; then
             rtc_collect_test_diagnostics "$resource_type" "$app_name" "$started" ||
@@ -1203,11 +1285,12 @@ rtc_test_azure_aci_app() (
         rtc_deploy_and_assert_test_app_once "${test_args[@]}" || status=$?
         if ((status == 0)); then return 0; fi
         if ((status != 43)); then return 1; fi
-        if ((attempt == 2 || deadline - $(date +%s) <= 720)); then
-            echo "Error: ACI quota recovery exhausted; deployment was not validated." >&2
+        # A retry needs the 60-second wait, ten minutes to deploy, and the cleanup reserve.
+        if ((attempt == 2 || deadline - $(date +%s) <= 1320)); then
+            echo "Error: ACI quota or capacity recovery exhausted; deployment was not validated." >&2
             return 1
         fi
-        echo "==> ACI quota reached; resource deletion confirmed. Waiting 60 seconds before attempt 2/2."
+        echo "==> ACI quota or regional capacity limit reached; resource deletion confirmed. Waiting 60 seconds before attempt 2/2."
         sleep 60 || return 1
     done
 )
@@ -1219,7 +1302,7 @@ rtc_deploy_and_assert_test_app() {
         return $?
     fi
 
-    local deadline=$(( $(date +%s) + 1200 )) inherited="${RTC_AZURE_TEST_STEP_DEADLINE_EPOCH:-}"
+    local deadline=$(( $(date +%s) + 2100 )) inherited="${RTC_AZURE_TEST_STEP_DEADLINE_EPOCH:-}"
     if [[ -n "$inherited" ]]; then
         if [[ ! "$inherited" =~ ^[1-9][0-9]{0,10}$ ]]; then
             echo "Error: Invalid Azure test step deadline." >&2
