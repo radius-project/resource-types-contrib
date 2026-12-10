@@ -239,6 +239,11 @@ jobs:
       - name: Create Radius Cluster
         run: make create-radius-cluster
 
+      # The input checks need the password property, which the type Radius
+      # registers may not declare yet.
+      - name: Register the MongoDB Resource Type from this checkout
+        run: make build-resource-type TYPE_FOLDER=Data/mongoDatabases
+
       # The password check fails before any AWS call.
       - name: Validate AWS MongoDB Recipe input checks
         run: Data/mongoDatabases/test/assert-aws-input-checks.sh

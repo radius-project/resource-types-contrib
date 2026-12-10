@@ -126,7 +126,27 @@ The `Radius.Data/mongoDatabases` Recipe creates a DocumentDB subnet group from `
 
 ### DocumentDB credentials
 
-The resource type has no credential properties, and a Bicep Recipe can't generate a password that stays the same across deploys. Before you deploy the app, create a Kubernetes Secret in the Environment's namespace with the administrator password in its `password` key. The Recipe reads it, and the administrator username is `radius`. For a resource name of up to 43 lowercase characters, name the Secret `<resource name>-mongodb-credentials`. Other names are shortened, and a failed deploy names the Secret the Recipe looked for. For a resource named `mongo`:
+The administrator username is `radius`. Set the administrator password in the resource's `password` property, from a `@secure()` parameter:
+
+```bicep
+@secure()
+param mongoPassword string
+
+resource mongo 'Radius.Data/mongoDatabases@2025-08-01-preview' = {
+  name: 'mongo'
+  properties: {
+    environment: environment
+    application: app.id
+    password: mongoPassword
+  }
+}
+```
+
+Generate the password once, for example with `openssl rand -base64 32 | tr -d '/+='`, keep it with your other app secrets, and pass the same value on every deploy. `password` is marked `x-radius-sensitive`, so Radius encrypts it at rest and redacts it when you read the resource.
+
+The `Radius.Data/mongoDatabases` type that Radius v0.63.0 registers doesn't declare `password`. Radius still passes the property to the Recipe, but stores it as a plain property and returns it on reads, for example in `rad resource show`. Until a Radius release includes the new type, register it from this repository before you set `password`, with `rad resource-type create mongoDatabases --from-file Data/mongoDatabases/mongoDatabases.yaml`.
+
+Without `password`, the Recipe reads the password from the `password` key of a Kubernetes Secret in the Environment's namespace, like the Kubernetes Recipe does, so one Secret works with both. For a resource name of up to 43 lowercase characters, name the Secret `<resource name>-mongodb-credentials`. Other names are shortened, and a failed deploy names the Secret the Recipe looked for. For a resource named `mongo`:
 
 ```bash
 (umask 077 && openssl rand -base64 32 | tr -d '/+=\n' >mongo-password)
@@ -140,9 +160,10 @@ The file keeps the password out of command-line arguments, which other users of 
 
 Don't put the password in Recipe Pack or Environment parameters, which anyone who can read the pack can see.
 
-- The password must be 8 to 99 printable ASCII characters, without `/`, `@`, `"`, or spaces. DocumentDB's documentation allows 100 characters and spaces, but DocumentDB 8.0 and 5.0 reject both. The Recipe checks the password before it creates any AWS resource, and the error names the Secret, not the password.
-- Without the Secret, the deploy fails and creates nothing in AWS.
-- To change the password, update the Secret and deploy the app again. The deploy sets the new password on the cluster and in `connectionString`. Clients that use the old password fail until they read the new connection string.
+- With neither `password` nor the Secret, the deploy fails with `secrets "<Secret name>" not found` and creates nothing in AWS. Set `password`, or create that Secret.
+- When `password` is set, even to an empty string, the Recipe uses it and doesn't read the Secret.
+- The password must be 8 to 99 printable ASCII characters, without `/`, `@`, `"`, or spaces. DocumentDB's documentation allows 100 characters and spaces, but DocumentDB 8.0 and 5.0 reject both. The Recipe checks the password before it creates any AWS resource, and the error names `password` or the Secret, never the password itself.
+- Keep the same password on every deploy. A new value, in `password` or in the Secret, makes the deploy set the new password on the cluster and in `connectionString`, and clients that use the old password fail until they read the new connection string. To move from the Secret to `password`, set `password` to the Secret's value: the Recipe sends the same password to DocumentDB either way.
 - The Secret belongs to you. Deleting the app doesn't delete it.
 
 ### DocumentDB network access and TLS
@@ -455,7 +476,7 @@ rad env update default \
 
 ## Testing
 
-Every pull request deploys and activates this pack on a local cluster, and checks that the pack passes exactly the parameters the MySQL Recipe declares, and that `mySqlAllocatedStorage` sets the DB instance storage. It also deploys the MySQL Recipe from the pull request with invalid values and checks that they fail before any AWS call. CI has no AWS account, so the nightly tests don't deploy the AWS Recipes. Pull requests compile the containers Recipe, and check that the pack passes exactly its parameters and that the pods run as the service account of their Pod Identity association. They also evaluate the object storage and models Recipes, and check their outputs, bucket names, IAM grants, and pack parameters. They compile the MongoDB Recipe and check its names, result, and pack parameters, and deploy it with a missing Secret and invalid passwords to check that they fail before any AWS change.
+Every pull request deploys and activates this pack on a local cluster, and checks that the pack passes exactly the parameters the MySQL Recipe declares, and that `mySqlAllocatedStorage` sets the DB instance storage. It also deploys the MySQL Recipe from the pull request with invalid values and checks that they fail before any AWS call. CI has no AWS account, so the nightly tests don't deploy the AWS Recipes. Pull requests compile the containers Recipe, and check that the pack passes exactly its parameters and that the pods run as the service account of their Pod Identity association. They also evaluate the object storage and models Recipes, and check their outputs, bucket names, IAM grants, and pack parameters. They compile the MongoDB Recipe and check its names, result, pack parameters, and that `password` becomes the DocumentDB password. They also deploy it with a missing Secret, invalid passwords in `password` and in the Secret, and both set, to check that bad values fail before any AWS change and that `password` wins over the Secret.
 
 The containers Recipe was tested by hand on an EKS cluster through a Radius edge build, with deploy credentials limited the way Radius Canvas limits them: create, unchanged redeploy, and delete. Each pod got its own role and could reach only its connected S3 bucket, and a container without connections was denied. An empty or malformed `appPermissionsBoundaryArn` failed before any AWS call, and IAM refused to create roles for a boundary under another repository's path.
 
