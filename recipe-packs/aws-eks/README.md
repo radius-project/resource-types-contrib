@@ -144,9 +144,9 @@ resource mongo 'Radius.Data/mongoDatabases@2025-08-01-preview' = {
 
 Generate the password once, for example with `openssl rand -base64 32 | tr -d '/+='`, keep it with your other app secrets, and pass the same value on every deploy. `password` is marked `x-radius-sensitive`, so Radius encrypts it at rest and redacts it when you read the resource.
 
-The `Radius.Data/mongoDatabases` type that Radius v0.63.0 registers doesn't declare `password`. Radius still passes the property to the Recipe, but stores it as a plain property and returns it on reads, for example in `rad resource show`. Until a Radius release includes the new type, register it from this repository before you set `password`, with `rad resource-type create mongoDatabases --from-file Data/mongoDatabases/mongoDatabases.yaml`.
+The `Radius.Data/mongoDatabases` type that Radius v0.63.0 registers doesn't declare `password`. Radius still passes the property to the Recipe, but stores it as a plain property and returns it on reads, for example in `rad resource show`. Until a Radius release includes the new type, register it from this repository before you set `password`, with `rad resource-type create mongoDatabases --from-file Data/mongoDatabases/mongoDatabases.yaml`. If you already deployed with `password` under the older type, register the new type, change the password, and deploy again, because earlier reads may have shown it.
 
-Without `password`, the Recipe reads the password from the `password` key of a Kubernetes Secret in the Environment's namespace, like the Kubernetes Recipe does, so one Secret works with both. For a resource name of up to 43 lowercase characters, name the Secret `<resource name>-mongodb-credentials`. Other names are shortened, and a failed deploy names the Secret the Recipe looked for. For a resource named `mongo`:
+Without `password`, the Recipe reads the password from the `password` key of a Kubernetes Secret in the Environment's namespace, like the Kubernetes Bicep Recipe does, so one Secret works with both. For a resource name of up to 43 lowercase characters, name the Secret `<resource name>-mongodb-credentials`. Other names are shortened, and a failed deploy names the Secret the Recipe looked for. For a resource named `mongo`:
 
 ```bash
 (umask 077 && openssl rand -base64 32 | tr -d '/+=\n' >mongo-password)

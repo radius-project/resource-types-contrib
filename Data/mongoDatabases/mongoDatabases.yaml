@@ -26,8 +26,10 @@ types:
       `password` is the administrator password for Recipes that create the
       database with one, such as the AWS Recipe on Amazon DocumentDB. It is
       optional: the Azure Recipe ignores it, because Cosmos DB makes its own
-      keys, and the Kubernetes Recipes manage their own credentials. Without
-      it, the AWS Recipe reads the password from a Kubernetes Secret. Generate
+      keys. The Kubernetes Recipes ignore it too: the Bicep Recipe reads a
+      Kubernetes Secret, and the Terraform Recipe reads one or generates a
+      password. Without it, the AWS Recipe reads the password from a
+      Kubernetes Secret. Generate
       it once, for example with `openssl rand -hex 16`, and pass the same value
       on every deploy: a new value changes the database password.
 
