@@ -157,7 +157,8 @@ fi
 if [[ "${#missing[@]}" -gt 0 ]]; then
     {
         echo "Error: ${#missing[@]} Recipe source(s) in the '$RECIPE_PACK' pack cannot be pulled anonymously."
-        echo "Publish them from main and make sure the GHCR packages are public before releasing this pack."
+        echo "Check the MISSING references above and make sure their GHCR packages are public."
+        echo "For missing :latest tags, see the tracked first-publication fix: https://github.com/radius-project/resource-types-contrib/issues/572"
     } >&2
     exit 1
 fi

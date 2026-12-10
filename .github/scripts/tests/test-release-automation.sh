@@ -428,12 +428,15 @@ EOF
 
     : >"$checked"
     if REPO_ROOT="$repo" RECIPE_PACK=widgets ALLOW_EDGE_FALLBACK=true CHECK_SOURCE_CMD="$checker" \
-        bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        bash "$SOURCES_SCRIPT" >/dev/null 2>"$TEST_ROOT/strict-sources.err"; then
         fail "recipe pack release accepted a Recipe source that does not resolve"
     fi
     # Monitoring may tolerate edge-only sources, but not a source missing both tags.
     assert_eq "6" "$(wc -l <"$checked" | tr -d ' ')" "checked OCI Recipe source count"
     grep -q 'user-override' "$checked" && fail "non-OCI source value was checked"
+    grep -q 'https://github.com/radius-project/resource-types-contrib/issues/572' \
+        "$TEST_ROOT/strict-sources.err" ||
+        fail "strict failure does not link to the tracked first-publication fix"
 
     sed -i.bak '/missing:latest/d' "$repo/recipe-packs/widgets/widgets.bicep"
     rm -f "$repo/recipe-packs/widgets/widgets.bicep.bak"
