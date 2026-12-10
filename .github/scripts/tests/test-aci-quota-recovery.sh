@@ -469,6 +469,9 @@ assert slots == {0, 1, 2, 3}
 assert re.search(r"name: Release ACI capacity.*?if: always\(\).*?run: make cleanup-azure-resources",
                  worker, re.S)
 assert "rrttest-${{ github.run_id }}-${{ github.run_attempt }}-aci" in worker
+# ACI capacity differs from the PostgreSQL and OpenAI regions, so ACI has its own setting.
+assert "AZURE_LOCATION: ${{ vars.RTC_ACI_TEST_LOCATION || 'southcentralus' }}" in worker
+assert "vars.AZURE_LOCATION" not in worker
 assert "RTC_ACI_TEST_SCOPE: only" in worker
 assert "RTC_ACI_TEST_SCOPE=only RECIPE_PLATFORM_FILTER=azure make test" in worker
 assert 'if [[ "$RELEASE_CANDIDATE" != true ]]; then\n            export RTC_ACI_TEST_DESIRED_COUNT=1' in worker

@@ -58,7 +58,7 @@ jobs:
       RTC_AZURE_DIAGNOSTICS_DIR: azure-test-diagnostics
       RTC_TEST_PLATFORM: azure
       AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ github.run_attempt }}-aci
-      AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'westus3' }}
+      AZURE_LOCATION: ${{ vars.RTC_ACI_TEST_LOCATION || 'southcentralus' }}
       AZURE_WORKSPACE_NAME: default
       AZURE_ENVIRONMENT_NAME: default
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}

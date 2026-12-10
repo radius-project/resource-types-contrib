@@ -309,6 +309,8 @@ wait in that slot even if another slot is free. This is a fixed assignment,
 not a quota-aware scheduler. The four-job limit does not reserve Azure cores
 or guarantee that concurrent tests fit the regional quota.
 
+ACI tests run in `southcentralus`. Set repository variable `RTC_ACI_TEST_LOCATION` to use another region. ACI tests do not use `AZURE_LOCATION` or the PostgreSQL region list. In December 2026, ACI container groups in `westus3` often stayed in `Creating` with no events until the test timed out. Each test app uses four public IPs, so four running tests need 16 of the test subscription's 20 public IPs per region.
+
 Each slot uses `queue: max`, which allows up to 100 pending jobs per slot.
 The limit of four applies to **running ACI test jobs**, not waiting jobs.
 GitHub Actions does not support a pending queue size of four. Jobs retain their

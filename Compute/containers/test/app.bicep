@@ -39,9 +39,11 @@ resource myContainer 'containers:Radius.Compute/containers@2025-08-01-preview' =
     }
     containers: {
       orderProcessor: {
-        image: 'nginx:alpine'
+        image: 'mcr.microsoft.com/azurelinux/base/nginx:1.30'
         command: ['/bin/sh', '-c']
-        args: ['nginx -g "daemon off;"']
+        // This image serves /usr/share/nginx/html but ships its page in
+        // /etc/nginx/html. Copy it so the probes on / get a 200.
+        args: ['mkdir -p /usr/share/nginx/html && cp /etc/nginx/html/* /usr/share/nginx/html/ && exec nginx -g "daemon off;"']
         workingDir: '/usr/share/nginx/html'
         ports: {
           httpPort: {
@@ -129,7 +131,7 @@ resource myContainer 'containers:Radius.Compute/containers@2025-08-01-preview' =
       }
       dbMigration: {
         initContainer: true
-        image: 'busybox:latest'
+        image: 'mcr.microsoft.com/azurelinux/busybox:1.36'
         command: ['sh', '-c']
         args: ['echo "Initializing..." && sleep 5']
         workingDir: '/tmp'
@@ -192,7 +194,7 @@ resource noConnectionsContainer 'containers:Radius.Compute/containers@2025-08-01
     application: app.id
     containers: {
       simple: {
-        image: 'nginx:alpine'
+        image: 'mcr.microsoft.com/azurelinux/base/nginx:1.30'
         ports: {
           http: {
             containerPort: 80
