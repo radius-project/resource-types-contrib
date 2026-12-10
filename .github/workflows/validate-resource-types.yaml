@@ -96,6 +96,9 @@ jobs:
       - name: Run Bicep configuration tests
         run: make test-bicepconfig
 
+      - name: Test AWS Recipe checks job
+        run: make test-aws-recipe-checks-job
+
       - name: Run resource type extension tests
         run: make test-resource-type-extensions
 
@@ -536,3 +539,36 @@ jobs:
 
       - name: Validate AWS SQL Server Recipe contract
         run: Data/sqlServerDatabases/test/assert-aws-recipe.sh
+
+  # One required check that stands in for the Recipe jobs it needs. GitHub
+  # treats a skipped required check as passing, so this job fails unless every
+  # job it needs succeeded. Add each new Recipe job to its needs.
+  aws-recipe-checks:
+    name: AWS Recipe checks
+    needs:
+      - test-recipe-contracts
+      - validate-aws-mysql-recipe
+      - test-mysql-recipe-contract
+      - validate-aws-postgresql-recipe
+      - validate-aws-sqlserver-recipe
+      - validate-aws-redis-recipe
+      - validate-aws-mongodb-recipe
+      - validate-aws-rabbitmq-recipe
+      - validate-aws-recipe-contracts
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check AWS Recipe job results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS_JSON")"
+          if [[ "$(jq 'length' <<<"$NEEDS_JSON")" -eq 0 || -n "$failed" ]]; then
+            echo "::error::These AWS Recipe jobs didn't succeed:"
+            echo "${failed:-none reported}"
+            exit 1
+          fi
+          echo "All AWS Recipe jobs succeeded."
