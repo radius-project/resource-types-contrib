@@ -181,7 +181,7 @@ jobs:
   # The Recipe validation job is close to its timeout, so these contract checks
   # get their own job.
   validate-aws-recipe-contracts:
-    name: Validate AWS object storage and models Recipe contracts
+    name: Validate AWS object storage, models, and Search Recipe contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -206,6 +206,9 @@ jobs:
 
       - name: Validate AWS models Recipe contract
         run: AI/models/test/assert-aws-recipe.sh
+
+      - name: Validate AWS Search Recipe contract
+        run: AI/search/test/assert-aws-recipe.sh
 
   # The Recipe validation job is close to its time limit, so the MongoDB
   # Recipe's AWS checks get their own job. Neither needs an AWS account.
