@@ -87,7 +87,7 @@ recipeParameters: {
 }
 ```
 
-Merge the override with the Environment's existing configuration; do not replace its providers or pack references. Without this explicit setting, SQL Server deployment fails rather than accepting a license for you. Other types do not need this setting. Automated Kubernetes tests skip SQL Server unless the operator sets `RTC_SQLSERVER_ACCEPT_EULA=Y`; pack deployment alone is not consent. A direct SQL Server pack-entry test returns status `77` when consent is absent, not a passing test result. The batch pack runner counts this case as skipped before deployment. To run checked-in pack entry tests with that opt-in, also configure the override on the dedicated test Environment. The runner does not change Environment license settings.
+Merge the override with the Environment's existing configuration; do not replace its providers or pack references. Without this explicit setting, SQL Server deployment fails rather than accepting a license for you. Other types do not need this setting. Automated Kubernetes tests skip SQL Server unless the operator sets `RTC_SQLSERVER_ACCEPT_EULA=Y`; pack deployment alone is not consent. A direct SQL Server pack-entry test returns status `77` when consent is absent, not a passing test result. The batch pack runner counts this case as skipped before deployment. To run pack entry tests with that opt-in, also configure the override on the dedicated test Environment. The runner does not change Environment license settings.
 
 ## Terraform alternatives
 
@@ -112,11 +112,9 @@ Before deploying or releasing this pack, confirm every referenced Recipe is publ
 RECIPE_PACK=kubernetes bash .github/scripts/release/verify-recipe-pack-sources.sh
 ```
 
-All recipe source prerequisites are checked in: Kafka (#514), RabbitMQ (#513), Azurite Blob object storage (#517), MySQL (#512), MongoDB (#516), and SQL Server (#515). The pack includes all 13 supported non-AI types, including the checked-in containerImages recipe with literal registry settings. Its coverage check verifies paired Bicep and Terraform sources and matching Bicep publication inputs. SQL Server's consent helper is also checked in; explicit operator consent is still required.
+The pack includes all 13 supported non-AI types, including the containerImages recipe with literal registry settings. SQL Server still requires explicit operator consent.
 
-The four new Recipe sources are `mongodatabases`, `sqlserverdatabases`, `kafka`, and `objectstorage`. Merged source code alone does not make an artifact available. A push to `main` publishes commit and `:edge` tags, not `:latest`. Stable publication must follow the [Recipe publication lifecycle](../README.md#release-readiness); a pack release or namespace release alone does not advance `:latest`. Repeat the source check before use or release. Verify that MongoDB and objectStorage artifacts include the existing-Secret contract, not an earlier raw-credential input.
-
-The latest anonymous check could not pull these four `:latest` sources; the other nine resolved. Source validation and pack compilation pass, but public artifact availability remains a release prerequisite.
+The four Recipe sources that need publication are `mongodatabases`, `sqlserverdatabases`, `kafka`, and `objectstorage`. A push to `main` publishes commit and `:edge` tags, not `:latest`. Stable publication must follow the [Recipe publication lifecycle](../README.md#release-readiness); a pack release or namespace release alone does not advance `:latest`. Repeat the source check before use or release. Verify that MongoDB and objectStorage artifacts use the existing-Secret contract, not a raw-credential input.
 
 The current template uses literal recipe definitions, as required by the Radius embedded-pack loader. It does not include the configurable Bicep parameter expressions proposed in #359. Blob storage remains the default here; an S3 pack is a separate choice, not a replacement for the Blob source.
 
