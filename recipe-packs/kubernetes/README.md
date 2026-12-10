@@ -44,19 +44,14 @@ In Radius 0.61 and earlier, `rad init` and `rad env create` target `Radius.Core`
 {
   "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge"
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:0.63"
   }
 }
 ```
 
-This example uses the development `edge` extension. For a released CLI, keep its
-working compatibility reference until the corresponding GHCR release tag has
-been published; do not substitute `edge` for a missing release tag. Future GHCR
-release tags are produced by the normal release workflow, not historical backfills.
-GHCR requires Bicep 0.45.6 or newer; check the actual compiler shown by `rad version`.
-Older `rad init` versions may still write ACR references. The repository's
-`./.github/scripts/update-bicepconfig.sh` migrates development `latest` references,
-preserves explicit release pins, and also registers the `aws` extension.
+The example selects the stable Radius 0.63 extension. Use `:edge` instead when developing against `main`. GHCR requires Bicep 0.45.6 or newer with OCI enabled as shown above; check the actual compiler version with `rad version`.
+
+For older Radius releases, keep working release pins at their original registry. The repository's `./.github/scripts/update-bicepconfig.sh` converts legacy ACR development `latest` references to GHCR `:edge`, preserves explicit release pins, and also registers the `aws` extension.
 
 ## Deploying
 
