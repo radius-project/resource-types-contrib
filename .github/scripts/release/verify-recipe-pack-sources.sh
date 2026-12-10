@@ -26,10 +26,9 @@
 # GHCR package is still private.
 #
 # `latest` is promoted only by a stable Radius publication; pushes to `main`
-# publish `edge`. A Recipe added since the last stable release therefore has
-# `edge` but no `latest` yet. Such a `:latest` source is reported as PENDING
-# and does not fail the check, because the next stable publication promotes
-# it. A `:latest` source whose `edge` is also missing or private still fails.
+# publish `edge`. Monitoring callers may set ALLOW_EDGE_FALLBACK=true to report
+# an unresolved `:latest` with a resolvable `:edge` as pending. Release callers
+# remain strict by default, since the authored pack still references `:latest`.
 #
 # Only literal `source: '<registry>/<repository>:<tag>'` (or `@<digest>`)
 # values in the pack's top-level Bicep templates are checked; interpolated
@@ -38,6 +37,8 @@
 # Inputs (environment variables):
 #   RECIPE_PACK         required, e.g. azure-aci
 #   REPO_ROOT           repository root (default: git toplevel, else CWD)
+#   ALLOW_EDGE_FALLBACK optionally tolerate a missing `:latest` when `:edge`
+#                       resolves; intended for monitoring only (default: false)
 #   CHECK_SOURCE_CMD    optional command run as `$CHECK_SOURCE_CMD <reference>`
 #                       instead of the built-in anonymous registry check
 #                       (used by tests)
@@ -54,6 +55,7 @@ source "$SCRIPT_DIR/lib.sh"
 
 RECIPE_PACK="${RECIPE_PACK:-}"
 CHECK_SOURCE_CMD="${CHECK_SOURCE_CMD:-}"
+ALLOW_EDGE_FALLBACK="${ALLOW_EDGE_FALLBACK:-false}"
 
 if [[ -z "$RECIPE_PACK" ]]; then
     echo "Error: RECIPE_PACK is required" >&2
@@ -99,7 +101,9 @@ check_source() {
         status="$(curl -sS -o /dev/null -w '%{http_code}' -I -H "Accept: ${MANIFEST_ACCEPT}" \
             -H "Authorization: Bearer ${token}" "$url" || echo 000)"
     fi
-    [[ "$status" == "200" ]]
+    [[ "$status" == "200" ]] && return 0
+    [[ "$status" == "404" ]] && return 10
+    return 1
 }
 
 sources=()
@@ -126,21 +130,27 @@ resolves() {
 
 missing=()
 pending=()
+resolved=0
 for source in "${sources[@]}"; do
     if resolves "$source"; then
         echo "ok       $source" >&2
-    elif [[ "$source" == *:latest ]] && resolves "${source%:latest}:edge"; then
-        echo "PENDING  $source (edge is published; latest arrives with the next stable release)" >&2
-        pending+=("$source")
+        ((resolved += 1))
     else
-        echo "MISSING  $source" >&2
-        missing+=("$source")
+        status=$?
+        if [[ "$ALLOW_EDGE_FALLBACK" == "true" && "$status" == "10" &&
+            "$source" == *:latest ]] && resolves "${source%:latest}:edge"; then
+            echo "PENDING  $source (latest could not be resolved; edge is available; verify publication status)" >&2
+            pending+=("$source")
+        else
+            echo "MISSING  $source" >&2
+            missing+=("$source")
+        fi
     fi
 done
 
 if [[ "${#pending[@]}" -gt 0 && "${GITHUB_ACTIONS:-}" == "true" ]]; then
     for source in "${pending[@]}"; do
-        echo "::warning::$source has no stable release yet; the next stable Radius publication promotes its edge build to latest."
+        echo "::warning::$source latest could not be resolved; edge is available; verify publication status."
     done
 fi
 
@@ -152,4 +162,4 @@ if [[ "${#missing[@]}" -gt 0 ]]; then
     exit 1
 fi
 
-echo "All ${#sources[@]} Recipe sources in the '$RECIPE_PACK' pack resolve (${#pending[@]} pending first stable release)." >&2
+echo "Resolved $resolved of ${#sources[@]} Recipe sources in the '$RECIPE_PACK' pack; ${#pending[@]} have latest unavailable but edge resolves." >&2

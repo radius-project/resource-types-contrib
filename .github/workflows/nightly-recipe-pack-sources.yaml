@@ -70,4 +70,5 @@ jobs:
       - name: Verify Recipe sources resolve
         env:
           RECIPE_PACK: ${{ matrix.pack }}
+          ALLOW_EDGE_FALLBACK: "true"
         run: ./.github/scripts/release/verify-recipe-pack-sources.sh

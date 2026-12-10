@@ -418,26 +418,55 @@ EOF
     cat >"$checker" <<EOF
 #!/bin/bash
 echo "\$1" >>"$checked"
-[[ "\$1" != *missing* && "\$1" != *unreleased:latest ]]
+case "\$1" in
+    *missing:latest|*unreleased:latest) exit 10 ;;
+    *transient:latest) exit 1 ;;
+esac
+[[ "\$1" != *missing* ]]
 EOF
     chmod +x "$checker"
 
     : >"$checked"
-    if REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" \
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets ALLOW_EDGE_FALLBACK=true CHECK_SOURCE_CMD="$checker" \
         bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
         fail "recipe pack release accepted a Recipe source that does not resolve"
     fi
-    # Four sources, plus the edge fallback for each unresolved :latest source.
+    # Monitoring may tolerate edge-only sources, but not a source missing both tags.
     assert_eq "6" "$(wc -l <"$checked" | tr -d ' ')" "checked OCI Recipe source count"
     grep -q 'user-override' "$checked" && fail "non-OCI source value was checked"
 
     sed -i.bak '/missing:latest/d' "$repo/recipe-packs/widgets/widgets.bicep"
     rm -f "$repo/recipe-packs/widgets/widgets.bicep.bak"
-    REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" \
-        bash "$SOURCES_SCRIPT" >/dev/null 2>"$TEST_ROOT/sources.err" ||
-        fail "recipe pack release rejected Recipe sources that resolve or await a stable release"
-    grep -q '^PENDING  ghcr.io/example/recipes/unreleased:latest' "$TEST_ROOT/sources.err" ||
-        fail "unreleased :latest source with a published edge was not reported as pending"
+    : >"$checked"
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "strict recipe pack release accepted an unresolved :latest source"
+    fi
+    assert_eq "3" "$(wc -l <"$checked" | tr -d ' ')" "strict source check count"
+
+    : >"$checked"
+    REPO_ROOT="$repo" RECIPE_PACK=widgets ALLOW_EDGE_FALLBACK=true CHECK_SOURCE_CMD="$checker" \
+        GITHUB_ACTIONS=true bash "$SOURCES_SCRIPT" >"$TEST_ROOT/sources.err" 2>&1 ||
+        fail "monitoring rejected a source whose edge resolves"
+    assert_eq "4" "$(wc -l <"$checked" | tr -d ' ')" "monitoring source check count"
+    grep -q '^PENDING  ghcr.io/example/recipes/unreleased:latest (latest could not be resolved; edge is available; verify publication status)' "$TEST_ROOT/sources.err" ||
+        fail "unresolved :latest source with a published edge was not reported accurately"
+    grep -q '^::warning::ghcr.io/example/recipes/unreleased:latest latest could not be resolved; edge is available; verify publication status\.' "$TEST_ROOT/sources.err" ||
+        fail "monitoring warning did not describe the observed tag state"
+    grep -q "^Resolved 2 of 3 Recipe sources in the 'widgets' pack; 1 have latest unavailable but edge resolves\\." "$TEST_ROOT/sources.err" ||
+        fail "summary did not distinguish resolved sources from edge-only sources"
+
+    sed -i.bak 's/unreleased:latest/transient:latest/' "$repo/recipe-packs/widgets/widgets.bicep"
+    rm -f "$repo/recipe-packs/widgets/widgets.bicep.bak"
+    : >"$checked"
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets ALLOW_EDGE_FALLBACK=true CHECK_SOURCE_CMD="$checker" \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "monitoring tolerated a registry error because edge resolved"
+    fi
+    assert_eq "3" "$(wc -l <"$checked" | tr -d ' ')" "transient source check count"
+    if grep -q 'transient:edge' "$checked"; then
+        fail "registry error incorrectly triggered edge fallback"
+    fi
 }
 
 test_recipe_pack_release_is_synced() {
