@@ -6,6 +6,10 @@ param eksClusterName string
 @description('Comma-separated IDs of VPC subnets for AWS Recipes that need a subnet group, for example subnet-0abc,subnet-0def. Use subnets in the EKS cluster VPC that span at least two Availability Zones. A JSON array string is also accepted.')
 param subnetIds string
 
+@description('Storage in GiB for every Radius.Data/sqlServerDatabases DB instance. RDS can\'t shrink storage, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
+@minValue(20)
+param sqlServerAllocatedStorage int = 20
+
 @description('Storage in GiB for every Radius.Data/mySqlDatabases DB instance. RDS can\'t shrink storage, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
 @minValue(20)
 param mySqlAllocatedStorage int = 20
@@ -29,6 +33,11 @@ param containerImagesRegistrySecretName string = ''
 @description('ARN of the IAM managed policy that is the permissions boundary of the roles that Radius.Compute/containers creates. The roles use its path. See recipe-packs/aws-eks/README.md.')
 @minLength(1)
 param appPermissionsBoundaryArn string
+
+@description('EBS volume size in GiB for every Radius.AI/search OpenSearch Service domain, from 10 to 100, the gp3 range for t3.small.search. Each deploy sets the domain to this size, so after storage grows outside Radius, set this to at least the largest current size. See recipe-packs/aws-eks/README.md.')
+@minValue(10)
+@maxValue(100)
+param searchVolumeSize int = 10
 
 @description('Amazon Bedrock model ID or inference profile ID that every Radius.AI/models resource uses, such as global.amazon.nova-2-lite-v1:0. See recipe-packs/aws-eks/README.md.')
 param modelsBedrockModelId string = 'global.amazon.nova-2-lite-v1:0'
@@ -71,6 +80,23 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           appPermissionsBoundaryArn: appPermissionsBoundaryArn
         }
       }
+      'Radius.Data/redisCaches': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/rediscaches:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+        }
+      }
+      'Radius.AI/search': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/search:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+          volumeSize: searchVolumeSize
+        }
+      }
       'Radius.Storage/objectStorage': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/aws-eks-recipes/objectstorage:latest'
@@ -96,6 +122,15 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
       'Radius.Compute/persistentVolumes': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/persistentvolumes:latest'
+      }
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/sqlserverdatabases:latest'
+        parameters: {
+          eksClusterName: eksClusterName
+          subnetIds: subnetIds
+          allocatedStorage: sqlServerAllocatedStorage
+        }
       }
       'Radius.Security/secrets': {
         kind: 'bicep'

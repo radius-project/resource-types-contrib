@@ -112,20 +112,24 @@ rtc_folder_for_namespace() { echo "${1#Radius.}"; }
 rtc_namespace_for_folder() { echo "Radius.$1"; }
 
 # True if the argument is a known category directory (e.g. "Data").
+# Lists are captured before matching: returning early from a loop fed by a
+# still-running producer makes the producer's next echo fail with EPIPE.
 rtc_is_category() {
-    local category="$1" candidate
+    local category="$1" candidate candidates
+    candidates="$(rtc_list_folders)"
     while IFS= read -r candidate; do
         [[ "$candidate" == "$category" ]] && return 0
-    done < <(rtc_list_folders)
+    done <<<"$candidates"
     return 1
 }
 
 # True if the argument is a known releasable namespace (e.g. "Radius.Data").
 rtc_is_namespace() {
-    local ns="$1" candidate
+    local ns="$1" candidate candidates
+    candidates="$(rtc_list_namespaces)"
     while IFS= read -r candidate; do
         [[ "$candidate" == "$ns" ]] && return 0
-    done < <(rtc_list_namespaces)
+    done <<<"$candidates"
     return 1
 }
 
@@ -150,10 +154,11 @@ rtc_list_recipe_packs() {
 
 # True if the argument is a known recipe pack (e.g. "kubernetes").
 rtc_is_recipe_pack() {
-    local pack="$1" candidate
+    local pack="$1" candidate candidates
+    candidates="$(rtc_list_recipe_packs)"
     while IFS= read -r candidate; do
         [[ "$candidate" == "$pack" ]] && return 0
-    done < <(rtc_list_recipe_packs)
+    done <<<"$candidates"
     return 1
 }
 

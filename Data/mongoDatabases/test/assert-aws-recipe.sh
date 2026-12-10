@@ -45,20 +45,23 @@ jq -e '
     fail "result must have values database and endpoint, and only the secret connectionString"
 
 # Bicep compiles the outputs to ARM expressions, and `bicep snapshot` doesn't
-# evaluate outputs, so check the expressions. The password and database must
-# be URI-encoded, and the options are the ones DocumentDB needs.
+# evaluate outputs, so check the expressions. The password, from the resource
+# or else the Secret, and the database must be URI-encoded, and the options are
+# the ones DocumentDB needs.
 jq -e '
   .outputs.result.value |
   .values.endpoint == "[format(\u0027mongodb://{0}:{1}\u0027, reference(\u0027cluster\u0027).properties.Endpoint, variables(\u0027port\u0027))]" and
-  (.secrets.connectionString | startswith("[format(\u0027mongodb://{0}:{1}@{2}:{3}/{4}?tls=true&replicaSet=rs0&readPreference=secondaryPreferred&retryWrites=false&authSource=admin\u0027, variables(\u0027username\u0027), uriComponent(base64ToString(") and
+  (.secrets.connectionString | startswith("[format(\u0027mongodb://{0}:{1}@{2}:{3}/{4}?tls=true&replicaSet=rs0&readPreference=secondaryPreferred&retryWrites=false&authSource=admin\u0027, variables(\u0027username\u0027), uriComponent(if(variables(\u0027passwordFromResource\u0027), parameters(\u0027context\u0027).resource.properties.password, base64ToString(") and
     contains("reference(\u0027cluster\u0027).properties.Endpoint, variables(\u0027port\u0027), uriComponent(variables(\u0027database\u0027)))]"))
 ' <<<"$TEMPLATE" >/dev/null ||
     fail "endpoint or connectionString changed: check the format, URI encoding, and DocumentDB options"
 
 # Prints the AWS resources a deploy would send for the sample inputs, keyed by
-# resource type.
+# resource type. The optional fourth argument is the resource's properties, as
+# a Bicep object. A failed input check leaves no snapshot, so it returns 1.
 aws_resources() {
-    local cluster="$1" namespace="$2" resource_id="$3"
+    local cluster="$1" namespace="$2" resource_id="$3" properties="${4:-}"
+    [[ -n "$properties" ]] || properties="{}"
     cat >"$WORK_DIR/recipe.bicepparam" <<EOF
 using './recipe.bicep'
 param context = {
@@ -69,7 +72,7 @@ param context = {
     id: '$resource_id'
     name: 'db'
     type: 'Radius.Data/mongoDatabases'
-    properties: {}
+    properties: $properties
   }
 }
 param eksClusterName = '$cluster'
@@ -127,6 +130,21 @@ jq -e --arg id "$ID" '
   ([.[].properties.Tags[] | select(.Key == "radapp.io/resource") | .Value] == [$id, $id, $id])
 ' <<<"$resources" >/dev/null ||
     fail "the subnet group, cluster, or instance settings changed"
+
+# The password property goes to DocumentDB as it is, and the check runs on it
+# instead of the Secret: an invalid property fails before any AWS resource.
+password_resources="$(aws_resources cluster-a ns-a "$ID" "{ password: 'Passw0rd!#%&*~' }")" ||
+    fail "a valid password property must pass the input check"
+jq -e '
+  (."AWS.DocDB/DBSubnetGroup".properties.DBSubnetGroupDescription == "Radius MongoDB db") and
+  (."AWS.DocDB/DBCluster".properties.MasterUserPassword == "Passw0rd!#%&*~")
+' <<<"$password_resources" >/dev/null ||
+    fail "the password property must be the DocumentDB administrator password"
+for password in "''" "'Passw0r'" "'Passw0rd@123'"; do
+    if aws_resources cluster-a ns-a "$ID" "{ password: $password }" >/dev/null 2>&1; then
+        fail "the input check must reject the password property $password"
+    fi
+done
 
 # The aws-eks pack must pass every required Recipe parameter and nothing the
 # Recipe does not declare.

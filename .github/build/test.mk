@@ -110,6 +110,10 @@ test-direct-module-recipes-unit: test-recipe-pack-entries-unit ## Compatibility 
 test-redis-connection-integration: ## Test the Redis probe with real local TLS Redis (requires Docker and OpenSSL)
 	@bash ./.github/scripts/tests/test-redis-connection-integration.sh
 
+.PHONY: test-redis-cluster-commands
+test-redis-cluster-commands: ## Test the Redis Cluster command rules the AWS Redis Recipe documents, against a local Valkey cluster (requires Docker and OpenSSL)
+	@bash ./.github/scripts/tests/test-redis-cluster-commands.sh
+
 .PHONY: test-recipe-pack-entries-unit
 test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pack entry test scripts (no live environment needed)
 	@bash ./.github/scripts/tests/test-azure-cli-with-refresh.sh
@@ -202,6 +206,10 @@ test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out 
 	terraform -chdir="$$test_dir" validate -no-color; \
 	terraform -chdir="$$test_dir" test -no-color -test-directory=contract-tests
 	@bash ./.github/scripts/tests/test-kafka-packaging.sh
+
+.PHONY: test-aws-recipe-checks-job
+test-aws-recipe-checks-job: ## Check that the AWS Recipe checks job needs every Recipe job and fails unless all succeed (requires yq and jq)
+	@bash ./.github/scripts/tests/test-aws-recipe-checks-job.sh
 
 .PHONY: test-bicepconfig
 test-bicepconfig: ## Run offline Bicep extension configuration tests

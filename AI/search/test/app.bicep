@@ -6,6 +6,13 @@ param environment string
 @description('Application name. CI supplies a unique name for deployment and cleanup.')
 param applicationName string = 'search-azure-test'
 
+@description('The AWS Recipe returns no API key: apps sign requests with the AWS credentials of the connected container.')
+@allowed([
+  'azure'
+  'aws'
+])
+param searchPlatform string = 'azure'
+
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
   properties: {
@@ -30,7 +37,7 @@ resource democontainer 'Radius.Compute/containers@2025-08-01-preview' = {
       demo: {
         image: 'ghcr.io/radius-project/samples/demo:latest'
         // Portable explicit wiring remains valid on all supported Container Recipes.
-        env: {
+        env: searchPlatform == 'aws' ? {} : {
           SEARCH_APIKEY: {
             valueFrom: {
               secretKeyRef: {
@@ -49,7 +56,8 @@ resource democontainer 'Radius.Compute/containers@2025-08-01-preview' = {
     }
     connections: {
       // On compatible Kubernetes versions, injects endpoint plus secret-backed
-      // CONNECTION_SEARCH_APIKEY. Explicit env wiring remains supported.
+      // CONNECTION_SEARCH_APIKEY. Explicit env wiring remains supported. On AWS,
+      // the connection adds the Recipe's awsIamPolicy to the container's role.
       search: {
         source: searchService.id
       }
