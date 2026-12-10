@@ -18,7 +18,7 @@ param eksClusterName string
 param subnetIds string
 
 // Same default as the Kubernetes Recipe, so one Secret works with either.
-@description('Name of an existing Kubernetes Secret in the Environment namespace whose password key holds the DocumentDB administrator password. Keep the Secret and password stable.')
+@description('Name of a Kubernetes Secret in the Environment namespace whose password key holds the DocumentDB administrator password. Used only when the resource has no password property. Keep the Secret and password stable.')
 @minLength(1)
 param mongoCredentialsSecretName string = '${length(context.resource.name) <= 43 && context.resource.name == toLower(context.resource.name) ? context.resource.name : '${toLower(take(context.resource.name, 29))}-${uniqueString(context.resource.name)}'}-mongodb-credentials'
 
@@ -40,14 +40,20 @@ var subnetIdList = filter(
   id => !empty(id)
 )
 
-resource credentials 'core/Secret@v1' existing = {
+// password is x-radius-sensitive: Radius decrypts it only for the Recipe. When
+// the resource sets it, even to an empty string, the Recipe doesn't read the
+// Secret, so the Secret doesn't need to exist.
+var passwordFromResource = context.resource.properties.?password != null
+
+resource credentials 'core/Secret@v1' existing = if (!passwordFromResource) {
   metadata: {
     name: mongoCredentialsSecretName
     namespace: namespace
   }
 }
 
-var password = base64ToString(credentials.?data.?password ?? '')
+var password = passwordFromResource ? context.resource.properties.password : base64ToString(credentials.?data.?password ?? '')
+var passwordSource = passwordFromResource ? 'password' : 'The password key of Kubernetes Secret \'${mongoCredentialsSecretName}\' in namespace \'${namespace}\''
 
 //////////////////////////////////////////
 // Input checks
@@ -81,7 +87,7 @@ var databaseValid = databaseBytes >= 1 && databaseBytes <= 63 && empty(filter(da
 
 var inputErrors = filter([
   databaseValid ? '' : 'database \'${database}\' must be 1 to 63 bytes in UTF-8, without /, \\, ., ", $, spaces, or null characters.'
-  passwordValid ? '' : 'The password key of Kubernetes Secret \'${mongoCredentialsSecretName}\' in namespace \'${namespace}\' must be 8 to 99 printable ASCII characters, without /, @, ", or spaces.'
+  passwordValid ? '' : '${passwordSource} must be 8 to 99 printable ASCII characters, without /, @, ", or spaces.'
 ], message => !empty(message))
 var inputError = 'Invalid Radius.Data/mongoDatabases values for Amazon DocumentDB: ${join(inputErrors, ' ')} This deploy didn\'t create or change any AWS resources. Fix the values and deploy again'
 
