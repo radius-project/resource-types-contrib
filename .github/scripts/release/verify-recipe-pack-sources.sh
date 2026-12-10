@@ -22,9 +22,14 @@
 # Fail a recipe pack release when any OCI Recipe source the pack references
 # cannot be pulled anonymously. Registering a pack only records the source
 # strings; Radius pulls them when a resource is deployed. Without this check a
-# pack could be released while a referenced tag (for example a new registry's
-# `latest`, which needs a one-time bootstrap before its first stable release)
-# does not exist yet, or while its GHCR package is still private.
+# pack could be released while a referenced tag does not exist, or while its
+# GHCR package is still private.
+#
+# `latest` is promoted only by a stable Radius publication; pushes to `main`
+# publish `edge`. A Recipe added since the last stable release therefore has
+# `edge` but no `latest` yet. Such a `:latest` source is reported as PENDING
+# and does not fail the check, because the next stable publication promotes
+# it. A `:latest` source whose `edge` is also missing or private still fails.
 #
 # Only literal `source: '<registry>/<repository>:<tag>'` (or `@<digest>`)
 # values in the pack's top-level Bicep templates are checked; interpolated
@@ -111,31 +116,40 @@ if [[ "${#sources[@]}" -eq 0 ]]; then
     exit 1
 fi
 
-missing=()
-for source in "${sources[@]}"; do
+resolves() {
     if [[ -n "$CHECK_SOURCE_CMD" ]]; then
-        if $CHECK_SOURCE_CMD "$source"; then ok=true; else ok=false; fi
-    elif check_source "$source"; then
-        ok=true
+        $CHECK_SOURCE_CMD "$1"
     else
-        ok=false
+        check_source "$1"
     fi
-    if [[ "$ok" == "true" ]]; then
+}
+
+missing=()
+pending=()
+for source in "${sources[@]}"; do
+    if resolves "$source"; then
         echo "ok       $source" >&2
+    elif [[ "$source" == *:latest ]] && resolves "${source%:latest}:edge"; then
+        echo "PENDING  $source (edge is published; latest arrives with the next stable release)" >&2
+        pending+=("$source")
     else
         echo "MISSING  $source" >&2
         missing+=("$source")
     fi
 done
 
+if [[ "${#pending[@]}" -gt 0 && "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    for source in "${pending[@]}"; do
+        echo "::warning::$source has no stable release yet; the next stable Radius publication promotes its edge build to latest."
+    done
+fi
+
 if [[ "${#missing[@]}" -gt 0 ]]; then
     {
         echo "Error: ${#missing[@]} Recipe source(s) in the '$RECIPE_PACK' pack cannot be pulled anonymously."
-        echo "Publish them and make sure the GHCR packages are public before releasing this pack."
-        echo "Bootstrap a new registry's 'latest' with the one-time steps in the Radius recipe pack guide:"
-        echo "https://github.com/radius-project/radius/blob/main/docs/contributing/contributing-recipe-packs.md#3-publish-new-recipe-images"
+        echo "Publish them from main and make sure the GHCR packages are public before releasing this pack."
     } >&2
     exit 1
 fi
 
-echo "All ${#sources[@]} Recipe sources in the '$RECIPE_PACK' pack resolve." >&2
+echo "All ${#sources[@]} Recipe sources in the '$RECIPE_PACK' pack resolve (${#pending[@]} pending first stable release)." >&2

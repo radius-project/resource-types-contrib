@@ -199,9 +199,9 @@ jobs:
       - name: Verify Recipe sources resolve
         # Registering a pack only records its Recipe source strings; Radius
         # pulls them when a resource is deployed. Fail before tagging if any
-        # referenced OCI artifact (for example a new registry's `latest`, which
-        # needs the documented one-time bootstrap before its first stable
-        # release) is missing or not publicly pullable.
+        # referenced OCI artifact is missing or not publicly pullable. A
+        # `:latest` source with no stable release yet passes when its `edge`
+        # resolves, because the final stable publication promotes `latest`.
         env:
           RECIPE_PACK: ${{ inputs.recipe_pack }}
         run: ./.github/scripts/release/verify-recipe-pack-sources.sh

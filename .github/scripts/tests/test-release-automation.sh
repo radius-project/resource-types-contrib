@@ -407,6 +407,10 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         kind: 'bicep'
         source: 'ghcr.io/example/recipes/missing:latest'
       }
+      'Radius.Data/mySqlDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/example/recipes/unreleased:latest'
+      }
     }
   }
 }
@@ -414,7 +418,7 @@ EOF
     cat >"$checker" <<EOF
 #!/bin/bash
 echo "\$1" >>"$checked"
-[[ "\$1" != *missing* ]]
+[[ "\$1" != *missing* && "\$1" != *unreleased:latest ]]
 EOF
     chmod +x "$checker"
 
@@ -423,14 +427,17 @@ EOF
         bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
         fail "recipe pack release accepted a Recipe source that does not resolve"
     fi
-    assert_eq "3" "$(wc -l <"$checked" | tr -d ' ')" "checked OCI Recipe source count"
+    # Four sources, plus the edge fallback for each unresolved :latest source.
+    assert_eq "6" "$(wc -l <"$checked" | tr -d ' ')" "checked OCI Recipe source count"
     grep -q 'user-override' "$checked" && fail "non-OCI source value was checked"
 
     sed -i.bak '/missing:latest/d' "$repo/recipe-packs/widgets/widgets.bicep"
     rm -f "$repo/recipe-packs/widgets/widgets.bicep.bak"
     REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" \
-        bash "$SOURCES_SCRIPT" >/dev/null 2>&1 ||
-        fail "recipe pack release rejected Recipe sources that resolve"
+        bash "$SOURCES_SCRIPT" >/dev/null 2>"$TEST_ROOT/sources.err" ||
+        fail "recipe pack release rejected Recipe sources that resolve or await a stable release"
+    grep -q '^PENDING  ghcr.io/example/recipes/unreleased:latest' "$TEST_ROOT/sources.err" ||
+        fail "unreleased :latest source with a published edge was not reported as pending"
 }
 
 test_recipe_pack_release_is_synced() {

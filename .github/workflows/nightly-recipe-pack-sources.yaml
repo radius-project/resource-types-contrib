@@ -10,8 +10,8 @@ name: Nightly Recipe Pack Sources
 # GHCR package stays hidden until a release runs. This workflow finds it earlier.
 #
 # It uses no cloud account and no cluster. A failure here is an early warning
-# and does not block pull requests. A new registry path has no `latest` tag until
-# its one-time bootstrap, so a failure can be expected before its first release.
+# and does not block pull requests. A Recipe with no stable release yet has
+# `edge` but no `latest`; it is reported as a warning, not a failure.
 
 on:
   schedule:
