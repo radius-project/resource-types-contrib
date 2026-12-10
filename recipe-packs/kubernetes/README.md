@@ -118,7 +118,7 @@ The current template uses literal recipe definitions, as required by the Radius 
 
 ## Prerequisite: persistent storage
 
-Volumes need a default StorageClass on the cluster. kind and AKS include one. On EKS, install the EBS CSI driver and give it IAM permissions first. EBS volumes support only `ReadWriteOnce`. To use another class, set the recipe's `storageClass` parameter.
+Applications that use `Radius.Compute/persistentVolumes`, including containers that mount them, need a working Kubernetes storage provisioner. Configure either a default StorageClass on the cluster or an explicit class through the Bicep recipe's `storageClass` parameter in a customized pack. The selected class must support the requested access mode. This pack does not install storage drivers or create StorageClasses. kind and AKS clusters include a default StorageClass.
 
 On standard Amazon EKS with EC2 worker nodes, install the Amazon EBS CSI driver with the required AWS IAM permissions and create a suitable StorageClass, such as `gp3`. Setting a default class alone is not enough without its driver and permissions. See [Persistent storage on Amazon EKS](https://docs.radapp.io/edge/installation/#persistent-storage-on-amazon-eks) for setup steps and the different storage provisioner used by EKS Auto Mode.
 
