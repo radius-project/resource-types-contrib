@@ -9,10 +9,12 @@ daprpubsubbrokers
 daprsecretstores
 daprstatestores
 Docsy
+documentdb
 eastus
 gibibyte
 gibibytes
 gomod
+IMDS
 MYSQLDB
 oras
 ORAS

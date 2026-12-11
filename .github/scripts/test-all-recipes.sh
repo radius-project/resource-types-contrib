@@ -56,6 +56,10 @@ if [[ ${#RECIPE_DIRS[@]} -eq 0 ]]; then
         echo "Error: no ACI recipes found to test." >&2
         exit 1
     fi
+    if [[ "${RTC_OPENAI_TEST_SCOPE:-all}" == only ]]; then
+        echo "Error: no OpenAI recipes found to test." >&2
+        exit 1
+    fi
     echo "==> No $RECIPE_TYPE recipes found"
     exit 0
 fi
@@ -64,6 +68,7 @@ echo "==> Found ${#RECIPE_DIRS[@]} $RECIPE_TYPE recipe(s) to test"
 
 FAILED_RECIPES=()
 PASSED_RECIPES=()
+SKIPPED_RECIPES=()
 
 # Test each recipe
 for recipe_dir in "${RECIPE_DIRS[@]}"; do
@@ -73,6 +78,7 @@ for recipe_dir in "${RECIPE_DIRS[@]}"; do
     # Skip AWS specific recipes that require AWS setup
     if [[ "$RELATIVE_PATH" == *"/aws/"* ]]; then
         echo "==> Skipping $RELATIVE_PATH (requires AWS setup)"
+        SKIPPED_RECIPES+=("$RELATIVE_PATH")
         continue
     fi
 
@@ -84,7 +90,12 @@ for recipe_dir in "${RECIPE_DIRS[@]}"; do
     if ./.github/scripts/test-recipe.sh "$recipe_dir" "$ENVIRONMENT"; then
         PASSED_RECIPES+=("$RELATIVE_PATH")
     else
-        FAILED_RECIPES+=("$RELATIVE_PATH")
+        status=$?
+        if [[ "$status" == 77 ]]; then
+            SKIPPED_RECIPES+=("$RELATIVE_PATH")
+        else
+            FAILED_RECIPES+=("$RELATIVE_PATH")
+        fi
     fi
 done
 
@@ -94,7 +105,16 @@ echo "================================================"
 echo "Test Summary"
 echo "================================================"
 echo "Passed: ${#PASSED_RECIPES[@]}"
+echo "Skipped: ${#SKIPPED_RECIPES[@]}"
 echo "Failed: ${#FAILED_RECIPES[@]}"
+
+if [[ ${#SKIPPED_RECIPES[@]} -gt 0 ]]; then
+    echo ""
+    echo "Skipped recipes:"
+    for recipe in "${SKIPPED_RECIPES[@]}"; do
+        echo "  - $recipe"
+    done
+fi
 
 if [[ ${#FAILED_RECIPES[@]} -gt 0 ]]; then
     echo ""
@@ -106,4 +126,4 @@ if [[ ${#FAILED_RECIPES[@]} -gt 0 ]]; then
 fi
 
 echo ""
-echo "==> All recipes passed!"
+echo "==> Recipe test run completed without failures."

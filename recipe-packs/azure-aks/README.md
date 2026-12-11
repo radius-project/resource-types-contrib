@@ -41,7 +41,7 @@ Defaults are applied when a resource is written, not when a Resource Type is reg
 | `Radius.Data/sqlServerDatabases` | Bicep | Azure Verified Module — `mcr.microsoft.com/bicep/avm/res/sql/server:0.21.4` |
 | `Radius.Data/postgreSqlDatabases` | Bicep | `ghcr.io/radius-project/azure-aks-recipes/postgresqldatabases:latest`, using AVM `avm/res/db-for-postgre-sql/flexible-server:0.15.2` |
 | `Radius.AI/search` | Bicep | Azure Verified Module — `avm/res/search/search-service` |
-| `Radius.AI/models` | Bicep | `ghcr.io/radius-project/azure-recipes/models` |
+| `Radius.AI/models` | Bicep | Azure Verified Module — `avm/res/cognitive-services/account:0.19.3` |
 | `Radius.Messaging/rabbitMQ` | Bicep | `ghcr.io/radius-project/kube-recipes/rabbitmq` |
 | `Radius.Messaging/kafka` | Bicep | Azure Verified Module — `avm/res/event-hub/namespace` |
 | `Radius.Data/mongoDatabases` | Bicep | Azure Verified Module — `avm/res/document-db/database-account` |
@@ -54,18 +54,48 @@ Defaults are applied when a resource is written, not when a Resource Type is reg
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
 
-### OpenAI account keys
+### Redis connection credentials
 
-The `Radius.AI/models` Recipe completes the AVM account module and its key
-outputs before it starts the `chat` model deployment. This prevents concurrent
-account key reads and model provisioning, without a test retry or an AVM version
-change. The Recipe uses the same account name and model settings as the previous
-direct-module entry. It returns the endpoint and API key through the standard
-Recipe result, with the key in `result.secrets.apiKey`.
+The Redis Recipe enables TLS and access-key authentication. It maps three
+secure AVM outputs into the managed Radius secret:
+
+| Secret key | AVM output | Client format |
+| --- | --- | --- |
+| `url` | `primaryConnectionString` | `rediss://:<key>@<host>:<port>` |
+| `accessKey` | `primaryAccessKey` | Password for a TLS client that uses separate host and port values. |
+| `connectionString` | `primaryStackExchangeRedisConnectionString` | StackExchange.Redis connection string, with TLS settings. |
+
+These are the output names and formats in the pinned
+[`redis-enterprise:0.5.1` module](https://github.com/Azure/bicep-registry-modules/blob/avm/res/cache/redis-enterprise/0.5.1/avm/res/cache/redis-enterprise/database/main.bicep).
+Do not treat `primaryConnectionString` as the StackExchange.Redis format.
+Its access key is not percent-encoded, so the raw URL is not safe for all
+URI parsers. Prefer `host`, `port`, and the secret `accessKey` with TLS.
+If a client requires a URL, construct it at runtime with a URL builder or
+percent-encode only the password component. Do not encode the whole URL.
+Use `secretKeyRef` to bind the key each client needs. Connected containers
+that support secret projection also receive `CONNECTION_<NAME>_URL`,
+`CONNECTION_<NAME>_ACCESSKEY`, and `CONNECTION_<NAME>_CONNECTIONSTRING`.
+
+To update an existing deployment, register a `Radius.Data` namespace that
+declares `secrets.connectionString`, deploy this pack, then redeploy the
+application and its connected containers. The Kubernetes Redis Recipe
+still returns only `url` and needs no password.
 
 ### MySQL versions
 
 The `Radius.Data/mySqlDatabases` Recipe preserves the requested MySQL major version. The Resource Type's `8.0` value maps to the Azure module's `8.0.21` version token; `5.7` and `8.4` map directly to the corresponding Azure versions.
+
+### AI model versions
+
+The `Radius.AI/models` Recipe maps the resource's `model` and `modelVersion`
+properties to the Azure deployment. When omitted, they default to `gpt-5-mini`
+and `2025-08-07`. Set both properties when selecting another model; the version
+must be available for that model in the target Azure region.
+
+Register a `Radius.AI` namespace that includes `modelVersion` before deploying
+this pack. Radius v0.60.0 or later applies the schema default when an application
+is deployed again. See the [model resource documentation](../../AI/models/README.md)
+for an application parameter example.
 
 ### MySQL transport policy
 

@@ -18,9 +18,9 @@
 
 set -euo pipefail
 
-# Merge local extension packages without changing registry references.
+# Merge the canonical extensions and published .tgz files into bicepconfig.json.
 
-echo "Creating bicepconfig.json with published extensions..."
+echo "Updating bicepconfig.json with published extensions..."
 
 config_tmp="$(mktemp ./bicepconfig.tmp.XXXXXX)"
 trap 'rm -f "$config_tmp"' EXIT
@@ -28,15 +28,7 @@ trap 'rm -f "$config_tmp"' EXIT
 if [[ -f bicepconfig.json ]]; then
   base_config="$(cat bicepconfig.json)"
 else
-  base_config="$(cat << 'EOF'
-{
-  "extensions": {
-    "radius": "br:biceptypes.azurecr.io/radius:latest",
-    "aws": "br:biceptypes.azurecr.io/aws:latest"
-  }
-}
-EOF
-)"
+  base_config='{}'
 fi
 
 # Find all published .tgz files and add them to bicepconfig.json (safe handling)
@@ -58,6 +50,16 @@ fi
 # New packages use the full schema path. Old basename-only packages remain
 # usable, but a rebuilt schema takes precedence over its old package.
 jq --argjson paths "$paths" '
+  def migrate($name):
+    "br:biceptypes.azurecr.io/\($name):latest" as $legacy
+    | "br:ghcr.io/radius-project/bicep-types-\($name):" as $canonical
+    | if . == null then $canonical + "edge"
+      elif . == $legacy then $canonical + "edge"
+      else . end;
+  .experimentalFeaturesEnabled.ociEnabled = true
+  | .extensions.radius |= migrate("radius")
+  | .extensions.aws |= migrate("aws")
+  |
   ($paths | map({
     path: .,
     scoped: test("\\.ya?ml-extension\\.tgz$"),
