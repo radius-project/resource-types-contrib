@@ -14,6 +14,11 @@ param password string = 'secretpassword'
 #disable-next-line secure-parameter-default @secure()
 param apiKey string = 'abc123xyz'
 
+// The MCR nginx image serves /usr/share/nginx/html but ships its page in
+// /etc/nginx/html. Copy it so / returns 200. The ACI recipe joins command and args.
+var nginxCommand = ['/bin/sh', '-c']
+var nginxArgs = ['mkdir -p /usr/share/nginx/html && cp /etc/nginx/html/* /usr/share/nginx/html/ && exec nginx -g "daemon off;"']
+
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
   properties: {
@@ -40,10 +45,8 @@ resource myContainer 'containers:Radius.Compute/containers@2025-08-01-preview' =
     containers: {
       orderProcessor: {
         image: 'mcr.microsoft.com/azurelinux/base/nginx:1.30'
-        command: ['/bin/sh', '-c']
-        // This image serves /usr/share/nginx/html but ships its page in
-        // /etc/nginx/html. Copy it so the probes on / get a 200.
-        args: ['mkdir -p /usr/share/nginx/html && cp /etc/nginx/html/* /usr/share/nginx/html/ && exec nginx -g "daemon off;"']
+        command: nginxCommand
+        args: nginxArgs
         workingDir: '/usr/share/nginx/html'
         ports: {
           httpPort: {
@@ -195,6 +198,8 @@ resource noConnectionsContainer 'containers:Radius.Compute/containers@2025-08-01
     containers: {
       simple: {
         image: 'mcr.microsoft.com/azurelinux/base/nginx:1.30'
+        command: nginxCommand
+        args: nginxArgs
         ports: {
           http: {
             containerPort: 80

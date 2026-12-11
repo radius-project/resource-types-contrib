@@ -465,6 +465,13 @@ grep -q '^param desiredCount int = 3$' \
 if grep -q desiredCount "$REPO_ROOT/recipe-packs/azure-aci/azure-aci.bicep"; then
     fail "checked-in multi-instance pack must retain recipe defaults"
 fi
+# The MCR nginx image returns 404 on / unless its page is copied into the served root.
+container_app="$REPO_ROOT/Compute/containers/test/app.bicep"
+nginx_count=$(grep -c "image: 'mcr.microsoft.com/azurelinux/base/nginx:" "$container_app")
+((nginx_count > 0)) || fail "containers test app must use the MCR nginx image"
+[[ "$(grep -c '^        args: nginxArgs$' "$container_app")" == "$nginx_count" &&
+    "$(grep -c '^        command: nginxCommand$' "$container_app")" == "$nginx_count" ]] ||
+    fail "every MCR nginx container must copy its page into the served root"
 
 mkdir -p "$FIXTURE/AI/models/recipes/azure/bicep" "$FIXTURE/Data/unrelated/recipes/azure/bicep"
 touch "$FIXTURE/AI/models/recipes/azure/bicep/model.bicep" \
