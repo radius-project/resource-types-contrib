@@ -22,6 +22,7 @@ PGDATA
 pgvector
 rrttest
 SLSA
+southcentralus
 tmpfs
 trgm
 urandom
