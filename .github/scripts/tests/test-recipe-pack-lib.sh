@@ -120,6 +120,15 @@ assert_eq "azure-aks,kubernetes," "$actual" "rtc_list_recipe_packs"
 # returning nothing.
 actual="$(run_in_fixture rtc_recipe_pack_platform_group kubernetes)"
 assert_eq "kubernetes" "$actual" "platform group for kubernetes"
+actual="$(run_in_fixture rtc_recipe_pack_platform_group kubernetes-terraform)"
+assert_eq "kubernetes" "$actual" "platform group for kubernetes-terraform"
+mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform"
+if run_in_fixture rtc_recipe_pack_verifies_mysql_transport kubernetes-terraform; then
+    fail "Terraform MySQL without a transport argument must stay connection-only"
+fi
+echo 'args = ["--require-secure-transport=ON"]' >"$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf"
+run_in_fixture rtc_recipe_pack_verifies_mysql_transport kubernetes-terraform ||
+    fail "Terraform MySQL with a transport argument must verify transport"
 actual="$(run_in_fixture rtc_recipe_pack_platform_group azure-aks)"
 assert_eq "azure" "$actual" "platform group for azure-aks"
 actual="$(run_in_fixture rtc_recipe_pack_platform_group aws-eks)"

@@ -472,6 +472,38 @@ EOF
     fi
 }
 
+test_pinned_git_recipe_sources() {
+    local repo="$TEST_ROOT/git-sources" revision=0123456789012345678901234567890123456789
+    local archive="$TEST_ROOT/source-archive" bin="$TEST_ROOT/source-bin" template
+    create_recipe_pack_repo "$repo" widgets
+    template="$repo/recipe-packs/widgets/default-recipepack.bicep"
+    mkdir -p "$archive/contrib-$revision/Data/widgets/recipes/kubernetes/terraform" "$bin"
+    touch "$archive/contrib-$revision/Data/widgets/recipes/kubernetes/terraform/main.tf"
+    tar -czf "$TEST_ROOT/module.tar.gz" -C "$archive" "contrib-$revision"
+    cat >"$bin/curl" <<'EOF'
+#!/bin/bash
+[[ "${!#}" == "https://codeload.github.com/example/contrib/tar.gz/0123456789012345678901234567890123456789" ]] || exit 1
+cat "$SOURCE_ARCHIVE"
+EOF
+    chmod +x "$bin/curl"
+    printf "source: 'git::https://github.com/example/contrib.git//Data/widgets/recipes/kubernetes/terraform?ref=%s'\n" \
+        "$revision" >"$template"
+    SOURCE_ARCHIVE="$TEST_ROOT/module.tar.gz" PATH="$bin:$PATH" \
+        REPO_ROOT="$repo" RECIPE_PACK=widgets bash "$SOURCES_SCRIPT" >/dev/null 2>&1 ||
+        fail "pinned Git source containing the module should resolve"
+    sed "s@/widgets/@/missing/@" "$template" >"$TEST_ROOT/missing-source"
+    cp "$TEST_ROOT/missing-source" "$template"
+    if SOURCE_ARCHIVE="$TEST_ROOT/module.tar.gz" PATH="$bin:$PATH" \
+        REPO_ROOT="$repo" RECIPE_PACK=widgets bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "an existing commit without the requested module must fail"
+    fi
+    printf "source: 'git::https://github.com/example/contrib.git//Data/widgets/recipes/kubernetes/terraform?ref=main'\n" >"$template"
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD=true \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "a moving Git source must fail before invoking the checker"
+    fi
+}
+
 test_recipe_pack_release_is_synced() {
     local repo="$TEST_ROOT/recipe-pack-sync" output="$TEST_ROOT/recipe-pack-sync.out" payload
     create_recipe_pack_repo "$repo" "kubernetes"
@@ -790,6 +822,7 @@ test_prerelease_labels
 test_recipe_pack_versioning
 test_recipe_pack_bundle
 test_recipe_pack_sources_must_resolve
+test_pinned_git_recipe_sources
 test_recipe_pack_release_is_synced
 test_repo_wide_release_covers_all_units
 test_release_change_detection

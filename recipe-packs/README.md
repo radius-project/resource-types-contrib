@@ -10,6 +10,7 @@ A **Recipe Pack** is a manifest of recipes by Resource Type referenced in a Radi
 | Pack | Directory | Container platform | Other resource types |
 | --- | --- | --- | --- |
 | Kubernetes (default) | [`kubernetes/`](kubernetes/) | Kubernetes | Kubernetes |
+| Kubernetes Terraform (opt-in) | [`kubernetes-terraform/`](kubernetes-terraform/) | Kubernetes | Kubernetes, with commit-pinned Terraform modules |
 | Azure AKS | [`azure-aks/`](azure-aks/) | Kubernetes | Azure managed services |
 | Azure ACI | [`azure-aci/`](azure-aci/) | Azure Container Instances | Azure Files and Key Vault only |
 | AWS EKS | [`aws-eks/`](aws-eks/) | Kubernetes (Amazon EKS) | AWS managed services (Amazon RDS for MySQL today) |
@@ -44,6 +45,10 @@ builds, or `edge` for development builds. The separate `recipePacks[].ref` pin
 selects the pack template revision, not those per-namespace recipe tags.
 
 This is not a blanket replacement performed by `rad deploy` for every pack.
+The opt-in [Kubernetes Terraform pack](kubernetes-terraform/README.md) uses
+full-commit Git sources, not OCI tags. Its module pins do not change when
+Radius selects Bicep recipe tags. It must not be attached alongside an
+overlapping pack, including `default`.
 Direct deployments of the checked-in Azure packs, or the Kubernetes template,
 retain the authored source references. A pinned pack template therefore does
 not by itself pin its `:latest` recipe content. See the

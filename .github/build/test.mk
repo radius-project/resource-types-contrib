@@ -84,6 +84,10 @@ validate-recipe-packs: ## Verify checked-in recipe packs contain only Recipe Pac
 	@./.github/scripts/tests/test-recipe-pack-lib.sh
 	@./.github/scripts/tests/test-deploy-all-checked-in-recipe-packs.sh
 
+.PHONY: test-kubernetes-terraform-pack
+test-kubernetes-terraform-pack: ## Compile and check the opt-in Terraform Recipe Pack (requires Radius Bicep)
+	@node --test ./.github/scripts/tests/test-kubernetes-terraform-pack.js
+
 .PHONY: validate-direct-module-mappings
 validate-direct-module-mappings: ## Check direct-module Radius property references and enum comparison literals
 	@./.github/scripts/validate-direct-module-mappings.sh

@@ -82,7 +82,7 @@ source "$RTC_LIB_RECIPE_PACKS_DIR/lib-namespaces.sh"
 # in this family with that group name.
 rtc_recipe_pack_platform_group() {
     case "$1" in
-        kubernetes)
+        kubernetes | kubernetes-terraform)
             echo "kubernetes"
             ;;
         azure-aks | azure-aci)
@@ -93,6 +93,22 @@ rtc_recipe_pack_platform_group() {
             ;;
         *)
             echo "Error: no platform group mapping for recipe pack '$1'. Add one to rtc_recipe_pack_platform_group() in lib-recipe-packs.sh." >&2
+            return 1
+            ;;
+    esac
+}
+
+# Shared exclusions for unattended pack-entry and direct-module tests.
+rtc_recipe_pack_entry_skip_reason() {
+    if [[ "$1" == kubernetes-terraform && "$2" == Data/sqlServerDatabases ]]; then
+        echo "requires explicit operator acceptance of the SQL Server license; unattended tests do not supply consent"
+        return 0
+    fi
+    case "$2" in
+        Compute/containerImages)
+            echo "requires a registry-backed test application; tracked by #398"
+            ;;
+        *)
             return 1
             ;;
     esac
@@ -383,6 +399,12 @@ rtc_recipe_pack_verifies_mysql_transport() {
     local pack_id="$1" bicep_file body
     if [[ "$pack_id" == kubernetes ]] && rtc_mysql_kubernetes_verifies_transport; then
         return 0
+    fi
+    if [[ "$pack_id" == kubernetes-terraform ]]; then
+        # The pack pins the merged repository commit, so the checked-out module matches it.
+        grep -Fq -- '--require-secure-transport=' \
+            "$RTC_REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf" 2>/dev/null
+        return
     fi
     bicep_file="$(rtc_recipe_pack_template "$pack_id")" || return 1
     body="$(rtc_recipe_pack_entry_body "$bicep_file" "Radius.Data/mySqlDatabases")" || return 1
