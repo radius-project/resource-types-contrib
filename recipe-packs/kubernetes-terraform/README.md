@@ -115,7 +115,7 @@ There is no Terraform publication service in this change.
 
 All 13 entries use main revision `14a0f2370eb153e6de73a4505929d1a25a8ecdfc`, selected on 2026-12-09 after #512, #515, and #516 merged. Their matching shared applications and helpers are now on main. Register the Resource Type schemas from this revision before deployment. Later merges do not update these immutable pins automatically.
 
-The pack is independent of the proposed default-pack changes in [#518](https://github.com/radius-project/resource-types-contrib/pull/518) and does not change another author's work in [#359](https://github.com/radius-project/resource-types-contrib/pull/359).
+The pack is independent of the Bicep default-pack changes merged in [#518](https://github.com/radius-project/resource-types-contrib/pull/518) and does not change another author's work in [#359](https://github.com/radius-project/resource-types-contrib/pull/359).
 
 The pinned PostgreSQL Terraform Recipe supports TLS and settings, but does
 not run `initSql`. That fix is tracked in
