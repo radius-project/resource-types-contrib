@@ -96,9 +96,6 @@ jobs:
       - name: Run Bicep configuration tests
         run: make test-bicepconfig
 
-      - name: Test AWS Recipe checks job
-        run: make test-aws-recipe-checks-job
-
       - name: Run resource type extension tests
         run: make test-resource-type-extensions
 
@@ -315,6 +312,11 @@ jobs:
 
       - name: Install Radius CLI
         run: make install-radius-cli RAD_VERSION="${{ inputs.version || 'edge' }}"
+
+      # Runs here because AWS Recipe checks needs this job, so a Recipe job
+      # missing from its needs fails a required check.
+      - name: Test AWS Recipe checks job
+        run: make test-aws-recipe-checks-job
 
       - name: Validate MySQL Recipe result contract
         run: Data/mySqlDatabases/test/assert-recipe-result.sh
