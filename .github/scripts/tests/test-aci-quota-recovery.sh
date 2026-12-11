@@ -13,6 +13,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+export FIXTURES="$REPO_ROOT/.github/scripts/tests/fixtures"
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/bin" "$TEST_ROOT/logs"
@@ -28,7 +29,8 @@ case "$1 $2" in
     "deploy "*)
         attempt="$(grep -c '^rad deploy ' "$CALL_LOG")"
         if ((attempt <= ${FAILURES:-1})); then
-            printf 'Error: %s\n' "$DEPLOY_ERROR" >&2
+            if [[ -n "${DEPLOY_TRANSCRIPT:-}" ]]; then cat "$DEPLOY_TRANSCRIPT"
+            else printf 'Error: %s\n' "$DEPLOY_ERROR" >&2; fi
             exit "${DEPLOY_EXIT_CODE:-1}"
         fi
         ;;
@@ -40,6 +42,16 @@ case "$1 $2" in
         ;;
     "app delete")
         if [[ "${CLEANUP_BUDGET_REQUIRED:-0}" == 1 && "${TEST_TIMEOUT_BUDGET:-}" != 6m ]]; then exit 124; fi
+        # Radius needs --force when a failed Recipe deployment's inventory can't be recovered.
+        if [[ "${REQUIRE_FORCE:-0}" == 1 && " $* " != *" --force "* ]] &&
+            (($(grep -c '^rad app delete ' "$CALL_LOG") <= ${FAILURES:-1})); then
+            echo "Error: cannot confirm which resources failed deployment; delete again with force (--force in rad, or force=true on the DELETE request)" >&2
+            exit 1
+        fi
+        if (($(grep -c '^rad app delete ' "$CALL_LOG") <= ${DELETE_CONFLICTS:-0})); then
+            cat "${DELETE_CONFLICT_OUTPUT:-$FIXTURES/aci-delete-in-progress-output.txt}"
+            exit 1
+        fi
         exit "${DELETE_FAIL:-0}" ;;
 esac
 EOF
@@ -84,6 +96,15 @@ if [[ -n "${OUTER_TIMEOUT:-}" && "$*" == *'rtc_test_azure_aci_app'* ]]; then
 fi
 exec /usr/bin/timeout "$@"
 EOF
+cat >"$TEST_ROOT/bin/date" <<'EOF'
+#!/bin/bash
+# Advance the clock by DATE_SKEW_PER_DELETE seconds for each application delete.
+if [[ "${DATE_SKEW_PER_DELETE:-0}" != 0 && "$*" == +%s ]]; then
+    echo $(($(PATH=/usr/bin:/bin date +%s) + DATE_SKEW_PER_DELETE * $(grep -c '^rad app delete ' "$CALL_LOG")))
+else
+    PATH=/usr/bin:/bin exec date "$@"
+fi
+EOF
 cat >"$TEST_ROOT/bin/node" <<'EOF'
 #!/bin/bash
 echo "diagnostics $*" >>"$CALL_LOG"
@@ -115,6 +136,8 @@ run_test() {
 
 run_test || { cat "$TEST_ROOT/output"; fail "quota followed by success"; }
 attempts 2
+REQUIRE_FORCE=1 run_test || { cat "$TEST_ROOT/output"; fail "quota cleanup must force deletion"; }
+attempts 2
 [[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 2 ]] || fail "both attempts need cleanup"
 [[ "$(grep -c '^sleep 60$' "$CALL_LOG")" == 1 ]] || fail "one 60-second quota backoff required"
 awk '/^rad app delete / { cleaned++ } /^az resource list / { snapshots++ }
@@ -122,19 +145,23 @@ awk '/^rad app delete / { cleaned++ } /^az resource list / { snapshots++ }
     fail "retry must follow deletion and resource verification"
 [[ "$(grep '^rad deploy ' "$CALL_LOG" | sed -E 's/.*applicationName=([^ ]+).*/\1/' | sort -u | wc -l)" == 2 ]] ||
     fail "quota recovery must use a new application name"
-grep -Eq '^timeout --kill-after=5s (119[0-9]|1200)s bash -c .*rtc_test_azure_aci_app' "$CALL_LOG" ||
-    fail "full ACI test needs a 20-minute limit"
+grep -Eq '^timeout --kill-after=5s (209[0-9]|2100)s bash -c .*rtc_test_azure_aci_app' "$CALL_LOG" ||
+    fail "full ACI test needs a 35-minute limit"
 [[ -z "$(find "$TMPDIR" -type f -print -quit)" ]] || fail "deployment transcript leaked"
 
 CLEANUP_BUDGET_REQUIRED=1 run_test || fail "ACI cleanup must allow dependency retries on both attempts"
 [[ "$(grep -c '^timeout --kill-after=5s 6m rad app delete ' "$CALL_LOG")" == 2 ]] ||
     fail "successful and failed ACI deployments need six-minute cleanup"
-grep -Eq '^timeout --kill-after=5s (53[0-9]|540)s bash -c .*rtc_deploy_with_retry' "$CALL_LOG" ||
-    fail "ACI deployment must reserve eleven minutes for cleanup and diagnostics"
+grep -Eq '^timeout --kill-after=5s (89[0-9]|900)s bash -c .*rtc_deploy_with_retry' "$CALL_LOG" ||
+    fail "ACI deployment keeps its 15-minute limit"
 [[ "$(grep -c '^timeout --kill-after=5s 30s kubectl delete ' "$CALL_LOG")" == 3 ]] ||
     fail "successful deployment Kubernetes cleanup must be bounded"
 [[ "$(grep -c '^kubectl delete .*--request-timeout=10s --wait=false$' "$CALL_LOG")" == 3 ]] ||
     fail "failed deployment Kubernetes cleanup must be bounded"
+FAILURES=0 RTC_AZURE_TEST_STEP_DEADLINE_EPOCH="$(( $(date +%s) + 1200 ))" run_test ||
+    fail "deployment inside a shorter step deadline"
+grep -Eq '^timeout --kill-after=5s (53[0-9]|540)s bash -c .*rtc_deploy_with_retry' "$CALL_LOG" ||
+    fail "ACI deployment must reserve eleven minutes for cleanup and diagnostics"
 
 RTC_TEST_DIAGNOSTICS_DIR="$TEST_ROOT/diagnostics" run_test || fail "quota recovery with diagnostics"
 [[ -n "$(find "$TEST_ROOT/diagnostics" -name azure.json -print -quit)" ]] || fail "quota diagnostics not saved"
@@ -175,6 +202,45 @@ for error in \
     if grep -q '^sleep ' "$CALL_LOG"; then fail "unconfirmed quota must not back off"; fi
 done
 
+# Exact CI output: run 48600182378 (ACI capacity) and run 47415059506 (public IP limit).
+CAPACITY="$FIXTURES/aci-capacity-deploy-output.txt"
+PUBLIC_IP_LIMIT="$FIXTURES/aci-public-ip-limit-deploy-output.txt"
+for transcript in "$CAPACITY" "$PUBLIC_IP_LIMIT"; do
+    REQUIRE_FORCE=1 DEPLOY_TRANSCRIPT="$transcript" run_test ||
+        { cat "$TEST_ROOT/output"; fail "$(basename "$transcript") must retry after confirmed cleanup"; }
+    attempts 2
+    [[ "$(grep -c '^rad app delete .* --force$' "$CALL_LOG")" == 1 ]] ||
+        fail "only the classified failure's cleanup may force deletion"
+    awk '/^rad app delete / { n++; if (n == 1 && $0 !~ / --force$/) exit 1 }' "$CALL_LOG" ||
+        fail "classified capacity failure cleanup must force deletion"
+    [[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 2 ]] || fail "capacity retry needs cleanup first"
+    [[ "$(grep -c '^sleep 60$' "$CALL_LOG")" == 1 ]] || fail "capacity retry needs one 60-second backoff"
+    grep -q 'regional capacity limit reached; resource deletion confirmed' "$TEST_ROOT/output" ||
+        fail "capacity retry needs a clear message"
+    if FAILURES=2 DEPLOY_TRANSCRIPT="$transcript" run_test; then fail "repeated capacity errors must fail"; fi
+    attempts 2
+    grep -q 'deployment was not validated' "$TEST_ROOT/output" || fail "capacity exhaustion needs a clear error"
+    if GITHUB_ACTIONS=false DEPLOY_TRANSCRIPT="$transcript" run_test; then
+        fail "capacity errors outside ACI recovery must fail"
+    fi
+    attempts 1
+done
+while IFS='|' read -r source expression; do
+    sed "$expression" "$source" >"$TEST_ROOT/case"
+    if cmp -s "$source" "$TEST_ROOT/case"; then fail "variant did not change the fixture: $expression"; fi
+    if DEPLOY_TRANSCRIPT="$TEST_ROOT/case" run_test; then fail "unconfirmed capacity error must fail: $expression"; fi
+    attempts 1
+    if grep -q -- '--force' "$CALL_LOG"; then fail "unclassified failures must not force deletion: $expression"; fi
+    if grep -q '^sleep ' "$CALL_LOG"; then fail "unconfirmed capacity error must not back off: $expression"; fi
+done <<EOF
+$CAPACITY|s/is not available in the location 'westus3' at this moment/is not available for this subscription/
+$CAPACITY|s#Microsoft.ContainerInstance/ngroups/ngroups-#Microsoft.Storage/storageAccounts/ngroups-#
+$CAPACITY|s/\\\\"ErrorCode\\\\": \\\\"AzureContainerInstance\\/InternalOperationError\\\\"/\\\\"ErrorCode\\\\": \\\\"RegistryErrorResponse\\\\"/
+$CAPACITY|\$s/\$/\\nError: InvalidTemplate: invalid property/
+$PUBLIC_IP_LIMIT|s#Microsoft.Network/publicIPAddresses/#Microsoft.Network/loadBalancers/#
+$PUBLIC_IP_LIMIT|s/for this subscription in this region/for this resource group/
+EOF
+
 if GITHUB_ACTIONS=false run_test; then fail "local quota errors must fail without recovery"; fi
 attempts 1
 if RTC_TEST_PLATFORM=kubernetes run_test; then fail "non-Azure errors must fail without recovery"; fi
@@ -191,13 +257,45 @@ for deadline in invalid "$(( $(date +%s) + 660 ))"; do
     if RTC_AZURE_TEST_STEP_DEADLINE_EPOCH="$deadline" run_test; then fail "invalid or expired budget"; fi
     [[ ! -s "$CALL_LOG" ]] || fail "invalid budget must block allocation"
 done
-if RTC_AZURE_TEST_STEP_DEADLINE_EPOCH="$(( $(date +%s) + 715 ))" run_test; then fail "insufficient retry budget"; fi
+# A retry needs the 60-second wait, a ten-minute deployment, and the cleanup reserve.
+if RTC_AZURE_TEST_STEP_DEADLINE_EPOCH="$(( $(date +%s) + 1310 ))" run_test; then fail "insufficient retry budget"; fi
 attempts 1
 if grep -q '^sleep ' "$CALL_LOG"; then fail "insufficient retry budget must block backoff"; fi
+RTC_AZURE_TEST_STEP_DEADLINE_EPOCH="$(( $(date +%s) + 1400 ))" run_test ||
+    fail "a retry with time for deployment and cleanup must run"
+attempts 2
 status=0
 OUTER_TIMEOUT=0.001s run_test || status=$?
 [[ "$status" == 1 ]] || fail "outer timeout must fail, not pass or redeploy"
 grep -q 'ACI test deadline expired' "$TEST_ROOT/output" || fail "outer timeout needs an explicit error"
+
+# Exact CI output: run 48606465837 deleted the app while Radius still applied the timed-out deployment.
+FAILURES=0 DELETE_CONFLICTS=2 run_test ||
+    { cat "$TEST_ROOT/output"; fail "deletion must wait for an in-progress Radius operation"; }
+[[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 3 ]] || fail "in-progress deletion must be retried"
+[[ "$(grep -c '^sleep 20$' "$CALL_LOG")" == 2 ]] || fail "in-progress deletion needs a 20-second wait"
+[[ "$(grep -c '^timeout --kill-after=5s 6m rad app delete ' "$CALL_LOG")" == 1 ]] ||
+    fail "first deletion keeps the six-minute limit"
+[[ "$(grep -Ec '^timeout --kill-after=5s (3[0-3][0-9]|340)s rad app delete ' "$CALL_LOG")" == 2 ]] ||
+    fail "retried deletion must stay inside the six-minute limit"
+if DEPLOY_EXIT_CODE=124 DELETE_CONFLICTS=1 run_test; then fail "deployment timeout must fail"; fi
+[[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 2 ]] || fail "timed-out deployment cleanup must retry"
+if grep -q 'Test app cleanup failed' "$TEST_ROOT/output"; then fail "retried deletion must clean up"; fi
+sed 's/The target resource is in progress state: Updating./Another conflict./' \
+    "$FIXTURES/aci-delete-in-progress-output.txt" >"$TEST_ROOT/other-conflict"
+if FAILURES=0 DELETE_CONFLICTS=1 DELETE_CONFLICT_OUTPUT="$TEST_ROOT/other-conflict" run_test; then
+    fail "other conflicts must fail cleanup"
+fi
+[[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 1 ]] || fail "other conflicts must not retry"
+if FAILURES=0 DELETE_CONFLICTS=99 run_test; then fail "a lasting conflict must fail cleanup"; fi
+[[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 10 ]] || fail "in-progress deletion needs an attempt limit"
+grep -q 'the application was not deleted' "$TEST_ROOT/output" || fail "lasting conflict needs a clear error"
+if FAILURES=0 DELETE_CONFLICTS=99 DATE_SKEW_PER_DELETE=200 run_test; then fail "an expired limit must fail cleanup"; fi
+[[ "$(grep -c '^rad app delete ' "$CALL_LOG")" == 2 ]] || fail "in-progress deletion must stop at the time limit"
+grep -q 'the application was not deleted' "$TEST_ROOT/output" || fail "expired limit needs a clear error"
+[[ "$(grep -c '^timeout .* rad app delete ' "$CALL_LOG")" == 2 ]] || fail "no deletion after the limit expires"
+grep -Eq '^timeout --kill-after=5s 1[34][0-9]s rad app delete ' "$CALL_LOG" ||
+    fail "retried deletion gets only the remaining time"
 
 for result in success already-absent deletion-failed still-exists inventory-failed \
     verification-failed invalid-inventory invalid-verification delete-timeout read-timeout; do

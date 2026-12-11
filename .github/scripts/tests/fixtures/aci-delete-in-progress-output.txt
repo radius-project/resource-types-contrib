@@ -1,0 +1,18 @@
+Deleting 4 resource(s) associated with application testapp-quota-1-1796924749-29211...
+
+  Deleting /planes/radius/local/resourcegroups/default/providers/Radius.Compute/containers/myApp...
+  Deleting /planes/radius/local/resourcegroups/default/providers/Radius.Compute/containers/no-connections-app...
+  Deleting /planes/radius/local/resourcegroups/default/providers/Radius.Compute/persistentVolumes/mypersistentvolume...
+  Deleting /planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/app-secrets-e76b2wbelazrc...
+Failed to delete resources for application 'testapp-quota-1-1796924749-29211': DELETE https://127.0.0.1:36701/apis/api.ucp.dev/v1alpha3/planes/radius/local/resourcegroups/default/providers/Radius.Compute/containers/myApp
+--------------------------------------------------------------------------------
+RESPONSE 409: 409 Conflict
+ERROR CODE: Conflict
+--------------------------------------------------------------------------------
+{
+  "error": {
+    "code": "Conflict",
+    "message": "The target resource is in progress state: Updating."
+  }
+}
+--------------------------------------------------------------------------------

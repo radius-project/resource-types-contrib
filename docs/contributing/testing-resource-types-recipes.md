@@ -292,7 +292,7 @@ To run the daily tests manually:
 gh workflow run nightly-azure-openai-tests.yaml -f version=edge
 ```
 
-#### Azure Container Instance quota recovery
+#### Azure Container Instance quota and capacity recovery
 
 `validate-azure-aci-recipes.yaml` runs the ACI CI tests.
 `nightly-azure-aci-tests.yaml` runs once a day and also tests the checked-in
@@ -356,28 +356,19 @@ default of three instances per resource. These test multi-instance deployment,
 not an autoscaling operation. Without the variable, the generator keeps Recipe
 defaults; a value other than `1` fails generation.
 
-In GitHub Actions, both Azure container per-recipe tests and Recipe Pack entry
-tests allow one clean redeployment for the exact structured
-`AzureContainerInstance/ContainerGroupQuotaReached` error on an ACI NGroups
-resource. All failure details must qualify. The runner collects diagnostics,
-deletes the failed application, and confirms that the Azure resource-group
-inventory has no new resource IDs before it waits 60 seconds and retries with a
-new application name. Failed cleanup, failed inventory, mixed errors, registry
-errors, and regional-capacity errors do not qualify.
+In GitHub Actions, both Azure container per-recipe tests and Recipe Pack entry tests allow one clean redeployment in the same region for these exact structured errors:
 
-The full ACI test has a 20-minute limit, shortened by any enclosing test-step
-deadline. It reserves eleven minutes for diagnostics, cleanup, and inventory
-checks. Application deletion has a six-minute limit on both successful and
-failed deployments. Radius deletes Azure output resources in parallel; network
-dependencies can cause 60-second retries while the NGroup, load balancer,
-virtual network, NAT gateway, and public IPs are removed. A three-minute limit
-can stop the test while those retries are still active. The longer limit does
-not fix control-plane deletion errors or prove that deletion will finish.
-Cleanup failure still fails the test and blocks quota recovery.
-A retry starts only if more than twelve minutes remain. Existing transport retries
-still use the same application within each deployment attempt. A second quota rejection
-fails with `deployment was not validated`; quota rejection never counts as a
-passing test.
+- `AzureContainerInstance/ContainerGroupQuotaReached` on an ACI NGroups resource.
+- `AzureContainerInstance/InternalOperationError` on an ACI NGroups resource whose message says the requested resource "is not available in the location".
+- `PublicIPCountLimitReached` on a public IP address. Four concurrent ACI tests use 16 of the subscription's 20 public IP addresses per region.
+
+All failure details must qualify. The runner collects diagnostics, deletes the failed application with `rad app delete --force` (Radius requires it when it can't recover a failed Recipe deployment's resource list), and confirms that the Azure resource-group inventory has no new resource IDs before it waits 60 seconds and retries with a new application name. Failed cleanup, failed inventory, mixed errors, registry errors, other `InternalOperationError` messages, and deployments stopped at their time limit do not qualify. The Bicep warning about enabled experimental features is ignored when classifying the error.
+
+The full ACI test has a 35-minute limit, shortened by any enclosing test-step deadline. The ACI test steps have 40-minute limits. Each deployment can take up to 15 minutes, because ACI sometimes needs more than nine minutes to start container groups. The test reserves eleven minutes for diagnostics, cleanup, and inventory checks.
+
+Application deletion has a six-minute limit on both successful and failed deployments. Radius deletes Azure output resources in parallel; network dependencies can cause 60-second retries while the NGroup, load balancer, virtual network, NAT gateway, and public IPs are removed. A three-minute limit can stop the test while those retries are still active. The longer limit does not fix control-plane deletion errors or prove that deletion will finish. If Radius is still applying an earlier operation, such as a deployment stopped at its time limit, it rejects deletion with `409 Conflict` and "The target resource is in progress state". Cleanup retries only that rejection, every 20 seconds and up to ten attempts, within the same six-minute limit. Cleanup failure still fails the test and blocks quota recovery.
+
+A retry starts only if more than 22 minutes remain: 60 seconds of waiting, ten minutes to deploy, and the cleanup reserve. Existing transport retries still use the same application within each deployment attempt. A second quota or capacity rejection fails with `deployment was not validated`; it never counts as a passing test.
 
 Run the offline regression tests with:
 
