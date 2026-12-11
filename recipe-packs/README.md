@@ -63,6 +63,9 @@ Namespace releases publish Bicep recipes at their commit-SHA tags with
 `pin_only`; they deliberately do not update `latest`. Consumers that retain
 literal `:latest` references receive fixes when that alias advances through
 **Publish Bicep Recipes** with a stable, Radius-aligned `release_version`.
+For planned finals, the [release handoff](../docs/contributing/contributing-resource-types-recipes.md#publishing-for-a-radius-release)
+promotes the signed recipes from the contrib commit frozen in the public Radius
+release plan, not the contents of `main` at dispatch time.
 Do not substitute a namespace or pack version, or replay an existing Radius
 release version, to force an update. Follow the established publication
 lifecycle instead. Both checked-in Kubernetes and AKS packs pass their Gateway
@@ -151,8 +154,10 @@ arguments are strings, not Booleans. The client readiness probe reads
 `@@GLOBAL.require_secure_transport` from the deployed server and requires `1`
 or `0`, respectively. CI waits for that probe before it reports success.
 Reversed mappings fail even when a database connection succeeds. Pack entries
-that do not enforce transport policy, such as the Kubernetes MySQL recipe, use
-the connection-only probe.
+with current Kubernetes MySQL Recipes also run both policy checks. Test
+selection reads the namespace's Recipe source, including the source restored
+by release-candidate pin overlays. Older pinned Kubernetes sources without
+the transport argument keep the connection-only probe.
 
 ### Testing a Radius release candidate
 

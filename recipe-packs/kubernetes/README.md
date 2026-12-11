@@ -10,6 +10,13 @@ The pack declares one `Radius.Core/recipePacks` resource whose `recipes` map con
 
 **PostgreSQL TLS:** Both transport policies enable TLS. An absent or empty `<resource-name>-tls` Secret selects a generated self-signed development certificate. For verified identity, supply an operator certificate and configure clients to trust its CA. Invalid supplied material fails initialization, and the Recipe never deletes the operator Secret. See [Kubernetes TLS](../../Data/postgreSqlDatabases/README.md#kubernetes-tls) for setup, verification, migration, and manual rotation.
 
+**MySQL TLS:** Updated Bicep and Terraform Recipes enforce `required` by
+default; `optional` permits plaintext. The deployment tests query the server
+setting for both policies, not just connection success. Older pinned Recipe
+sources keep their connection-only test mode. See the
+[MySQL guide](../../Data/mySqlDatabases/README.md#kubernetes-recipes) for
+certificate trust, credential handling, and data-loss limits.
+
 ## Recipes in this pack
 
 Kube-recipes tagged `:edge` are rebuilt on every push to `main`. `:latest` and the version tags track stable releases, but `:latest` moves to a new digest each time a release publishes, so pin a version tag if you need a reproducible deployment.
@@ -35,13 +42,21 @@ In Radius 0.61 and earlier, `rad init` and `rad env create` target `Radius.Core`
 
 ```json
 {
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
   "extensions": {
-    "radius": "br:biceptypes.azurecr.io/radius:<rad-release-channel>"
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge"
   }
 }
 ```
 
-Replace `<rad-release-channel>` with the major and minor version of your `rad` CLI (for example `0.61` for `rad` 0.61.1), or `latest` for edge builds. A full version such as `0.61.1` is not a valid tag. `rad init` writes a similar file that also registers the `aws` extension.
+This example uses the development `edge` extension. For a released CLI, keep its
+working compatibility reference until the corresponding GHCR release tag has
+been published; do not substitute `edge` for a missing release tag. Future GHCR
+release tags are produced by the normal release workflow, not historical backfills.
+GHCR requires Bicep 0.45.6 or newer; check the actual compiler shown by `rad version`.
+Older `rad init` versions may still write ACR references. The repository's
+`./.github/scripts/update-bicepconfig.sh` migrates development `latest` references,
+preserves explicit release pins, and also registers the `aws` extension.
 
 ## Deploying
 

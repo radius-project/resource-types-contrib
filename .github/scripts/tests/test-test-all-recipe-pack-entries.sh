@@ -149,6 +149,9 @@ echo "test-recipe-pack-entry.sh $*" >>"$CALL_LOG"
 if [[ "$1" == Data/postgreSqlDatabases && "${RTC_TEST_PLATFORM:-}" == azure ]]; then
     [[ "${RTC_POSTGRES_TEST_SIZE:-}" == "${EXPECTED_POSTGRES_SIZE:-S}" ]] || exit 96
     [[ "${RTC_POSTGRES_TEST_DEADLINE_EPOCH:-}" =~ ^[0-9]+$ ]] || exit 95
+    if [[ -n "${EXPECTED_POSTGRES_DEADLINE:-}" ]]; then
+        [[ "$RTC_POSTGRES_TEST_DEADLINE_EPOCH" == "$EXPECTED_POSTGRES_DEADLINE" ]] || exit 93
+    fi
     sleep "${POSTGRES_SLEEP:-0}"
 fi
 case "$2" in
@@ -276,6 +279,41 @@ RTC_ACI_TEST_SCOPE=exclude run_driver azure azure-ws azure-env >/dev/null ||
     fail "only the Kubernetes-backed container entry must run outside ACI"
 cp "$TEST_ROOT/aks-pack.bicep" "$aks_pack"
 
+# OpenAI selection must not remove other entries from the same Azure pack.
+mkdir -p "$FIXTURE_ROOT/AI/models/test"
+echo "param applicationName string" >"$FIXTURE_ROOT/AI/models/test/app.bicep"
+sed "/    recipes: {/a\\
+      'Radius.AI/models': {\\
+        kind: 'bicep'\\
+        source: 'mcr.microsoft.com/bicep/avm/res/cognitive-services/account:0.19.3'\\
+      }" "$TEST_ROOT/aks-pack.bicep" >"$aks_pack"
+: >"$CALL_LOG"
+RTC_OPENAI_TEST_SCOPE=only RTC_ACI_TEST_SCOPE=exclude run_driver azure azure-ws azure-env >/dev/null ||
+    fail "OpenAI-only pack entries must pass without PostgreSQL preflight"
+expected="rad env update azure-env --workspace azure-ws --recipe-packs azure-aks
+test-recipe-pack-entry.sh AI/models azure-ws azure-env"
+diff -u <(echo "$expected") "$CALL_LOG" || fail "OpenAI-only must test only the model entry"
+: >"$CALL_LOG"
+RTC_OPENAI_TEST_SCOPE=exclude run_driver azure azure-ws azure-env >/dev/null ||
+    fail "general Azure pack entries must pass without OpenAI"
+! grep -q 'test-recipe-pack-entry.sh AI/models' "$CALL_LOG" ||
+    fail "general pack runner must not deploy OpenAI"
+grep -q 'test-recipe-pack-entry.sh Data/redisCaches' "$CALL_LOG" ||
+    fail "OpenAI exclusion lost other entries in its pack"
+: >"$CALL_LOG"
+run_driver azure azure-ws azure-env >/dev/null || fail "default scope must retain OpenAI"
+grep -q 'test-recipe-pack-entry.sh AI/models' "$CALL_LOG" || fail "default pack scope lost OpenAI"
+if RTC_OPENAI_TEST_SCOPE=invalid run_driver azure azure-ws azure-env >/dev/null 2>&1; then
+    fail "invalid OpenAI scope must fail pack tests"
+fi
+if RTC_OPENAI_TEST_SCOPE=only FAIL_TYPE=AI/models run_driver azure azure-ws azure-env >/dev/null 2>&1; then
+    fail "OpenAI pack test failures must propagate"
+fi
+cp "$TEST_ROOT/aks-pack.bicep" "$aks_pack"
+if RTC_OPENAI_TEST_SCOPE=only run_driver azure azure-ws azure-env >/dev/null 2>&1; then
+    fail "an empty OpenAI pack scope must fail"
+fi
+
 rm "$FIXTURE_ROOT/Messaging/rabbitMQ/test/app.bicep"
 : >"$CALL_LOG"
 if output=$(FAIL_TYPE="" run_driver azure azure-ws azure-env 2>&1); then
@@ -308,6 +346,16 @@ if grep -q '^probe-azure-postgres-capacity.sh' "$CALL_LOG"; then
     fail "the Azure PostgreSQL capacity probe must not run for Kubernetes"
 fi
 rm "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
+# Current namespace sources enforce MySQL TLS; older pinned sources above do not.
+mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep"
+cp "$REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep" \
+    "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
+: >"$CALL_LOG"
+run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
+    fail "expected current Kubernetes MySQL transport tests to pass"
+grep -q 'test-recipe-pack-entry.sh Data/mySqlDatabases kubernetes-ws kubernetes-env verify-transport' "$CALL_LOG" ||
+    fail "current Kubernetes MySQL must test both transport policies"
+rm "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
 : >"$CALL_LOG"
 run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
     fail "expected legacy pinned PostgreSQL sources to retain the generic test"
@@ -345,6 +393,21 @@ rad env update azure-env --workspace azure-ws --recipe-packs azure-aci
 test-recipe-pack-entry.sh Compute/containers azure-ws azure-env"
 diff -u <(echo "$expected") "$CALL_LOG" ||
     fail "selected PostgreSQL must run before unrelated entries, without dropping any"
+
+jq 'del(.deadlineEpochSeconds)' "$selection" >"$TEST_ROOT/selection-without-deadline.json"
+phase_deadline=$(( $(date +%s) + 2700 ))
+: >"$CALL_LOG"
+RTC_AZURE_SELECTION_FILE="$TEST_ROOT/selection-without-deadline.json" \
+    RTC_AZURE_TEST_STEP_DEADLINE_EPOCH="$phase_deadline" RTC_AZURE_PACK_ENTRY_PHASE=postgres \
+    RTC_TEST_DIAGNOSTICS_DIR="$TEST_ROOT/postgres-diagnostics" EXPECTED_POSTGRES_SIZE=M \
+    EXPECTED_POSTGRES_DEADLINE="$phase_deadline" \
+    run_driver azure azure-ws azure-env >"$TEST_ROOT/postgres-output" ||
+    fail "PostgreSQL must consume the probe selection with a fresh phase deadline"
+jq -se 'length == 1 and .[0].event == "probe-selection-validated" and
+    .[0].phase == "recipe-pack:azure-aks" and .[0].location == "westus3" and
+    .[0].size == "M" and .[0].skuName == "Standard_D2ds_v5" and .[0].tier == "GeneralPurpose"
+' "$TEST_ROOT/postgres-diagnostics/postgres-test-events.jsonl" >/dev/null ||
+    fail "pack-entry diagnostics must record the validated probe tuple"
 
 # The workflow's separate PostgreSQL phase can use its full bounded budget without
 # preventing the later unrelated-entry phase from starting.
@@ -395,7 +458,7 @@ echo "param applicationName string" >"$FIXTURE_ROOT/Storage/objectStorage/test/a
 sed "/    recipes: {/a\\
       'Radius.AI/models': {\\
         kind: 'bicep'\\
-        source: 'ghcr.io/radius-project/azure-recipes/models:latest'\\
+        source: 'mcr.microsoft.com/bicep/avm/res/cognitive-services/account:0.19.3'\\
       }\\
       'Radius.Storage/objectStorage': {\\
         kind: 'bicep'\\

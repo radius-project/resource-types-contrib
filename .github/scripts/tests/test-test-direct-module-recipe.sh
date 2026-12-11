@@ -100,18 +100,24 @@ chmod +x "$TEST_ROOT/bin/kubectl"
 
 run_test() {
     (
-        PATH="$TEST_ROOT/bin:$PATH"
         cd "$FIXTURE_ROOT"
-        "$REPO_ROOT/.github/scripts/test-direct-module-recipe.sh" "$@"
+        PATH="$TEST_ROOT/bin:$PATH" "$REPO_ROOT/.github/scripts/test-direct-module-recipe.sh" "$@"
     )
 }
 
 run_entry_test() {
     (
-        export EXPECT_VERIFY_TRANSPORT="${EXPECT_VERIFY_TRANSPORT:-true}"
-        PATH="$TEST_ROOT/bin:$PATH"
         cd "$FIXTURE_ROOT"
-        "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" "$@"
+        EXPECT_VERIFY_TRANSPORT="${EXPECT_VERIFY_TRANSPORT:-true}" PATH="$TEST_ROOT/bin:$PATH" \
+            "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" "$@"
+    )
+}
+
+run_recipe_test() {
+    (
+        cd "$FIXTURE_ROOT"
+        EXPECT_VERIFY_TRANSPORT=true PATH="$TEST_ROOT/bin:$PATH" \
+            "$REPO_ROOT/.github/scripts/test-recipe.sh" "$@"
     )
 }
 
@@ -119,6 +125,23 @@ fail() {
     echo "FAIL: $1" >&2
     exit 1
 }
+
+# Both local Recipe kinds must use the existing typed policy test application.
+mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/"{bicep,terraform}
+cp "$REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep" \
+    "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
+touch "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf"
+for kind in bicep terraform; do
+    : >"$CALL_LOG"
+    run_recipe_test "Data/mySqlDatabases/recipes/kubernetes/$kind" >/dev/null ||
+        fail "expected the $kind single-recipe runner to verify transport"
+    for tls in required optional; do
+        grep -q "^rad deploy .*--parameters tls=$tls --parameters @Data/mySqlDatabases/test/verify-transport.parameters.json" "$CALL_LOG" ||
+            fail "$kind must test $tls with a typed transport assertion"
+    done
+    [[ "$(grep -c '^rad app delete' "$CALL_LOG")" == 2 ]] ||
+        fail "$kind must clean up both transport cases"
+done
 
 # --- successful deploy: resolves environment, deploys, asserts, cleans up ---
 : >"$CALL_LOG"
@@ -201,6 +224,30 @@ echo "param applicationName string" >"$FIXTURE_ROOT/Data/widgets/test/app.bicep"
 run_test Data/widgets azure azure || fail "expected generic deployment to succeed"
 if grep -q 'verify-transport.parameters.json' "$CALL_LOG"; then
     fail "MySQL parameters must not be passed to other resource types"
+fi
+
+# --- Azure Redis checks both credential paths and waits for readiness -----
+mkdir -p "$FIXTURE_ROOT/Data/redisCaches/test"
+echo "param applicationName string" >"$FIXTURE_ROOT/Data/redisCaches/test/app.bicep"
+: >"$CALL_LOG"
+RTC_TEST_PLATFORM=azure run_entry_test Data/redisCaches azure azure ||
+    fail "expected Azure Redis deployment to succeed"
+grep -q '^rad deploy .*--parameters cachePlatform=azure' "$CALL_LOG" ||
+    fail "Azure Redis must enable the credential probe"
+grep -q '^kubectl wait deployment .*radapp.io/resource=democontainer --for=condition=Available --timeout=180s' "$CALL_LOG" ||
+    fail "Redis must wait for the client probe"
+
+: >"$CALL_LOG"
+if RTC_TEST_PLATFORM=azure READINESS_EXIT_CODE=1 run_entry_test Data/redisCaches azure azure; then
+    fail "a failed Redis probe must fail the test"
+fi
+grep -q '^rad app delete' "$CALL_LOG" || fail "Redis probe failure must still clean up"
+
+: >"$CALL_LOG"
+RTC_TEST_PLATFORM=kubernetes run_entry_test Data/redisCaches default default ||
+    fail "expected Kubernetes Redis deployment to succeed"
+if grep -q 'cachePlatform=azure' "$CALL_LOG"; then
+    fail "Kubernetes Redis must not require Azure credentials"
 fi
 
 # --- missing test/app.bicep: skipped, exits 0 -------------------------------

@@ -62,6 +62,7 @@
 
 # Guard against double-sourcing.
 if [[ -n "${RTC_LIB_RECIPE_PACKS_SOURCED:-}" ]]; then
+    # shellcheck disable=SC2317 # Sourced-file guard also supports direct execution.
     return 0 2>/dev/null || exit 0
 fi
 RTC_LIB_RECIPE_PACKS_SOURCED=1
@@ -275,6 +276,9 @@ rtc_recipe_pack_param_value() {
         subnetIds)
             echo "subnet-0123456789abcdef0,subnet-0fedcba9876543210"
             ;;
+        appPermissionsBoundaryArn)
+            echo "arn:aws:iam::123456789012:policy/radius/apps/validation/radius-app-boundary-validation"
+            ;;
         *)
             echo "Error: no CI test value for required recipe pack parameter '$1'. Add one to rtc_recipe_pack_param_value() in lib-recipe-packs.sh." >&2
             return 1
@@ -311,11 +315,75 @@ rtc_recipe_pack_entry_body() {
     ' "$bicep_file" 2>/dev/null
 }
 
-# True when a pack's MySQL entry maps the Radius tls property to the server's
-# require_secure_transport setting. Callers use this to choose between a
-# transport-policy assertion and a connection-only probe.
+# Pinned namespace sources select the test capability, as with PostgreSQL.
+# Old Kubernetes Recipes without TLS arguments retain connection-only tests.
+rtc_mysql_kubernetes_verifies_transport() {
+    local recipe="$RTC_REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
+    [[ -f "$recipe" ]] && grep -Fq -- '--require-secure-transport=' "$recipe"
+}
+
+# Compile a pack's Bicep template and print the ARM JSON. `extension radius`
+# needs a bicepconfig.json next to the file, so compile a copy in a scratch
+# directory. Needs the Bicep CLI that the rad CLI installs.
+rtc_build_recipe_pack() {
+    local bicep_file="$1" work_dir status=0
+    work_dir="$(mktemp -d "${TMPDIR:-/tmp}/rtc-recipe-pack-build-XXXXXX")"
+    cp "$bicep_file" "$work_dir/pack.bicep"
+    cat >"$work_dir/bicepconfig.json" <<'EOF'
+{
+  "experimentalFeaturesEnabled": {"ociEnabled": true},
+  "extensions": {
+    "radius": "br:ghcr.io/radius-project/bicep-types-radius:edge"
+  }
+}
+EOF
+    "$HOME/.rad/bin/bicep" build --stdout "$work_dir/pack.bicep" || status=$?
+    rm -rf "$work_dir"
+    return "$status"
+}
+
+# Check that a pack entry passes every required parameter of its Recipe and
+# nothing the Recipe doesn't declare, because a deployment rejects undeclared
+# parameters. Both templates are compiled, so the check sees the parameter
+# names however the Bicep is written. pack_json is the pack compiled with
+# rtc_build_recipe_pack, and template_json is the Recipe compiled with
+# `bicep build`.
+rtc_check_recipe_pack_params() {
+    local pack_json="$1" resource_type="$2" template_json="$3"
+    local entries passed declared required
+    # Bicep compiles a value that isn't an object literal, such as a variable,
+    # to an expression string, which has no names to read.
+    entries="$(jq -c --arg type "$resource_type" '
+        [.resources[] | select(.type | startswith("Radius.Core/recipePacks@")) | .properties.properties.recipes
+          | if type == "object" then .[$type] | select(. != null) else error end]
+    ' <<<"$pack_json" 2>/dev/null)" || {
+        echo "Error: can't read the recipes of the pack. Write each Recipe Pack's recipes as an object literal." >&2
+        return 1
+    }
+    if [[ "$(jq 'length' <<<"$entries")" != 1 ]]; then
+        echo "Error: the pack must have exactly one entry for $resource_type." >&2
+        return 1
+    fi
+    passed="$(jq -c '.[0].parameters // {} | if type == "object" then keys else error end' <<<"$entries" 2>/dev/null)" || {
+        echo "Error: can't read the parameter names of $resource_type in the pack. Write its parameters as an object literal." >&2
+        return 1
+    }
+    declared="$(jq -c '.parameters | del(.context) | keys' <<<"$template_json")"
+    required="$(jq -c '.parameters | del(.context) | with_entries(select(.value | has("defaultValue") | not)) | keys' <<<"$template_json")"
+    jq -en --argjson passed "$passed" --argjson declared "$declared" --argjson required "$required" '
+        ($required - $passed) == [] and ($passed - $declared) == []
+    ' >/dev/null || {
+        echo "Error: $resource_type in the pack passes $passed. Its Recipe requires $required and declares $declared." >&2
+        return 1
+    }
+}
+
+# True when a pack's MySQL entry enforces the requested server transport policy.
 rtc_recipe_pack_verifies_mysql_transport() {
     local pack_id="$1" bicep_file body
+    if [[ "$pack_id" == kubernetes ]] && rtc_mysql_kubernetes_verifies_transport; then
+        return 0
+    fi
     bicep_file="$(rtc_recipe_pack_template "$pack_id")" || return 1
     body="$(rtc_recipe_pack_entry_body "$bicep_file" "Radius.Data/mySqlDatabases")" || return 1
     grep -Fq "name: 'require_secure_transport'" <<<"$body" &&

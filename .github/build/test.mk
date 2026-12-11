@@ -67,6 +67,7 @@ generate-recipe-pack: ## Generate a recipe pack Bicep template from available re
 .PHONY: test-generate-recipe-pack-empty
 test-generate-recipe-pack-empty: ## Test empty Recipe Pack output cleanup (no live environment needed)
 	@bash ./.github/scripts/tests/test-generate-recipe-pack-empty.sh
+	@bash ./.github/scripts/tests/test-sqlserver-eula.sh
 
 .PHONY: deploy-recipe-pack
 deploy-recipe-pack: ## Deploy a recipe pack using a Bicep template (requires BICEP_FILE parameter)
@@ -104,16 +105,27 @@ endif
 .PHONY: test-direct-module-recipes-unit
 test-direct-module-recipes-unit: test-recipe-pack-entries-unit ## Compatibility alias for the Recipe Pack entry unit test suite
 
+.PHONY: test-redis-connection-integration
+test-redis-connection-integration: ## Test the Redis probe with real local TLS Redis (requires Docker and OpenSSL)
+	@bash ./.github/scripts/tests/test-redis-connection-integration.sh
+
+.PHONY: test-redis-cluster-commands
+test-redis-cluster-commands: ## Test the Redis Cluster command rules the AWS Redis Recipe documents, against a local Valkey cluster (requires Docker and OpenSSL)
+	@bash ./.github/scripts/tests/test-redis-cluster-commands.sh
+
 .PHONY: test-recipe-pack-entries-unit
 test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pack entry test scripts (no live environment needed)
 	@bash ./.github/scripts/tests/test-azure-cli-with-refresh.sh
 	@node --test ./.github/scripts/tests/test-azure-test-diagnostics.js
 	@bash ./.github/scripts/tests/test-azure-diagnostics-integration.sh
 	@./.github/scripts/tests/test-mysql-transport.sh
+	@bash ./.github/scripts/tests/test-redis-connection.sh
 	@./.github/scripts/tests/test-postgresql-transport.sh
 	@./.github/scripts/tests/test-recipe-test-lib.sh
 	@bash ./.github/scripts/tests/test-azure-lock-inventory.sh
 	@bash ./.github/scripts/tests/test-aci-quota-recovery.sh
+	@bash ./.github/scripts/tests/test-openai-isolation.sh
+	@bash ./.github/scripts/tests/test-openai-cleanup.sh
 	@./.github/scripts/tests/test-test-direct-module-recipe.sh
 	@./.github/scripts/tests/test-test-all-direct-module-recipes.sh
 	@./.github/scripts/tests/test-test-all-recipe-pack-entries.sh
@@ -126,6 +138,11 @@ test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pa
 test-recipe-platform-filter: ## Compare build and discovery platform filters using offline fixtures
 	@bash ./.github/scripts/tests/test-recipe-platform-filter.sh
 
+.PHONY: test-openai-isolation
+test-openai-isolation: ## Check OpenAI test selection and isolated workflows without Azure
+	@bash ./.github/scripts/tests/test-openai-isolation.sh
+	@bash ./.github/scripts/tests/test-openai-cleanup.sh
+
 .PHONY: test-azure-secret-inputs
 test-azure-secret-inputs: ## Run Azure secret input tests in a temporary directory (requires Terraform 1.7+)
 	@set -eu; \
@@ -135,10 +152,28 @@ test-azure-secret-inputs: ## Run Azure secret input tests in a temporary directo
 	terraform -chdir="$$test_dir" init -backend=false -input=false; \
 	terraform -chdir="$$test_dir" test -no-color
 
+.PHONY: test-objectstorage-contract
+test-objectstorage-contract: ## Check Blob snapshots, probe parity, and Secret/consumer helper fixtures
+	@node --test ./.github/scripts/tests/test-objectstorage.js
+	@bash ./.github/scripts/tests/test-objectstorage-secret.sh
+	@bash ./.github/scripts/tests/test-objectstorage-consumer.sh
+
+.PHONY: test-objectstorage-inputs
+test-objectstorage-inputs: ## Check Blob Terraform in a temporary module without packaging provider files
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-objectstorage-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp -R Storage/objectStorage/recipes/kubernetes/terraform/. "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" fmt -check -recursive; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color
+
 .PHONY: test-postgresql-settings
 test-postgresql-settings: ## Check PostgreSQL settings, Azure snapshots, and SQL initialization (requires Radius Bicep and Node)
 	@node --test ./.github/scripts/tests/test-postgresql-settings.js
 	@bash ./.github/scripts/tests/test-postgresql-init.sh
+	@bash ./.github/scripts/tests/test-postgresql-features.sh
 
 .PHONY: test-postgresql-inputs
 test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provider (requires Terraform 1.7+)
@@ -148,6 +183,36 @@ test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provi
 	cp -R Data/postgreSqlDatabases/recipes/kubernetes/terraform/. "$$test_dir/"; \
 	terraform -chdir="$$test_dir" init -backend=false -input=false; \
 	terraform -chdir="$$test_dir" test -no-color
+
+.PHONY: test-sqlserver-inputs
+test-sqlserver-inputs: ## Test SQL Server in a temporary module (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-sqlserver-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp Data/sqlServerDatabases/recipes/kubernetes/terraform/main.tf Data/sqlServerDatabases/recipes/kubernetes/terraform/bootstrap.sh "$$test_dir/"; \
+	cp -R Data/sqlServerDatabases/recipes/kubernetes/terraform/tests "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color
+
+.PHONY: test-kafka-inputs
+test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out of Recipe archives (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-kafka-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp -R Messaging/kafka/recipes/kubernetes/terraform/. "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color -test-directory=contract-tests
+	@bash ./.github/scripts/tests/test-kafka-packaging.sh
+
+.PHONY: test-aws-recipe-checks-job
+test-aws-recipe-checks-job: ## Check that the AWS Recipe checks job needs every Recipe job and fails unless all succeed (requires yq and jq)
+	@bash ./.github/scripts/tests/test-aws-recipe-checks-job.sh
+
+.PHONY: test-bicepconfig
+test-bicepconfig: ## Run offline Bicep extension configuration tests
+	@./.github/scripts/tests/test-update-bicepconfig.sh
 
 .PHONY: update-env-recipe-pack
 update-env-recipe-pack: ## Update environment with recipe pack ID (requires RECIPE_PACK_NAME and optionally RESOURCE_GROUP and ENVIRONMENT)

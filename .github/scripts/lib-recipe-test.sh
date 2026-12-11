@@ -179,7 +179,12 @@ bare_failure = re.compile(
 )
 harmless_progress = re.compile(
     r"\s*(?:Location:\s*[a-z][a-z0-9-]*|Status:\s*(?:Running|Accepted|Succeeded)"
-    r"|WARNING: Radius type compatibility is not verified\.)\s*"
+    r"|WARNING: Radius type compatibility is not verified\."
+    r"|WARNING: The following experimental Bicep features have been enabled: OCI registry support\. "
+    r"Experimental features should be enabled for testing purposes only, as there are no guarantees "
+    r"about the quality or stability of these features\. Do not enable these settings for any production "
+    r"usage, or your production environment may be subject to breaking\."
+    r"|TraceId:\s*[0-9a-fA-F]{32})\s*"
 )
 line_start = 0
 for line in transcript.splitlines(keepends=True):
@@ -226,9 +231,11 @@ rtc_snapshot_azure_resource_ids() {
 rtc_test_azure_postgresql_app() (
     local test_file="$1" environment_path="$2" workspace_name="$3" kubernetes_namespace="$4"
     local size="${RTC_POSTGRES_TEST_SIZE:-S}" deadline="${RTC_POSTGRES_TEST_DEADLINE_EPOCH:-}"
-    local remaining status attempt test_harness script_dir
+    local remaining status attempt test_harness script_dir location="${AZURE_LOCATION:-}"
     case "$size" in S|M) ;; *) echo "Error: PostgreSQL test size must be S or M." >&2; return 1 ;; esac
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+    # shellcheck source=.github/scripts/lib-azure-postgres-test.sh
+    source "$script_dir/lib-azure-postgres-test.sh"
     # Keep Bicep configuration and relative file paths tied to the source.
     test_harness=$(mktemp "$(dirname "$test_file")/rtc-postgres-test-XXXXXX.bicep") || return 1
     trap 'rm -f -- "$test_harness"' EXIT
@@ -246,11 +253,23 @@ rtc_test_azure_postgresql_app() (
             echo "Error: PostgreSQL deployment deadline has expired." >&2
             return 1
         fi
+        if [[ -z "$location" ]]; then
+            local -a subscription_args=()
+            [[ -z "${AZURE_SUBSCRIPTION_ID:-}" ]] || subscription_args=(--subscription "$AZURE_SUBSCRIPTION_ID")
+            if [[ -z "${AZURE_RESOURCE_GROUP:-}" ]] ||
+                ! location=$(timeout --kill-after=5s 30s az group show --name "$AZURE_RESOURCE_GROUP" \
+                    "${subscription_args[@]}" --query location --output tsv); then
+                echo "Error: could not read the PostgreSQL deployment region." >&2
+                return 1
+            fi
+        fi
+        rtc_record_postgres_test_event mapped-deployment-request "$location" "$size" "$attempt" || return 1
         status=0
         RTC_POSTGRES_CAPACITY_RECOVERY=1 RTC_POSTGRES_TEST_DEADLINE_EPOCH="$deadline" \
             rtc_deploy_and_assert_test_app "$test_file" Radius.Data/postgreSqlDatabases \
                 "recipepacktest-pg-$size-$attempt" "$environment_path" "$workspace_name" "$kubernetes_namespace" \
                 --parameters "postgresSize=$size" || status=$?
+        rtc_record_postgres_test_event deployment-result "$location" "$size" "$attempt" "$status" || return 1
         if ((status == 0)); then return 0; fi
         if ((status != 42 || attempt == 2)); then
             echo "Error: PostgreSQL deployment failed (size $size, attempt $attempt, status $status)." >&2
@@ -521,18 +540,29 @@ rtc_delete_dapr_secret_reader() {
 rtc_assert_recipe_result() {
     local resource_type="$1" app_name="$2" workspace_name="$3"
     case "$resource_type" in
-        Radius.Data/mySqlDatabases)
+        Radius.Storage/objectStorage)
+            if [[ "${RTC_TEST_PLATFORM:-}" == kubernetes ]]; then
+                bash "$(dirname "${BASH_SOURCE[0]}")/../../Storage/objectStorage/test/verify-consumer.sh" \
+                    "${4:?Object storage assertion requires a Kubernetes namespace}" "$app_name"
+            fi
+            ;;
+        Radius.Data/mySqlDatabases|Radius.Data/redisCaches)
             local kubernetes_namespace="${4:-}"
+            local client_resource
+            case "$resource_type" in
+                Radius.Data/mySqlDatabases) client_resource=mysqlclient ;;
+                Radius.Data/redisCaches) client_resource=democontainer ;;
+            esac
             if [[ -z "$kubernetes_namespace" ]]; then
-                echo "Error: MySQL readiness assertion requires the environment Kubernetes namespace." >&2
+                echo "Error: $resource_type readiness assertion requires the environment Kubernetes namespace." >&2
                 return 1
             fi
-            # The direct-module client probe checks the actual server setting.
+            # Wait for the client probe, not just a successful resource deployment.
             if ! kubectl wait deployment \
                 -n "$kubernetes_namespace" \
-                -l "radapp.io/application=$app_name,radapp.io/resource=mysqlclient" \
+                -l "radapp.io/application=$app_name,radapp.io/resource=$client_resource" \
                 --for=condition=Available --timeout=180s; then
-                echo "Error: MySQL client readiness assertion failed." >&2
+                echo "Error: $resource_type client readiness assertion failed." >&2
                 return 1
             fi
             ;;
@@ -543,7 +573,25 @@ rtc_assert_recipe_result() {
             rtc_assert_containers_result "$app_name" "$workspace_name"
             ;;
         Radius.Data/postgreSqlDatabases)
-            rtc_assert_postgresql_result "$app_name" "$workspace_name"
+            rtc_assert_postgresql_result "$app_name" "$workspace_name" || return 1
+            if [[ "${RTC_POSTGRES_FEATURE_TESTS:-0}" == 1 ]]; then
+                local kubernetes_namespace="${4:-}" client_deployment script_dir
+                script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+                if [[ "${RTC_TEST_PLATFORM:-}" != azure || -z "$kubernetes_namespace" ]]; then
+                    echo "Error: Azure PostgreSQL feature checks require the environment Kubernetes namespace." >&2
+                    return 1
+                fi
+                local selector="radapp.io/application=$app_name,radapp.io/resource=democontainer"
+                if ! kubectl wait deployment -n "$kubernetes_namespace" -l "$selector" \
+                        --for=condition=Available --timeout=180s ||
+                    ! client_deployment=$(kubectl get deployment -n "$kubernetes_namespace" -l "$selector" -o json |
+                        jq -er '.items | if length == 1 then .[0].metadata.name else error("expected one PostgreSQL client") end'); then
+                    echo "Error: Azure PostgreSQL feature test client is not available." >&2
+                    return 1
+                fi
+                kubectl exec -i -n "$kubernetes_namespace" "deployment/$client_deployment" -- \
+                    sh -s -- azure true <"$script_dir/../../Data/postgreSqlDatabases/test/verify-features.sh"
+            fi
             ;;
         *)
             return 0
@@ -582,7 +630,7 @@ harmless_progress = re.compile(
     r"\s*(?:Location:\s*[a-z][a-z0-9-]*|Status:\s*(?:Running|Accepted|Succeeded)"
     r"|WARNING: Radius type compatibility is not verified\.)\s*"
 )
-harmless_quota_metadata = re.compile(r"TraceId: [0-9a-fA-F]{32}")
+harmless_cli_metadata = re.compile(r"\s*TraceId:\s+[0-9a-fA-F]{32}\s*")
 wrappers = {"DeploymentFailed", "RecipeDeploymentFailed", "ResourceDeploymentFailure", "ResourceOperationFailure"}
 reasons = []
 invalid = False
@@ -713,7 +761,7 @@ else:
     for line in "".join(residual).splitlines():
         if (bare_failure.search(line) and not (
             harmless_progress.fullmatch(line)
-            or (quota_only and harmless_quota_metadata.fullmatch(line))
+            or harmless_cli_metadata.fullmatch(line)
         )) or (
             failure_prefix.search(line) and failure_prefix.sub("", line).strip()
         ):
@@ -758,6 +806,7 @@ rtc_deploy_with_retry() (
     deploy_log=$(mktemp "${TMPDIR:-/tmp}/rtc-deploy-XXXXXX") || return 1
     trap 'rm -f "$deploy_log"' EXIT
     set -o pipefail
+    if [[ "${RTC_OPENAI_SINGLE_SUBMISSION:-false}" == true ]]; then max_attempts=1; fi
 
     while true; do
         if rad deploy "$@" 2>&1 | tee "$deploy_log"; then
@@ -841,6 +890,8 @@ rtc_collect_test_diagnostics() {
 rtc_deploy_and_assert_test_app_once() {
     local test_file="$1" resource_type="$2" app_name_prefix="$3" environment_path="$4" workspace_name="$5" kubernetes_namespace="$6"
     local app_name started locks_before="" inventory_locks="" deploy_status=0 azure_before="" azure_after=""
+    local openai_deployment_result=unknown
+    local openai_cleanup=false
     local step_remaining="" step_deadline="${RTC_AZURE_TEST_STEP_DEADLINE_EPOCH:-}" step_reserve=360
     local diagnostics_collected=0
     local -a params=() deploy_timeout=() cleanup_timeout=()
@@ -855,6 +906,11 @@ rtc_deploy_and_assert_test_app_once() {
     elif [[ "${RTC_ACI_QUOTA_RECOVERY:-0}" == 1 ]]; then
         # Parallel network deletes can need several 60-second dependency retries.
         step_reserve=660
+    fi
+    if [[ "${RTC_PURGE_OPENAI_ACCOUNTS:-false}" == true && "$resource_type" == Radius.AI/models ]]; then
+        openai_cleanup=true
+        # Preserve recording, diagnostics, and bounded teardown after deployment.
+        step_reserve=600
     fi
 
     if [[ "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" == 1 ||
@@ -919,6 +975,20 @@ rtc_deploy_and_assert_test_app_once() {
         echo "==> Detected 'password' parameter in test template, auto-generating value"
     fi
     params+=(--parameters "applicationName=$app_name")
+    if [[ "$resource_type" == Radius.AI/models ]]; then
+        params+=(--parameters modelName=gpt-4.1-mini --parameters modelVersion=2025-04-14)
+    fi
+    if [[ "$resource_type" == Radius.Data/postgreSqlDatabases &&
+        "${RTC_TEST_PLATFORM:-}" == azure && "${RTC_POSTGRES_FEATURE_TESTS:-0}" == 1 ]]; then
+        local script_dir feature_params
+        script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+        feature_params="$script_dir/../../Data/postgreSqlDatabases/test/azure-features.parameters.json"
+        if [[ ! -f "$feature_params" ]]; then
+            echo "Error: Missing Azure PostgreSQL feature parameter file: $feature_params" >&2
+            return 1
+        fi
+        params+=(--parameters "@$feature_params")
+    fi
 
     if [[ "${RTC_AZURE_LOCK_GUARD:-0}" == "1" ]]; then
         if ! locks_before=$(rtc_snapshot_azure_management_locks); then
@@ -955,6 +1025,23 @@ rtc_deploy_and_assert_test_app_once() {
             'source "$1"; shift; rtc_deploy_with_retry "$@"' \
             bash "${BASH_SOURCE[0]}")
     fi
+    if [[ "$openai_cleanup" == true ]]; then
+        if [[ -n "$step_remaining" ]] && ((step_remaining <= 100)); then
+            echo "Error: Azure test step budget cannot cover OpenAI prepare and cleanup; no request was submitted." >&2
+            return 1
+        fi
+        if ! timeout --kill-after=5s 90s bash "$(dirname "${BASH_SOURCE[0]}")/cleanup-openai-accounts.sh" true prepare; then
+            echo "Error: Could not mark OpenAI deployment outcome unknown before sending the request." >&2
+            return 1
+        fi
+        if [[ -n "$step_remaining" ]]; then
+            step_remaining=$((step_deadline - $(date +%s) - step_reserve))
+            if ((step_remaining <= 0)); then
+                echo "Error: Azure test step deadline elapsed during OpenAI prepare; retaining pending state for review." >&2
+                return 1
+            fi
+        fi
+    fi
     if [[ -n "$step_remaining" ]]; then
         if [[ "$resource_type" == Radius.Compute/containers ]] && ((step_remaining > 900)); then
             step_remaining=900
@@ -968,9 +1055,11 @@ rtc_deploy_and_assert_test_app_once() {
             'source "$1"; shift; rtc_deploy_with_retry "$@"' \
             bash "${BASH_SOURCE[0]}")
     fi
-    if RTC_TEST_DIAGNOSTIC_APP="$app_name" RTC_TEST_DIAGNOSTIC_STARTED="$started" \
+    if RTC_OPENAI_SINGLE_SUBMISSION="$openai_cleanup" \
+        RTC_TEST_DIAGNOSTIC_APP="$app_name" RTC_TEST_DIAGNOSTIC_STARTED="$started" \
         "${deploy_command[@]}" "$test_file" --application "$app_name" --workspace "$workspace_name" -e "$environment_path" "${params[@]}" "$@"; then
         echo "==> Test deployment successful"
+        openai_deployment_result=completed
 
         local assertion_remaining="" assertion_status=0
         local -a assertion_command=(rtc_assert_recipe_result)
@@ -1020,6 +1109,14 @@ rtc_deploy_and_assert_test_app_once() {
         diagnostics_collected=1
     fi
 
+    if [[ "$openai_cleanup" == true ]]; then
+        if ! timeout --kill-after=5s 90s bash "$(dirname "${BASH_SOURCE[0]}")/cleanup-openai-accounts.sh" \
+            true record "$openai_deployment_result"; then
+            echo "Error: OpenAI account identities were not saved; retaining the application for owned cleanup." >&2
+            return 1
+        fi
+    fi
+
     if [[ "${RTC_AZURE_LOCK_GUARD:-0}" == "1" ]]; then
         if ! inventory_locks=$(rtc_snapshot_application_azure_lock_inventory "$app_name" "$workspace_name"); then
             echo "Error: Continuing with bounded Radius application deletion without lock ownership data." >&2
@@ -1045,7 +1142,11 @@ rtc_deploy_and_assert_test_app_once() {
 
     echo "==> Cleaning up test application"
     local cleanup_status=0
-    if ! ${cleanup_timeout[@]+"${cleanup_timeout[@]}"} rad app delete "$app_name" --workspace "$workspace_name" --yes; then
+    local -a delete_args=()
+    if [[ "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" == 1 && "$deploy_status" == 42 ]]; then
+        delete_args+=(--force)
+    fi
+    if ! ${cleanup_timeout[@]+"${cleanup_timeout[@]}"} rad app delete "$app_name" --workspace "$workspace_name" --yes "${delete_args[@]}"; then
         cleanup_status=1
         if [[ "$deploy_status" == 0 ]]; then
             rtc_collect_test_diagnostics "$resource_type" "$app_name" "$started" ||
@@ -1067,10 +1168,23 @@ rtc_deploy_and_assert_test_app_once() {
         return 1
     fi
     if [[ "${RTC_POSTGRES_CAPACITY_RECOVERY:-0}" == 1 || "${RTC_ACI_QUOTA_RECOVERY:-0}" == 1 ]]; then
-        if ! azure_after=$(rtc_snapshot_azure_resource_ids) ||
-            [[ -n "$(comm -13 <(printf '%s\n' "$azure_before" | sed '/^$/d') \
-                <(printf '%s\n' "$azure_after" | sed '/^$/d'))" ]]; then
+        local deletion_attempt pending_ids
+        for deletion_attempt in {1..6}; do
+            if ! azure_after=$(rtc_snapshot_azure_resource_ids); then
+                echo "Error: Could not verify Azure resource deletion; capacity recovery is blocked." >&2
+                return 1
+            fi
+            pending_ids=$(comm -13 <(printf '%s\n' "$azure_before" | sed '/^$/d') \
+                <(printf '%s\n' "$azure_after" | sed '/^$/d')) || return 1
+            [[ -n "$pending_ids" ]] || break
+            if ((deletion_attempt < 6)); then
+                echo "==> Waiting for Azure resource deletion to appear in the inventory ($deletion_attempt/6)."
+                sleep 10 || return 1
+            fi
+        done
+        if [[ -n "$pending_ids" ]]; then
             echo "Error: Azure resource deletion was not confirmed; capacity recovery is blocked." >&2
+            printf '%s\n' "$pending_ids" >&2
             return 1
         fi
     fi

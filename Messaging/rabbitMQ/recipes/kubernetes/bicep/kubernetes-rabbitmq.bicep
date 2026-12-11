@@ -18,7 +18,7 @@ param generatedPassword string = newGuid()
 var resourceName = context.resource.name
 // A unique per-resource name so two rabbitMQ resources that share a display name
 // (or the same name across recreates) never collide on their Kubernetes objects.
-var uniqueName = '${resourceName}-${uniqueString(context.resource.id)}'
+var uniqueName = '${take(resourceName, 49)}-${uniqueString(context.resource.id)}'
 var applicationName = context.application != null ? context.application.name : ''
 var environmentName = context.environment != null ? context.environment.name : ''
 var resourceGroupName = split(context.resource.id, '/')[5]
@@ -50,6 +50,24 @@ var credentialsSecretName = usesSuppliedPassword ? last(split(passwordSecretId, 
 // rather than relying on a client to declare it first.
 var queue = context.resource.properties.?queue ?? 'jobs'
 
+// Serialize user input as JSON, not shell text. The init container fills only the
+// empty password_hash field with RabbitMQ's base64-encoded password hash.
+var definitions = {
+  users: [
+    {
+      name: username
+      password_hash: ''
+      hashing_algorithm: 'rabbit_password_hashing_sha256'
+      tags: ['administrator']
+    }
+  ]
+  vhosts: [{ name: '/' }]
+  permissions: [{ user: username, vhost: '/', configure: '.*', write: '.*', read: '.*' }]
+  queues: [{ name: queue, vhost: '/', durable: true, auto_delete: false, arguments: {} }]
+  exchanges: []
+  bindings: []
+}
+
 var labels = {
   'radapp.io/resource':       resourceName
   'radapp.io/application':    applicationName
@@ -74,8 +92,9 @@ resource fallbackCredentials 'core/Secret@v1' = if (!usesSuppliedPassword) {
 //
 // Point the broker at a definitions file (written by the init container below) so it
 // imports the vhost, user, permissions, and the pre-provisioned queue on boot. The
-// file lives in a shared emptyDir; this ConfigMap only carries the small conf.d
-// snippet that enables the import.
+// hashed file lives in a shared emptyDir. This ConfigMap holds the conf.d import
+// snippet and the bootstrap JSON with an empty password_hash. The init container
+// reads the password from a Secret and writes the filled JSON only to emptyDir.
 //////////////////////////////////////////
 
 resource brokerConfig 'core/ConfigMap@v1' = {
@@ -85,6 +104,7 @@ resource brokerConfig 'core/ConfigMap@v1' = {
     labels: labels
   }
   data: {
+    'definitions.json': string(definitions)
     '20-definitions.conf': join([
       'definitions.import_backend = local_filesystem'
       'definitions.local.path = /etc/rabbitmq/definitions/definitions.json'
@@ -117,11 +137,13 @@ resource rabbitmq 'apps/Deployment@v1' = {
     template: {
       metadata: {
         labels: labels
-        annotations: !usesSuppliedPassword ? {
+        annotations: union({
+          'radapp.io/definitions-hash': uniqueString(string(definitions))
+        }, !usesSuppliedPassword ? {
           // A new generated password changes the Pod template so the broker restarts
           // and reads the updated Secret during deployment.
           'radapp.io/generated-password-hash': uniqueString(generatedPassword)
-        } : {}
+        } : {})
       }
       spec: {
         // Generate the broker definitions file (vhost, user, permissions, and the
@@ -136,13 +158,10 @@ resource rabbitmq 'apps/Deployment@v1' = {
             command: [
               'sh'
               '-c'
-              'set -eu\nHASH=$(rabbitmqctl hash_password "$RABBITMQ_PASSWORD" | tail -n1 | tr -d \'[:space:]\')\nprintf \'{"users":[{"name":"%s","password_hash":"%s","hashing_algorithm":"rabbit_password_hashing_sha256","tags":["administrator"]}],"vhosts":[{"name":"/"}],"permissions":[{"user":"%s","vhost":"/","configure":".*","write":".*","read":".*"}],"queues":[{"name":"%s","vhost":"/","durable":true,"auto_delete":false,"arguments":{}}],"exchanges":[],"bindings":[]}\\n\' "$RABBITMQ_USER" "$HASH" "$RABBITMQ_USER" "$RABBITMQ_QUEUE" > /etc/rabbitmq/definitions/definitions.json'
+              // Escape dollars for kubelet before the shell expands them.
+              replace('set -eu\nRAW_HASH=$(rabbitmqctl hash_password "$RABBITMQ_PASSWORD")\nHASH=$(printf \'%s\\n\' "$RAW_HASH" | tail -n1 | tr -d \'[:space:]\')\ntest -n "$HASH"\nsed "s|\\"password_hash\\":\\"\\"|\\"password_hash\\":\\"$HASH\\"|" /etc/rabbitmq/bootstrap/definitions.json > /etc/rabbitmq/definitions/definitions.json', '$', '$$')
             ]
             env: [
-              {
-                name: 'RABBITMQ_USER'
-                value: username
-              }
               {
                 // Sourced from either the supplied or Recipe-created Kubernetes
                 // Secret — never a literal value in the pod spec.
@@ -154,12 +173,13 @@ resource rabbitmq 'apps/Deployment@v1' = {
                   }
                 }
               }
-              {
-                name: 'RABBITMQ_QUEUE'
-                value: queue
-              }
             ]
             volumeMounts: [
+              {
+                name: 'config'
+                mountPath: '/etc/rabbitmq/bootstrap'
+                readOnly: true
+              }
               {
                 name: 'definitions'
                 mountPath: '/etc/rabbitmq/definitions'
@@ -179,6 +199,14 @@ resource rabbitmq 'apps/Deployment@v1' = {
                 containerPort: port
               }
             ]
+            readinessProbe: {
+              exec: {
+                command: ['rabbitmq-diagnostics', '-q', 'check_running']
+              }
+              initialDelaySeconds: 10
+              periodSeconds: 10
+              timeoutSeconds: 5
+            }
             volumeMounts: [
               {
                 name: 'definitions'
@@ -229,6 +257,8 @@ resource svc 'core/Service@v1' = {
     type: 'ClusterIP'
     selector: {
       'radapp.io/resource': resourceName
+      'radapp.io/resource-type': labels['radapp.io/resource-type']
+      'radapp.io/resource-group': resourceGroupName
     }
     ports: [
       {
