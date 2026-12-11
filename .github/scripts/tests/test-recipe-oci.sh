@@ -57,13 +57,20 @@ resolve)
     ;;
 repo)
     [[ "${2:-} ${4:-} ${5:-}" == "tags --format json" ]] || error "Expected native ORAS --format json"
-    if message="$(jq -er '.list_error // empty' "$state")"; then
+    if message="$(jq -er --arg repo "$3" '.list_errors[$repo] // .list_error // empty' "$state")"; then
         error "$message"
     fi
     if jq -e '.invalid_list == true' "$state" >/dev/null; then
         echo '{}'
     else
-        jq --arg prefix "$3:" '{tags: [.tags | keys[] | select(startswith($prefix)) | ltrimstr($prefix)]}' "$state"
+        listing="$(jq --arg prefix "$3:" '{tags: [.tags | keys[] | select(startswith($prefix)) | ltrimstr($prefix)]}' "$state")"
+        # The registry rejects a repository that has never been pushed.
+        jq -e '.tags != []' <<<"$listing" >/dev/null || error "Error response from registry: name unknown: $3"
+        echo "$listing"
+    fi
+    # Another writer (a stable promotion) creates latest right after this listing.
+    if digest="$(jq -er --arg repo "$3" '.latest_after_list[$repo] // empty' "$state")"; then
+        write_tag "$3:latest" "$digest"
     fi
     ;;
 tag)
@@ -393,6 +400,103 @@ for conflict in source version missing denied; do
     esac
     run_helper tag-version "$SOURCE" 0.62.1 "$SUBJECTS"
     [[ "$STATUS" != 0 ]] || fail "accepted conflicting or unavailable pin/version"
+    no_writes
+done
+
+# A pack release creates latest only for images that never had one, from the
+# release commit's SHA tag, and checks every image before the first write.
+bootstrap() { run_helper bootstrap-latest "$@" "$SOURCE" "$REPOSITORY" "$other"; }
+other_is() {
+    [[ "$(jq -r --arg ref "$other:$1" '.tags[$ref]' "$REGISTRY_STATE")" == "$2" ]] ||
+        fail "unexpected digest for $other:$1"
+}
+seed_sources() {
+    seed "$SOURCE" "$DIGEST"
+    seed edge "$NEWER"
+    change --arg k "$other:$SOURCE" --arg d "$OLDER" ".tags[\$k] = \$d"
+}
+
+new_case bootstrap_first_release
+seed_sources
+change --arg k "$other:latest" --arg d "$NEWER" ".tags[\$k] = \$d"
+bootstrap
+success
+tag_is latest "$DIGEST"
+other_is latest "$NEWER"
+[[ "$(tag_writes)" == 1 ]] || fail "expected one latest write"
+[[ "$STDOUT" == *"created       $REPOSITORY:latest -> $SOURCE ($DIGEST)"* &&
+    "$STDOUT" == *"keep          $other:latest (already exists)"* ]] || fail "unexpected report: $STDOUT"
+bootstrap
+success
+[[ "$(tag_writes)" == 1 ]] || fail "rerun wrote again"
+
+new_case bootstrap_dry_run
+seed_sources
+bootstrap --dry-run
+success
+no_writes
+[[ "$STDOUT" == *"would create  $REPOSITORY:latest -> $SOURCE ($DIGEST)"* &&
+    "$STDOUT" == *"would create  $other:latest -> $SOURCE ($OLDER)"* ]] || fail "unexpected report: $STDOUT"
+
+new_case bootstrap_listing_failure
+seed_sources
+change --arg k "$other" ".list_errors[\$k] = \"HTTP 503 service unavailable\""
+bootstrap
+failure "Could not list tags for $other. No latest tags were created."
+no_writes
+
+new_case bootstrap_malformed_listing
+seed_sources
+change '.invalid_list = true'
+bootstrap
+failure "Invalid registry tag listing"
+no_writes
+
+new_case bootstrap_missing_source
+seed "$SOURCE" "$DIGEST"
+change --arg k "$other:edge" --arg d "$OLDER" ".tags[\$k] = \$d"
+bootstrap
+failure "$other:$SOURCE does not exist. Publish Bicep Recipes tags every main commit"
+no_writes
+
+new_case bootstrap_unknown_repository
+seed "$SOURCE" "$DIGEST"
+bootstrap
+failure "Could not list tags for $other. No latest tags were created."
+no_writes
+
+new_case bootstrap_unresolvable_source
+seed_sources
+change --arg k "$other:$SOURCE" ".resolve_errors[\$k] = \"HTTP 403 forbidden\""
+bootstrap
+failure "Could not resolve $other:$SOURCE. No latest tags were created."
+no_writes
+
+new_case bootstrap_concurrent_latest
+seed_sources
+change --arg k "$REPOSITORY" --arg d "$NEWER" ".latest_after_list[\$k] = \$d"
+bootstrap
+failure "conflicting digest"
+tag_is latest "$NEWER"
+no_writes
+
+new_case bootstrap_lost_response
+seed_sources
+change '.tag_fault = "after"'
+bootstrap
+success
+tag_is latest "$DIGEST"
+other_is latest "$OLDER"
+
+for invalid in short-sha foreign-image no-images; do
+    new_case "bootstrap_${invalid}"
+    seed_sources
+    case "$invalid" in
+    short-sha) run_helper bootstrap-latest "${SOURCE:0:12}" "$REPOSITORY" ;;
+    foreign-image) run_helper bootstrap-latest "$SOURCE" ghcr.io/example/recipes/demo ;;
+    no-images) run_helper bootstrap-latest --dry-run "$SOURCE" ;;
+    esac
+    [[ "$STATUS" != 0 ]] || fail "accepted invalid bootstrap input"
     no_writes
 done
 

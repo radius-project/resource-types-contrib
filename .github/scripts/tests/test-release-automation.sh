@@ -24,6 +24,8 @@ VERSION_SCRIPT="${REPO_ROOT}/.github/scripts/release/next-version.sh"
 CHANGES_SCRIPT="${REPO_ROOT}/.github/scripts/release/detect-changes.sh"
 BUNDLE_SCRIPT="${REPO_ROOT}/.github/scripts/release/build-recipe-pack-bundle.sh"
 SOURCES_SCRIPT="${REPO_ROOT}/.github/scripts/release/verify-recipe-pack-sources.sh"
+BOOTSTRAP_SCRIPT="${REPO_ROOT}/.github/scripts/release/bootstrap-recipe-pack-latest.sh"
+PACK_WORKFLOW="${REPO_ROOT}/.github/workflows/release-recipe-pack.yaml"
 TAGS_SCRIPT="${REPO_ROOT}/.github/scripts/resolve-recipe-tags.sh"
 PUBLISH_SCRIPT="${REPO_ROOT}/.github/scripts/publish-bicep-recipe.sh"
 RC_SOURCES_SCRIPT="${REPO_ROOT}/.github/scripts/release/prepare-release-candidate-sources.sh"
@@ -434,9 +436,9 @@ EOF
     # Monitoring may tolerate edge-only sources, but not a source missing both tags.
     assert_eq "6" "$(wc -l <"$checked" | tr -d ' ')" "checked OCI Recipe source count"
     grep -q 'user-override' "$checked" && fail "non-OCI source value was checked"
-    grep -q 'https://github.com/radius-project/resource-types-contrib/issues/572' \
+    grep -q 'Release Recipe Pack creates :latest only for in-repo Recipe images that have never had one' \
         "$TEST_ROOT/strict-sources.err" ||
-        fail "strict failure does not link to the tracked first-publication fix"
+        fail "strict failure does not explain which :latest tags a release creates"
 
     sed -i.bak '/missing:latest/d' "$repo/recipe-packs/widgets/widgets.bicep"
     rm -f "$repo/recipe-packs/widgets/widgets.bicep.bak"
@@ -470,6 +472,188 @@ EOF
     if grep -q 'transient:edge' "$checked"; then
         fail "registry error incorrectly triggered edge fallback"
     fi
+}
+
+# A pack release creates `latest` only for in-repo images it references as
+# `:latest`; a dry run reports them, and its source check accepts them through
+# the SHA tag the release would use. Registry semantics are in test-recipe-oci.sh.
+test_recipe_pack_latest_bootstrap() {
+    local repo="$TEST_ROOT/latest-bootstrap" bin="$TEST_ROOT/latest-bootstrap-bin"
+    local log="$TEST_ROOT/latest-bootstrap.log" summary="$TEST_ROOT/latest-bootstrap.md"
+    local checker="$TEST_ROOT/planned-check.sh" sha="0123456789abcdef0123456789abcdef01234567"
+    local want_repos
+    create_recipe_pack_repo "$repo" "widgets"
+    cat >"$repo/recipe-packs/widgets/widgets.bicep" <<'EOF'
+extension radius
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'widgets'
+  properties: {
+    recipes: {
+      'Radius.Compute/containers': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/containers:latest'
+      }
+      'Radius.AI/models': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/aws-eks-recipes/models:latest'
+      }
+      'Radius.Data/redisCaches': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/rediscaches:0.1.0'
+      }
+      'Radius.Data/mySqlDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/example/recipes/mysql:latest'
+      }
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'bicep'
+        source: 'mcr.microsoft.com/bicep/avm/res/sql/server:0.21.4'
+      }
+    }
+  }
+}
+EOF
+    cat >"$repo/recipe-packs/widgets/extra.bicep" <<'EOF'
+      'Radius.Compute/containers': {
+        source: 'ghcr.io/radius-project/kube-recipes/containers:latest'
+      }
+EOF
+    mkdir -p "$bin"
+    cat >"$bin/oras" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+echo "$*" >>"$ORAS_LOG"
+case "$1" in
+repo)
+    if [[ -n "${ORAS_FAIL_LISTING:-}" && "$3" == *"/$ORAS_FAIL_LISTING" ]]; then
+        echo "Error: HTTP 503 service unavailable" >&2
+        exit 1
+    fi
+    echo '{"tags":["edge"]}'
+    ;;
+resolve)
+    if [[ "$2" == *:latest ]] && ! grep -q "^tag ${2%:latest}@" "$ORAS_LOG"; then
+        echo "$2: not found" >&2
+        exit 1
+    fi
+    printf 'sha256:%s\n' "$(printf 'b%.0s' {1..64})"
+    ;;
+tag) ;;
+*) exit 1 ;;
+esac
+EOF
+    chmod +x "$bin/oras"
+    want_repos=$'ghcr.io/radius-project/aws-eks-recipes/models\nghcr.io/radius-project/kube-recipes/containers'
+
+    : >"$log"
+    : >"$summary"
+    PATH="$bin:$PATH" ORAS_LOG="$log" REPO_ROOT="$repo" RECIPE_PACK=widgets SOURCE_SHA="$sha" \
+        DRY_RUN=true GITHUB_STEP_SUMMARY="$summary" bash "$BOOTSTRAP_SCRIPT" 2>"$TEST_ROOT/bootstrap.err" ||
+        fail "dry-run bootstrap failed: $(cat "$TEST_ROOT/bootstrap.err")"
+    assert_eq "$want_repos" "$(sed -n 's/^repo tags \([^ ]*\) .*/\1/p' "$log")" "bootstrap image selection"
+    if grep -q '^tag ' "$log"; then
+        fail "dry-run bootstrap wrote a tag"
+    fi
+    grep -Fq "* would create \`ghcr.io/radius-project/kube-recipes/containers:latest\`" "$summary" ||
+        fail "dry-run summary did not list the planned tag"
+
+    : >"$log"
+    : >"$summary"
+    PATH="$bin:$PATH" ORAS_LOG="$log" REPO_ROOT="$repo" RECIPE_PACK=widgets SOURCE_SHA="$sha" \
+        GITHUB_STEP_SUMMARY="$summary" bash "$BOOTSTRAP_SCRIPT" 2>/dev/null ||
+        fail "bootstrap failed"
+    assert_eq "$want_repos" "$(sed -n 's/^tag \([^@]*\)@sha256:[0-9a-f]* latest$/\1/p' "$log")" \
+        "bootstrap latest writes"
+    grep -Fq "* created \`ghcr.io/radius-project/aws-eks-recipes/models:latest\`" "$summary" ||
+        fail "summary did not list the created tag"
+
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets bash "$BOOTSTRAP_SCRIPT" >/dev/null 2>&1; then
+        fail "bootstrap ran without a source commit"
+    fi
+
+    # A registry failure fails the step and says so in the summary.
+    : >"$log"
+    : >"$summary"
+    if PATH="$bin:$PATH" ORAS_LOG="$log" ORAS_FAIL_LISTING=containers REPO_ROOT="$repo" RECIPE_PACK=widgets \
+        SOURCE_SHA="$sha" GITHUB_STEP_SUMMARY="$summary" bash "$BOOTSTRAP_SCRIPT" >/dev/null 2>&1; then
+        fail "bootstrap passed after a failed tag listing"
+    fi
+    grep -q "^Failed; see the step log. Rerun this workflow run" "$summary" || fail "summary did not report the failure"
+    if grep -q '^tag ' "$log"; then
+        fail "bootstrap wrote a tag after a failed tag listing"
+    fi
+
+    # The source check stays strict unless a dry run names the planned commit.
+    cat >"$checker" <<EOF
+#!/bin/bash
+case "\$1" in
+    *:latest) exit 10 ;;
+    *containers:$sha) exit 10 ;;
+esac
+EOF
+    chmod +x "$checker"
+    sed -i.bak '/example\/recipes\/mysql/d' "$repo/recipe-packs/widgets/widgets.bicep"
+    rm -f "$repo/recipe-packs/widgets/widgets.bicep.bak" "$repo/recipe-packs/widgets/extra.bicep"
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "source check accepted a missing :latest without a planned commit"
+    fi
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" PLANNED_LATEST_SHA="$sha" \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>"$TEST_ROOT/planned.err"; then
+        fail "source check accepted a planned :latest whose SHA tag is missing"
+    fi
+    grep -q '^MISSING  ghcr.io/radius-project/kube-recipes/containers:latest' "$TEST_ROOT/planned.err" ||
+        fail "planned :latest with a missing SHA tag was not reported as missing"
+
+    cat >"$checker" <<'EOF'
+#!/bin/bash
+[[ "$1" != *:latest ]] || exit 10
+EOF
+    REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" PLANNED_LATEST_SHA="$sha" \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>"$TEST_ROOT/planned.err" ||
+        fail "dry-run source check rejected planned :latest sources: $(cat "$TEST_ROOT/planned.err")"
+    grep -Fq "PLANNED  ghcr.io/radius-project/aws-eks-recipes/models:latest (a release would create latest from $sha)" \
+        "$TEST_ROOT/planned.err" || fail "planned :latest source was not reported"
+    grep -Fxq "2 more have no latest yet; a release would create it from $sha." "$TEST_ROOT/planned.err" ||
+        fail "summary did not count planned sources"
+
+    printf '%s\n' "      source: 'ghcr.io/example/recipes/mysql:latest'" >>"$repo/recipe-packs/widgets/widgets.bicep"
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" PLANNED_LATEST_SHA="$sha" \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "dry-run source check accepted a missing :latest the release does not create"
+    fi
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD="$checker" PLANNED_LATEST_SHA=main \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "source check accepted a planned commit that is not a full SHA"
+    fi
+
+    printf '%s\n' "source: 'mcr.microsoft.com/bicep/avm/res/sql/server:0.21.4'" \
+        >"$repo/recipe-packs/widgets/widgets.bicep"
+    : >"$log"
+    PATH="$bin:$PATH" ORAS_LOG="$log" REPO_ROOT="$repo" RECIPE_PACK=widgets SOURCE_SHA="$sha" \
+        bash "$BOOTSTRAP_SCRIPT" 2>/dev/null || fail "bootstrap failed for a pack without in-repo :latest sources"
+    [[ ! -s "$log" ]] || fail "bootstrap called the registry for a pack without in-repo :latest sources"
+
+    # The release needs the bootstrap job, which shares the lock of the only
+    # other latest writer (publish-bicep-recipes.yaml). Only a dry run plans.
+    assert_eq "bootstrap-latest" "$(yq -r '.jobs.release.needs[] | select(. == "bootstrap-latest")' "$PACK_WORKFLOW")" \
+        "release job dependency on the latest bootstrap"
+    # shellcheck disable=SC2016 # Literal workflow expression.
+    assert_eq '${{ inputs.dry_run && format('"'release-recipe-pack-dry-run-{0}'"', github.run_id) || '"'publish-bicep-recipes'"' }} max' \
+        "$(yq -r '.jobs.bootstrap-latest.concurrency | .group + " " + .queue' "$PACK_WORKFLOW")" \
+        "latest bootstrap concurrency"
+    assert_eq "./.github/scripts/release/next-version.sh" \
+        "$(yq -r '.jobs.bootstrap-latest.steps[] | select(.run) | .run' "$PACK_WORKFLOW" | head -n1)" \
+        "release version check before the latest bootstrap"
+    assert_eq "publish-bicep-recipes max" "$(yq -r '.concurrency | .group + " " + .queue' "$PUBLISH_WORKFLOW")" \
+        "publish-bicep-recipes concurrency"
+    assert_eq "./.github/scripts/release/bootstrap-recipe-pack-latest.sh" \
+        "$(yq -r '.jobs.bootstrap-latest.steps[] | select(.run) | .run' "$PACK_WORKFLOW" | tail -n1)" "latest bootstrap step"
+    assert_eq "null" "$(yq -r '.jobs.release.permissions.packages' "$PACK_WORKFLOW")" "release job package permission"
+    # shellcheck disable=SC2016 # Literal workflow expression.
+    assert_eq '${{ inputs.dry_run && github.sha || '"''"' }}' \
+        "$(yq -r '.jobs.release.steps[] | select(.name == "Verify Recipe sources resolve") | .env.PLANNED_LATEST_SHA' "$PACK_WORKFLOW")" \
+        "only a dry run may relax the release source check"
 }
 
 test_recipe_pack_release_is_synced() {
@@ -790,6 +974,7 @@ test_prerelease_labels
 test_recipe_pack_versioning
 test_recipe_pack_bundle
 test_recipe_pack_sources_must_resolve
+test_recipe_pack_latest_bootstrap
 test_recipe_pack_release_is_synced
 test_repo_wide_release_covers_all_units
 test_release_change_detection

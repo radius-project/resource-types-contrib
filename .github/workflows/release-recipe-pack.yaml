@@ -9,6 +9,11 @@ name: Release Recipe Pack
 #   tag:     recipe-pack/<pack>/v<major>.<minor>.<patch>[-<prerelease>]
 #   asset:   recipe-pack-<pack>-v<version>.tar.gz  (+ checksums.txt)
 #
+# Before its Recipe source check, the release creates `latest` for in-repo
+# Recipe images the pack references as `:latest` but that have never had one,
+# from this commit's SHA tag (bootstrap-recipe-pack-latest.sh). It never moves
+# an existing `latest`; stable Radius publication keeps promoting it.
+#
 # Every published release artifact gets a signed SLSA build provenance
 # attestation (actions/attest-build-provenance), verifiable with
 #   gh attestation verify <asset> --repo radius-project/resource-types-contrib
@@ -24,8 +29,8 @@ name: Release Recipe Pack
 # pack's own latest stable release tag and looks only at that pack's directory --
 # unrelated churn elsewhere in the monorepo never bumps its version. When nothing
 # changed, no tag or release is created; `force` overrides that for a deliberate
-# re-cut. A `dry_run` publishes nothing, so it previews the version and the
-# bundle either way.
+# re-cut. A `dry_run` publishes nothing, so it previews the version, the
+# bundle, and the `latest` tags it would create either way.
 #
 # Downstream: publishing a stable release fires `notify-radius.yaml` on
 # `release: released`, which dispatches the pack pin (this tag) to
@@ -159,18 +164,77 @@ jobs:
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
-  release:
-    name: Release recipe pack ${{ inputs.recipe_pack }}
+  bootstrap-latest:
+    name: Create latest for first-release Recipe images
     needs: check
     # A dry run publishes nothing, so the change gate does not apply to it --
     # previewing the version and the bundle must never require `force`. Only a
-    # real release is gated on there being something to release.
+    # real release is gated on there being something to release. The release
+    # job needs this one, so this gate covers both.
     if: >-
       github.repository == 'radius-project/resource-types-contrib' &&
       (
         inputs.dry_run ||
         (github.ref == 'refs/heads/main' && needs.check.outputs.should_release == 'true')
       )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # publish-bicep-recipes.yaml promotes `latest` under this group. A registry
+    # can't make a tag write conditional on the tag being absent, so every
+    # automated `latest` writer takes the same lock. `queue: max` matches that
+    # workflow, so neither side cancels the other's pending runs. A dry run
+    # writes nothing, so it doesn't wait for the lock.
+    concurrency:
+      group: ${{ inputs.dry_run && format('release-recipe-pack-dry-run-{0}', github.run_id) || 'publish-bicep-recipes' }}
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history and tags so the version check below resolves.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Check the release version
+        # Fail on an invalid prerelease label or an existing release tag before
+        # writing to the registry. The release job resolves the same version.
+        env:
+          RECIPE_PACK: ${{ inputs.recipe_pack }}
+          BUMP: ${{ inputs.bump }}
+          PRERELEASE_LABEL: ${{ inputs.prerelease_label }}
+        run: ./.github/scripts/release/next-version.sh
+
+      - name: Install ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: 1.3.4
+
+      - name: Log in to GHCR
+        if: ${{ !inputs.dry_run }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create latest for first-release Recipe images
+        # The pack references in-repo images as `:latest`, which a stable
+        # Radius release normally promotes after the pack is released. Point
+        # `latest` at this commit's SHA tag only for images that have never had
+        # one; an existing `latest` is never moved.
+        env:
+          RECIPE_PACK: ${{ inputs.recipe_pack }}
+          SOURCE_SHA: ${{ github.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: ./.github/scripts/release/bootstrap-recipe-pack-latest.sh
+
+  release:
+    name: Release recipe pack ${{ inputs.recipe_pack }}
+    needs: [check, bootstrap-latest]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -200,9 +264,11 @@ jobs:
         # Registering a pack only records its Recipe source strings; Radius
         # pulls them when a resource is deployed. Keep this check strict:
         # monitoring may tolerate edge-only sources, but the released pack
-        # retains its authored `:latest` references.
+        # retains its authored `:latest` references. A dry run creates no
+        # `latest`, so it checks the SHA tag the release would use instead.
         env:
           RECIPE_PACK: ${{ inputs.recipe_pack }}
+          PLANNED_LATEST_SHA: ${{ inputs.dry_run && github.sha || '' }}
         run: ./.github/scripts/release/verify-recipe-pack-sources.sh
 
       - name: Build recipe pack bundle

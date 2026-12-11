@@ -171,6 +171,25 @@ rtc_is_valid_prerelease() {
     return 0
 }
 
+# Print the unique OCI Recipe sources a recipe pack references, one per line.
+# Only literal `source: '<registry>/<repository>:<tag>'` (or `@<digest>`)
+# values in the pack's top-level Bicep templates count; interpolated values and
+# non-OCI strings are skipped.
+rtc_recipe_pack_oci_sources() {
+    local pack_dir reference
+    pack_dir="$RTC_REPO_ROOT/$(rtc_recipe_pack_dir "$1")"
+    reference='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
+    find "$pack_dir" -mindepth 1 -maxdepth 1 -type f -name '*.bicep' -print0 |
+        xargs -0 sed -nE "s/^[[:space:]]*source:[[:space:]]*'([^']+)'.*/\1/p" |
+        { grep -E "$reference" || true; } | sort -u
+}
+
+# True when <repository> is a Recipe image this repository publishes
+# (publish-bicep-recipes.yaml), e.g. ghcr.io/radius-project/kube-recipes/redis.
+rtc_is_repo_recipe_image() {
+    [[ "$1" =~ ^ghcr\.io/radius-project/[a-z0-9-]+-recipes/[a-z0-9]+(-[a-z0-9]+)*$ ]]
+}
+
 # Write a `key=value` step output when running under GitHub Actions; a no-op
 # locally so the same scripts work in both places.
 rtc_emit() {

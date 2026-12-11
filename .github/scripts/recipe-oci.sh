@@ -1,6 +1,8 @@
 #!/bin/bash
 
 # Verify recipe content against a fresh build; promote aliases by digest.
+# bootstrap-latest is the one non-promotion writer of `latest`: Release Recipe
+# Pack uses it for in-repo images that have never had a `latest` tag.
 set -euo pipefail
 
 readonly STABLE_VERSION='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
@@ -154,6 +156,54 @@ promote() {
     done <"$subjects"
 }
 
+bootstrap_latest() {
+    local dry_run=false source repository tags digest status
+    local -a planned=()
+    if [[ "${1:-}" == --dry-run ]]; then
+        dry_run=true
+        shift
+    fi
+    source="${1:-}"
+    shift || true
+    [[ "$source" =~ ^[0-9a-f]{40}$ ]] || fail "A full source commit SHA is required."
+    (($# > 0)) || fail "At least one recipe repository is required."
+
+    # Decide for every image before the first write, so a failed listing or a
+    # missing source tag leaves every image as it was. Only a successful
+    # listing without `latest` allows a write.
+    for repository in "$@"; do
+        [[ "$repository" =~ ^ghcr\.io/radius-project/[a-z0-9-]+-recipes/[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+            fail "Not a repository Recipe image: $repository"
+        tags="$(oras repo tags "$repository" --format json)" ||
+            fail "Could not list tags for $repository. No latest tags were created."
+        jq -e '.tags | type == "array" and all(.[]; type == "string")' <<<"$tags" >/dev/null ||
+            fail "Invalid registry tag listing for $repository. No latest tags were created."
+        if jq -e '.tags | any(. == "latest")' <<<"$tags" >/dev/null; then
+            echo "keep          $repository:latest (already exists)"
+            continue
+        fi
+        status=0
+        digest="$(resolve "$repository:$source")" || status=$?
+        [[ "$status" != 10 ]] ||
+            fail "$repository:$source does not exist. Publish Bicep Recipes tags every main commit; wait for its run on $source to finish, then retry. No latest tags were created."
+        [[ "$status" == 0 ]] ||
+            fail "Could not resolve $repository:$source. No latest tags were created."
+        planned+=("$repository $digest")
+    done
+
+    for entry in "${planned[@]}"; do
+        read -r repository digest <<<"$entry"
+        if [[ "$dry_run" == true ]]; then
+            echo "would create  $repository:latest -> $source ($digest)"
+            continue
+        fi
+        # Re-checks `latest` right before the write and never replaces one that
+        # appeared since the listing.
+        tag_digest "$repository" "$digest" latest false
+        echo "created       $repository:latest -> $source ($digest)"
+    done
+}
+
 case "${1:-}" in
 publish)
     (($# >= 5)) || fail "Usage: $0 publish <file> <repository> <sha> <tag>..."
@@ -170,5 +220,9 @@ promote)
     shift
     promote "$@"
     ;;
-*) fail "Expected publish, tag-version or promote." ;;
+bootstrap-latest)
+    shift
+    bootstrap_latest "$@"
+    ;;
+*) fail "Expected publish, tag-version, promote or bootstrap-latest." ;;
 esac
