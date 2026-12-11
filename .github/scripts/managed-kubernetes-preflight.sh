@@ -1,0 +1,48 @@
+#!/bin/bash
+# Copyright 2026 The Radius Authors.
+# Licensed under the Apache License, Version 2.0.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=.github/scripts/lib-recipe-packs.sh
+source "$script_dir/lib-recipe-packs.sh"
+
+packs="$(rtc_recipe_packs_for_platform_group kubernetes)"
+[[ -n "$packs" ]] || { echo "Error: no Kubernetes packs found." >&2; exit 1; }
+types=""
+while IFS= read -r pack; do
+    pack_types="$(rtc_list_recipe_pack_types "$pack")"
+    [[ -n "$pack_types" ]] || { echo "Error: pack '$pack' has no entries." >&2; exit 1; }
+    types+="$pack_types"$'\n'
+done <<<"$packs"
+types="$(printf '%s' "$types" | sed '/^$/d' | sort -u)"
+
+failures=0
+while IFS= read -r type; do
+    type_root="$RTC_REPO_ROOT/$type"
+    bicep_files=""
+    if [[ -d "$type_root/recipes/kubernetes/bicep" ]]; then
+        bicep_files="$(find "$type_root/recipes/kubernetes/bicep" -maxdepth 1 -type f -name '*.bicep')"
+    fi
+    if [[ -z "$bicep_files" || "$bicep_files" == *$'\n'* ]]; then
+        echo "Error: expected one Kubernetes Bicep recipe for $type." >&2
+        failures=$((failures + 1))
+    fi
+    if [[ ! -f "$type_root/recipes/kubernetes/terraform/main.tf" ]]; then
+        echo "Error: missing Kubernetes Terraform backend for $type." >&2
+        failures=$((failures + 1))
+    fi
+    if [[ ! -f "$type_root/${type##*/}.yaml" ]]; then
+        echo "Error: missing resource type schema for $type." >&2
+        failures=$((failures + 1))
+    fi
+    case "$type" in
+        Compute/containerImages | Data/sqlServerDatabases) continue ;;
+    esac
+    if [[ ! -f "$type_root/test/app.bicep" ]]; then
+        echo "Error: missing test/app.bicep for $type." >&2
+        failures=$((failures + 1))
+    fi
+done <<<"$types"
+[[ "$failures" == 0 ]] || exit 1
+printf '%s\n' "$types"

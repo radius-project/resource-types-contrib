@@ -1,0 +1,169 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Test Managed Kubernetes Recipes
+
+on:
+  workflow_call:
+    inputs:
+      provider:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  preflight:
+    name: Check Kubernetes pack prerequisites offline
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout selected ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check selected Bicep and Terraform backends
+        run: bash .github/scripts/managed-kubernetes-preflight.sh
+
+  approval:
+    needs: preflight
+    name: Approve ${{ inputs.provider }} cluster costs
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.provider == 'aks' && 'azure' || 'aws' }}
+    steps:
+      - name: Require explicit cloud test enablement
+        env:
+          PROVIDER: ${{ inputs.provider }}
+          AKS_ENABLED: ${{ vars.RTC_AKS_TESTS_ENABLED }}
+          EKS_ENABLED: ${{ vars.RTC_EKS_TESTS_ENABLED }}
+        run: |
+          set -euo pipefail
+          [[ "$PROVIDER" == aks || "$PROVIDER" == eks ]]
+          if [[ "$PROVIDER" == aks ]]; then enabled="$AKS_ENABLED"; else enabled="$EKS_ENABLED"; fi
+          [[ "$enabled" == true ]] || {
+            echo "::error::Enable this provider's managed cluster tests only after configuring cloud trust, reviewers, and budget."
+            exit 1
+          }
+
+  test:
+    needs: approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROVIDER: ${{ inputs.provider }}
+      RAD_VERSION: ${{ inputs.version }}
+      RTC_CLOUD_TESTS_APPROVED: "true"
+      AKS_REGION: ${{ vars.RTC_AKS_TEST_REGION }}
+      EKS_REGION: ${{ vars.RTC_EKS_TEST_REGION }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      RTC_TEST_PLATFORM: kubernetes
+      RTC_TEST_DIAGNOSTICS_DIR: test-diagnostics
+    steps:
+      - name: Checkout approved ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check provider configuration
+        run: |
+          set -euo pipefail
+          if [[ "$PROVIDER" == aks ]]; then region="$AKS_REGION"; else region="$EKS_REGION"; fi
+          [[ "$region" =~ ^[a-z][a-z0-9-]+$ ]] || {
+            echo "::error::Set the selected provider's RTC_AKS_TEST_REGION or RTC_EKS_TEST_REGION repository variable."
+            exit 1
+          }
+          echo "RTC_CLOUD_REGION=$region" >>"$GITHUB_ENV"
+          for tool in kubectl helm jq zip openssl; do command -v "$tool"; done
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.2.0"
+
+      - name: Install Radius CLI
+        run: make install-radius-cli
+
+      # As in validate-azure-recipes, the separate approval job preserves the
+      # branch-based OIDC subject used by the existing Azure federation.
+      - name: Azure Login
+        if: inputs.provider == 'aks'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Enable Azure CLI token renewal
+        if: inputs.provider == 'aks'
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: bash .github/scripts/azure-cli-with-refresh.sh --install
+
+      - name: AWS Login
+        if: inputs.provider == 'eks'
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.RTC_CLOUD_REGION }}
+          allowed-account-ids: ${{ env.AWS_ACCOUNT_ID }}
+          role-duration-seconds: 21600
+          role-session-name: rtc-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Install eksctl
+        if: inputs.provider == 'eks'
+        env:
+          EKSCTL_VERSION: v0.233.0
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf -- "$dir"' EXIT
+          cd "$dir"
+          base="https://github.com/eksctl-io/eksctl/releases/download/$EKSCTL_VERSION"
+          curl --fail --location --retry 3 "$base/eksctl_Linux_amd64.tar.gz" -o eksctl_Linux_amd64.tar.gz
+          curl --fail --location --retry 3 "$base/eksctl_checksums.txt" -o checksums.txt
+          grep ' eksctl_Linux_amd64.tar.gz$' checksums.txt | sha256sum --check --strict
+          tar -xzf eksctl_Linux_amd64.tar.gz eksctl
+          sudo install -m 0755 eksctl /usr/local/bin/eksctl
+
+      - name: Create owned managed cluster and Radius environment
+        id: cluster
+        timeout-minutes: 60
+        run: bash .github/scripts/managed-kubernetes-cluster.sh create "$PROVIDER"
+
+      - name: Test checked-in packs and Terraform equivalents
+        timeout-minutes: 150
+        run: bash .github/scripts/test-managed-kubernetes-packs.sh
+
+      - name: Collect failure diagnostics
+        if: ${{ failure() && steps.cluster.outputs.cleanup == 'true' }}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          source .github/scripts/lib-recipe-test.sh
+          rtc_collect_test_diagnostics workflow managed-cluster-failure "$(date -u -d '4 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: managed-${{ inputs.provider }}-diagnostics
+          path: test-diagnostics
+          if-no-files-found: ignore
+
+      - name: Delete owned cloud resources
+        if: ${{ always() && steps.cluster.outputs.cleanup == 'true' }}
+        timeout-minutes: 60
+        run: bash .github/scripts/managed-kubernetes-cluster.sh delete "$PROVIDER"

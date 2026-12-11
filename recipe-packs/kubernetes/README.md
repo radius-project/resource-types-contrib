@@ -17,6 +17,21 @@ sources keep their connection-only test mode. See the
 [MySQL guide](../../Data/mySqlDatabases/README.md#kubernetes-recipes) for
 certificate trust, credential handling, and data-loss limits.
 
+## AKS and EKS
+
+This pack uses Kubernetes resources on AKS and EKS; it does not switch to the
+`azure-aks` or `aws-eks` cloud-service packs. Install Radius with Contour and
+Dapr, and provide a working default StorageClass. On EKS, install and authorize
+the EBS CSI driver before using EBS-backed claims. Use topology-aware volume
+binding for multi-zone node pools.
+
+The opt-in [managed Kubernetes tests](../../docs/recipe-pack-testing.md#managed-kubernetes-deployment-tests-aks-and-eks)
+create fresh AKS or EKS clusters and test this checkout's pack entries with the
+existing resource test applications. They also test Terraform recipes for the
+same entries. There is no Kubernetes version matrix. Cloud approval and quota
+are required; local KinD results alone do not prove managed-cluster coverage.
+SQL Server license tests and container image builds are not enabled by this lane.
+
 ## Recipes in this pack
 
 Kube-recipes tagged `:edge` are rebuilt on every push to `main`. `:latest` and the version tags track stable releases, but `:latest` moves to a new digest each time a release publishes, so pin a version tag if you need a reproducible deployment.

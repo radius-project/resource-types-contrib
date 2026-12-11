@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reciperegistry
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rtc-recipe-registry
+  template:
+    metadata:
+      labels:
+        app: rtc-recipe-registry
+    spec:
+      containers:
+        - name: registry
+          image: registry:2
+          ports:
+            - containerPort: 5000
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reciperegistry
+spec:
+  selector:
+    app: rtc-recipe-registry
+  ports:
+    - port: 5000
+      targetPort: 5000

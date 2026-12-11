@@ -23,7 +23,7 @@
 # Temporarily excluded entries are reported as explicit skips. Any other entry
 # without test/app.bicep fails so nightly cannot silently lose coverage.
 #
-# Usage: ./test-all-recipe-pack-entries.sh <platform-group> [workspace] [environment]
+# Usage: ./test-all-recipe-pack-entries.sh <platform-group> [workspace] [environment] [pack-template]
 # Example: ./test-all-recipe-pack-entries.sh azure default default
 # =============================================================================
 
@@ -46,6 +46,7 @@ fi
 platform_group="$1"
 workspace_name="${2:-default}"
 environment_name="${3:-default}"
+test_template="${4:-}"
 entry_phase="${RTC_AZURE_PACK_ENTRY_PHASE:-all}"
 
 if [[ "$platform_group" == azure && -n "${RTC_AZURE_SELECTION_FILE+x}" ]]; then
@@ -58,7 +59,15 @@ elif [[ "$entry_phase" != all ]]; then
     exit 1
 fi
 
-pack_list="$(rtc_recipe_packs_for_platform_group "$platform_group")"
+if [[ -n "$test_template" ]]; then
+    [[ "$platform_group" == kubernetes ]] || {
+        echo "Error: an explicit test pack template is supported only for Kubernetes." >&2; exit 1;
+    }
+    [[ -f "$test_template" ]] || { echo "Error: test pack template not found: $test_template" >&2; exit 1; }
+    pack_list=template
+else
+    pack_list="$(rtc_recipe_packs_for_platform_group "$platform_group")"
+fi
 if [[ "$platform_group" == azure && -n "${RTC_AZURE_SELECTION_FILE+x}" &&
     "$entry_phase" == all ]]; then
     # Use the shared PostgreSQL deadline before unrelated cloud deployments.
@@ -81,6 +90,10 @@ skipped=0
 empty_packs=0
 
 skip_reason() {
+    if [[ "${RTC_MANAGED_CLUSTER_TESTS:-0}" == 1 && "$1" == Data/sqlServerDatabases ]]; then
+        echo "requires a separate operator-approved SQL Server license test"
+        return 0
+    fi
     case "$1" in
         Compute/containerImages)
             echo "requires a registry-backed test application; tracked by #398"
@@ -125,7 +138,14 @@ preflight() {
 }
 
 for pack_id in "${packs[@]}"; do
-    resource_types="$(rtc_list_recipe_pack_types "$pack_id")"
+    if [[ -n "$test_template" ]]; then
+        template="$test_template"
+        selected_entries="$(rtc_recipe_pack_entries "$template")"
+        resource_types="$(cut -f1 <<<"$selected_entries" | sed 's/^Radius\.//')"
+    else
+        template="$(rtc_recipe_pack_template "$pack_id")"
+        resource_types="$(rtc_list_recipe_pack_types "$pack_id")"
+    fi
     scoped_types=""
     while IFS= read -r resource_type_dir; do
         [[ -n "$resource_type_dir" ]] || continue
@@ -164,7 +184,6 @@ for pack_id in "${packs[@]}"; do
         esac
     fi
     [[ -n "$resource_types" ]] || continue
-    template="$(rtc_recipe_pack_template "$pack_id")"
     pack_name="$(rtc_recipe_pack_name "$template")"
     if [[ -z "$pack_name" ]]; then
         echo "Error: could not determine the Recipe Pack name in $template." >&2
@@ -194,7 +213,7 @@ for pack_id in "${packs[@]}"; do
         test_args=("$resource_type_dir" "$workspace_name" "$environment_name")
         if [[ "$resource_type_dir" == "Data/mySqlDatabases" ]]; then
             mysql_test_mode="connection-only"
-            if rtc_recipe_pack_verifies_mysql_transport "$pack_id"; then
+            if [[ -z "$test_template" ]] && rtc_recipe_pack_verifies_mysql_transport "$pack_id"; then
                 mysql_test_mode="verify-transport"
             fi
             test_args+=("$mysql_test_mode")
@@ -214,7 +233,15 @@ for pack_id in "${packs[@]}"; do
             failures=$((failures + 1))
             continue
         fi
+        entry_kind="$(rtc_recipe_pack_entry_body "$template" "Radius.$resource_type_dir" |
+            sed -nE "s/^[[:space:]]*kind: '(bicep|terraform)'[[:space:]]*$/\1/p")"
+        if [[ "$entry_kind" != bicep && "$entry_kind" != terraform ]]; then
+            echo "Error: expected a literal recipe kind for $resource_type_dir." >&2
+            failures=$((failures + 1))
+            continue
+        fi
         if ! RTC_TEST_PLATFORM="$platform_group" RTC_POSTGRES_TEST_SIZE="$postgres_test_size" \
+            RTC_RECIPE_PACK_TEST_KIND="$entry_kind" \
             RTC_POSTGRES_TEST_PHASE="recipe-pack:$pack_id" \
             RTC_POSTGRES_TEST_DEADLINE_EPOCH="$postgres_deadline" \
             "$SCRIPT_DIR/test-recipe-pack-entry.sh" "${test_args[@]}"; then

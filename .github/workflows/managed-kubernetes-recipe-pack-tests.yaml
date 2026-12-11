@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Managed Kubernetes Recipe Pack Tests
+
+# These are generic Kubernetes recipes on real managed clusters, not the
+# azure-aks/aws-eks cloud-resource packs. No schedule or Kubernetes version matrix.
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Managed cluster provider
+        type: choice
+        options: [aks, eks, both]
+        required: true
+      version:
+        description: Radius CLI version
+        type: string
+        default: edge
+
+permissions: {}
+
+jobs:
+  aks:
+    if: inputs.provider == 'aks' || inputs.provider == 'both'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      provider: aks
+      version: ${{ inputs.version }}
+    secrets: inherit
+
+  eks:
+    if: inputs.provider == 'eks' || inputs.provider == 'both'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      provider: eks
+      version: ${{ inputs.version }}
+    secrets: inherit

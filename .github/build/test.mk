@@ -16,6 +16,11 @@
 
 ##@ Testing
 
+.PHONY: test-managed-kubernetes-unit
+test-managed-kubernetes-unit: ## Check managed Kubernetes test infrastructure without cloud access
+	@bash ./.github/scripts/tests/test-managed-kubernetes.sh
+	@bash ./.github/scripts/tests/test-managed-eks-cleanup.sh
+
 RESOURCE_TYPE_ROOT ?=$(shell pwd)
 ENVIRONMENT ?= default
 WORKSPACE ?= default

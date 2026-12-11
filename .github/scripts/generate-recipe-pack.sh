@@ -22,6 +22,10 @@
 # Usage: ./generate-recipe-pack.sh [repo-root] [pack-name] [output-file]
 # Example: ./generate-recipe-pack.sh . biceprecipepack recipe-pack.bicep
 # Example: ./generate-recipe-pack.sh . terraformrecipepack recipe-pack.bicep
+#
+# RTC_RECIPE_PACK_TYPES can restrict the pack to newline-separated resource
+# directories. A missing selected backend fails generation.
+# RTC_RECIPE_REGISTRY overrides the Bicep registry address used inside the cluster.
 # =============================================================================
 
 set -euo pipefail
@@ -95,11 +99,27 @@ if [[ "$RECIPE_TYPE" == bicep && ${#RECIPE_DIRS[@]} -gt 0 ]] &&
     RECIPE_DIRS=("${selected_recipes[@]}")
 fi
 
+if [[ -n "${RTC_RECIPE_PACK_TYPES+x}" ]]; then
+    selected_recipes=()
+    for recipe_dir in "${RECIPE_DIRS[@]}"; do
+        type_dir="${recipe_dir%/recipes/*}"
+        selected_type="$(basename "$(dirname "$type_dir")")/$(basename "$type_dir")"
+        if grep -Fxq "$selected_type" <<<"$RTC_RECIPE_PACK_TYPES"; then
+            selected_recipes+=("$recipe_dir")
+        fi
+    done
+    RECIPE_DIRS=("${selected_recipes[@]}")
+fi
+
 if [[ ${#RECIPE_DIRS[@]} -eq 0 ]]; then
     echo "==> No $RECIPE_TYPE recipes found"
     # Callers use output-file existence to decide whether to deploy a pack.
     if ! rm -f -- "$OUTPUT_FILE"; then
         echo "Error: Could not remove stale recipe pack output '$OUTPUT_FILE'" >&2
+        exit 1
+    fi
+    if [[ -n "${RTC_RECIPE_PACK_TYPES:-}" ]]; then
+        echo "Error: no $RECIPE_TYPE recipes for selected types." >&2
         exit 1
     fi
     exit 0
@@ -139,7 +159,7 @@ for recipe_dir in "${RECIPE_DIRS[@]}"; do
         BICEP_FILE="${BICEP_FILES[0]}"
         RECIPE_FILENAME=$(basename "$BICEP_FILE" .bicep)
         # OCI registry path for bicep recipes
-        TEMPLATE_PATH="reciperegistry:5000/radius-recipes/${CATEGORY_LOWER}/${RESOURCE_LOWER}/${RECIPES_SUBPATH}/${RECIPE_FILENAME}:latest"
+        TEMPLATE_PATH="${RTC_RECIPE_REGISTRY:-reciperegistry:5000}/radius-recipes/${CATEGORY_LOWER}/${RESOURCE_LOWER}/${RECIPES_SUBPATH}/${RECIPE_FILENAME}:latest"
     else
         # For terraform, use cluster-internal HTTP URL to module server
         # Recipe name format: {RESOURCE_TYPE}-{PLATFORM} (e.g., postgreSqlDatabases-kubernetes)
@@ -189,3 +209,15 @@ rm -f "$OUTPUT_FILE.bak"
 echo "==> Recipe pack template generated: $OUTPUT_FILE"
 echo "==> Pack name: $PACK_NAME"
 echo "==> Contains ${#RECIPE_DIRS[@]} recipe(s)"
+
+if [[ -n "${RTC_RECIPE_PACK_TYPES+x}" ]]; then
+    # A missing backend must not silently reduce the selected pack's coverage.
+    while IFS= read -r selected_type; do
+        [[ -n "$selected_type" ]] || continue
+        grep -Fq "'Radius.$selected_type': {" "$OUTPUT_FILE" || {
+            echo "Error: no $RECIPE_TYPE recipe for selected type $selected_type." >&2
+            rm -f -- "$OUTPUT_FILE"
+            exit 1
+        }
+    done <<<"$RTC_RECIPE_PACK_TYPES"
+fi

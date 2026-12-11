@@ -250,6 +250,32 @@ if grep -q 'cachePlatform=azure' "$CALL_LOG"; then
     fail "Kubernetes Redis must not require Azure credentials"
 fi
 
+# Pack tests must use the credential/certificate lifecycle, with the selected
+# backend, rather than deploying these applications without their prerequisites.
+for type in Data/postgreSqlDatabases Storage/objectStorage; do
+    mkdir -p "$FIXTURE_ROOT/$type/test"
+    echo "param applicationName string" >"$FIXTURE_ROOT/$type/test/app.bicep"
+    cat >"$FIXTURE_ROOT/$type/test/test-kubernetes.sh" <<'EOF'
+#!/bin/bash
+echo "lifecycle $*" >>"$CALL_LOG"
+exit "${LIFECYCLE_STATUS:-0}"
+EOF
+    chmod +x "$FIXTURE_ROOT/$type/test/test-kubernetes.sh"
+    mode=connection-only
+    [[ "$type" != Data/postgreSqlDatabases ]] || mode=verify-postgresql-transport
+    : >"$CALL_LOG"
+    RTC_TEST_PLATFORM=kubernetes RTC_RECIPE_PACK_TEST_KIND=terraform \
+        run_entry_test "$type" default default "$mode" >/dev/null ||
+        fail "expected Kubernetes lifecycle to succeed for $type"
+    grep -Fxq 'lifecycle default default terraform' "$CALL_LOG" ||
+        fail "Kubernetes lifecycle lost its recipe kind for $type"
+    ! grep -q '^rad deploy' "$CALL_LOG" || fail "credential lifecycle was bypassed for $type"
+    if RTC_TEST_PLATFORM=kubernetes RTC_RECIPE_PACK_TEST_KIND=terraform LIFECYCLE_STATUS=1 \
+        run_entry_test "$type" default default "$mode" >/dev/null; then
+        fail "Kubernetes lifecycle failure was hidden for $type"
+    fi
+done
+
 # --- missing test/app.bicep: skipped, exits 0 -------------------------------
 : >"$CALL_LOG"
 run_test Data/noTestFile azure azure ||
