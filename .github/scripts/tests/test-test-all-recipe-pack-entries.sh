@@ -394,7 +394,7 @@ touch "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
 mkdir -p "$FIXTURE_ROOT/Data/mongoDatabases/test"
 touch "$FIXTURE_ROOT/Data/mongoDatabases/test/app.bicep"
 : >"$CALL_LOG"
-output="$(run_driver kubernetes kubernetes-ws kubernetes-env)" ||
+output="$(RTC_SQLSERVER_ACCEPT_EULA=N run_driver kubernetes kubernetes-ws kubernetes-env)" ||
     fail "Terraform pack must run without accepting the SQL Server license"
 grep -q '^test-recipe-pack-entry.sh Data/postgreSqlDatabases kubernetes-ws kubernetes-env verify-postgresql-transport terraform$' "$CALL_LOG" ||
     fail "Terraform pack must select the Terraform PostgreSQL lifecycle"
@@ -402,10 +402,19 @@ grep -q '^test-recipe-pack-entry.sh Data/postgreSqlDatabases kubernetes-ws kuber
     fail "default pack must keep the Bicep PostgreSQL lifecycle"
 grep -q '^test-recipe-pack-entry.sh Data/mongoDatabases kubernetes-ws kubernetes-env verify-mongodb-credentials terraform$' "$CALL_LOG" ||
     fail "Terraform pack must select the MongoDB Terraform credential lifecycle"
-grep -q 'SKIPPED: Data/sqlServerDatabases.*explicit operator acceptance' <<<"$output" ||
+grep -q "SKIPPED: Data/sqlServerDatabases from pack 'kubernetes-terraform': no operator EULA consent" <<<"$output" ||
     fail "SQL Server must have an explicit consent skip"
 if grep -q '^test-recipe-pack-entry.sh Data/sqlServerDatabases' "$CALL_LOG"; then
     fail "unattended tests must not deploy SQL Server"
+fi
+
+: >"$CALL_LOG"
+output="$(RTC_SQLSERVER_ACCEPT_EULA=Y run_driver kubernetes kubernetes-ws kubernetes-env)" ||
+    fail "Terraform pack must skip SQL Server even when consent is set"
+grep -q "SKIPPED: Data/sqlServerDatabases from pack 'kubernetes-terraform': requires explicit operator acceptance" <<<"$output" ||
+    fail "Terraform pack must report the unattended SQL Server skip"
+if grep -q '^test-recipe-pack-entry.sh Data/sqlServerDatabases' "$CALL_LOG"; then
+    fail "unattended tests must not deploy SQL Server when consent is set"
 fi
 
 # Exercise the real dispatcher without cluster access or a copied Recipe helper.
@@ -662,6 +671,7 @@ done
 
 mkdir -p "$FIXTURE_ROOT/Data/sqlServerDatabases/test"
 touch "$FIXTURE_ROOT/Data/sqlServerDatabases/test/app.bicep"
+cp "$FIXTURE_ROOT/recipe-packs/kubernetes/default.bicep" "$TEST_ROOT/pre-sql-pack.bicep"
 cat >"$FIXTURE_ROOT/recipe-packs/kubernetes/default.bicep" <<'EOF'
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'default'
@@ -682,8 +692,10 @@ for consent in "" N invalid Y; do
         >"$TEST_ROOT/sql-entry.log" 2>&1 || status=$?
     if [[ "$consent" == invalid ]]; then
         [[ "$status" != 0 ]] || fail "invalid SQL consent must fail the pack runner"
+    elif [[ "$consent" == Y ]]; then
+        [[ "$status" == 0 ]] || fail "SQL consent must allow the pack runner to pass"
     else
-        [[ "$status" == 0 ]] || fail "valid SQL consent state must not fail the pack runner"
+        [[ "$status" == 77 ]] || fail "SQL-only pack without consent must report a skip"
     fi
     if [[ "$consent" == Y ]]; then
         grep -Fxq 'test-recipe-pack-entry.sh Data/sqlServerDatabases kubernetes-ws kubernetes-env' "$CALL_LOG" ||
@@ -692,6 +704,7 @@ for consent in "" N invalid Y; do
         [[ ! -s "$CALL_LOG" ]] || fail "SQL-only pack must not access the cluster without consent"
     fi
 done
+cp "$TEST_ROOT/pre-sql-pack.bicep" "$FIXTURE_ROOT/recipe-packs/kubernetes/default.bicep"
 
 python3 - "$REPO_ROOT" <<'PY'
 import os
