@@ -13,19 +13,9 @@ Before testing, ensure you have:
 - `jq` installed (also required by the Recipe Pack unit tests)
 - `make` available in your environment
 
-GHCR Bicep extensions require a **released Radius CLI** that uses Bicep **0.45.6
-or newer** with `experimentalFeaturesEnabled.ociEnabled: true`. Check `rad version`;
-installing an older Radius release or using `edge` alone is not compatibility
-evidence. The PostgreSQL app and Azure harness compile with released Radius
-v0.62.0 and its downloaded Bicep 0.46.1. An existing compiler installation may
-still be older: check the actual Bicep version after installing or upgrading Radius.
+GHCR Bicep extensions require Bicep **0.45.6 or newer** with `experimentalFeaturesEnabled.ociEnabled: true` in `bicepconfig.json`. Check the compiler version with `rad version` after installing or upgrading Radius: an existing Bicep installation may be older. The PostgreSQL app and Azure harness were compiled with released Radius v0.62.0 and its downloaded Bicep 0.46.1.
 
-**Migration merge gates:** both `ghcr.io/radius-project/bicep-types-radius` and
-`ghcr.io/radius-project/bicep-types-aws` must contain anonymously pullable canonical
-`edge` artifacts used by this repository, and restore/compile must pass with a
-verified compatible released Radius CLI. Future release-channel and full-version
-GHCR references require publication through the normal release workflow; this
-consumer change does not require historical tag backfills or add an ACR fallback.
+For stable Radius 0.63, use `br:ghcr.io/radius-project/bicep-types-radius:0.63` and `br:ghcr.io/radius-project/bicep-types-aws:0.63`. For development against `main`, use `:edge` instead. When testing an older release, keep its working registry and version pins; do not assume historical tags exist on GHCR.
 
 ## Quick Start
 
