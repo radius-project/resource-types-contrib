@@ -353,7 +353,7 @@ resource recipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
 
 ### Recipe Guidelines
 
-- Published Bicep recipes use `edge` for main and `latest` for the newest stable Radius release. A namespace release (`pin_only`) publishes only the immutable source SHA. Neither a namespace nor a Recipe Pack release moves `latest`.
+- Published Bicep recipes use `edge` for main and `latest` for the newest stable Radius release. A namespace release (`pin_only`) publishes only the immutable source SHA. Neither a namespace nor a Recipe Pack release moves `latest`. The one exception: a Recipe Pack release creates `latest` for an in-repo image the pack references as `:latest` that has never had one, from the image's signed tag for the commit being released. Don't create that first `latest` by hand ([Recipe Pack step 5](../../recipe-packs/README.md#how-to-create-a-new-recipe-pack)).
 - Source publications rebuild each recipe into `build-<source-sha>`, compare the digest reported by `rad` with the registry readback, and reject conflicting source-SHA or full-version tags. A [planned Radius final](#publishing-for-a-radius-release) promotes these digests without rebuilding.
 - Prefer standard, versioned modules (for example, Azure Verified Modules) where available, and pin the version with the `:<tag>` syntax so deployments are reproducible.
 - Recipes should be idempotent, meaning they can be run multiple times without causing issues.

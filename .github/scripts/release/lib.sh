@@ -171,6 +171,31 @@ rtc_is_valid_prerelease() {
     return 0
 }
 
+# Print the unique OCI Recipe sources a recipe pack references, one per line.
+# Only literal `source` values of entries directly under `properties.recipes`
+# count (recipe-pack-sources.awk); comments, nested keys, interpolated values
+# and non-OCI strings are skipped. Fails, possibly after partial output, when a
+# template can't be read or parsed, so callers must check the exit status.
+rtc_recipe_pack_oci_sources() {
+    local pack_dir files file reference
+    pack_dir="$RTC_REPO_ROOT/$(rtc_recipe_pack_dir "$1")"
+    reference='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
+    files="$(find "$pack_dir" -mindepth 1 -maxdepth 1 -type f -name '*.bicep')" || return 1
+    if [[ -z "$files" ]]; then
+        echo "Error: no Bicep templates under '$pack_dir'" >&2
+        return 1
+    fi
+    while IFS= read -r file; do
+        awk -f "$RTC_RELEASE_LIB_DIR/recipe-pack-sources.awk" "$file" || exit 1
+    done <<<"$files" | { grep -E "$reference" || [[ $? == 1 ]]; } | sort -u
+}
+
+# True when <repository> is a Recipe image this repository publishes
+# (publish-bicep-recipes.yaml), e.g. ghcr.io/radius-project/kube-recipes/redis.
+rtc_is_repo_recipe_image() {
+    [[ "$1" =~ ^ghcr\.io/radius-project/[a-z0-9-]+-recipes/[a-z0-9]+(-[a-z0-9]+)*$ ]]
+}
+
 # Write a `key=value` step output when running under GitHub Actions; a no-op
 # locally so the same scripts work in both places.
 rtc_emit() {
