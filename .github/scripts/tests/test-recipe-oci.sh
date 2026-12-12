@@ -405,7 +405,12 @@ done
 
 # A pack release creates latest only for images that never had one, from the
 # release commit's SHA tag, and checks every image before the first write.
-bootstrap() { run_helper bootstrap-latest "$@" "$SOURCE" "$REPOSITORY" "$other"; }
+# The signed inventory Publish Bicep Recipes attested for $SOURCE.
+signed() { printf '%s  %s\n%s  %s\n' "${DIGEST#sha256:}" "$REPOSITORY" "${OLDER#sha256:}" "$other" >"$CASE_ROOT/signed"; }
+bootstrap() {
+    [[ -f "$CASE_ROOT/signed" ]] || signed
+    run_helper bootstrap-latest "$@" "$SOURCE" "$CASE_ROOT/signed" "$REPOSITORY" "$other"
+}
 other_is() {
     [[ "$(jq -r --arg ref "$other:$1" '.tags[$ref]' "$REGISTRY_STATE")" == "$2" ]] ||
         fail "unexpected digest for $other:$1"
@@ -488,13 +493,48 @@ success
 tag_is latest "$DIGEST"
 other_is latest "$OLDER"
 
-for invalid in short-sha foreign-image no-images; do
+# A writable SHA tag that doesn't hold the signed build is never copied.
+new_case bootstrap_unsigned_digest
+seed_sources
+change --arg k "$other:$SOURCE" --arg d "$NEWER" ".tags[\$k] = \$d"
+bootstrap
+failure "$other:$SOURCE is $NEWER, not the signed digest $OLDER. No latest tags were created."
+no_writes
+
+new_case bootstrap_dry_run_unsigned_digest
+seed_sources
+change --arg k "$other:$SOURCE" --arg d "$NEWER" ".tags[\$k] = \$d"
+bootstrap --dry-run
+failure "not the signed digest"
+
+new_case bootstrap_not_in_inventory
+seed_sources
+signed
+sed -i.bak '2d' "$CASE_ROOT/signed"
+bootstrap
+failure "$other has no signed digest for $SOURCE. No latest tags were created."
+no_writes
+
+new_case missing_latest
+seed_sources
+change --arg k "$other:latest" --arg d "$NEWER" ".tags[\$k] = \$d"
+run_helper missing-latest "$REPOSITORY" "$other"
+success
+[[ "$STDOUT" == "$REPOSITORY" ]] || fail "unexpected missing list: $STDOUT"
+change --arg k "$other" ".list_errors[\$k] = \"HTTP 503 service unavailable\""
+run_helper missing-latest "$REPOSITORY" "$other"
+failure "Could not list tags for $other."
+no_writes
+
+for invalid in short-sha foreign-image no-images no-subjects; do
     new_case "bootstrap_${invalid}"
     seed_sources
+    signed
     case "$invalid" in
-    short-sha) run_helper bootstrap-latest "${SOURCE:0:12}" "$REPOSITORY" ;;
-    foreign-image) run_helper bootstrap-latest "$SOURCE" ghcr.io/example/recipes/demo ;;
-    no-images) run_helper bootstrap-latest --dry-run "$SOURCE" ;;
+    short-sha) run_helper bootstrap-latest "${SOURCE:0:12}" "$CASE_ROOT/signed" "$REPOSITORY" ;;
+    foreign-image) run_helper bootstrap-latest "$SOURCE" "$CASE_ROOT/signed" ghcr.io/example/recipes/demo ;;
+    no-images) run_helper bootstrap-latest --dry-run "$SOURCE" "$CASE_ROOT/signed" ;;
+    no-subjects) run_helper bootstrap-latest "$SOURCE" "$CASE_ROOT/none" "$REPOSITORY" ;;
     esac
     [[ "$STATUS" != 0 ]] || fail "accepted invalid bootstrap input"
     no_writes

@@ -41,10 +41,12 @@
 #   REPO_ROOT           repository root (default: git toplevel, else CWD)
 #   ALLOW_EDGE_FALLBACK optionally tolerate a missing `:latest` when `:edge`
 #                       resolves; intended for monitoring only (default: false)
-#   PLANNED_LATEST_SHA  dry runs only: the commit whose SHA tag Release Recipe
-#                       Pack would tag as `latest`. A missing in-repo `:latest`
-#                       then passes when `<repository>:<sha>` resolves, and is
+#   PLANNED_LATEST_SHA  set by bootstrap-recipe-pack-latest.sh before it writes:
+#                       the commit whose SHA tag becomes `latest` for the images
+#                       in PLANNED_REPOSITORIES. A missing `:latest` for one of
+#                       them passes when `<repository>:<sha>` resolves, and is
 #                       reported as PLANNED (default: unset)
+#   PLANNED_REPOSITORIES newline-separated repositories that will get `latest`
 #   CHECK_SOURCE_CMD    optional command run as `$CHECK_SOURCE_CMD <reference>`
 #                       instead of the built-in anonymous registry check
 #                       (used by tests)
@@ -63,6 +65,7 @@ RECIPE_PACK="${RECIPE_PACK:-}"
 CHECK_SOURCE_CMD="${CHECK_SOURCE_CMD:-}"
 ALLOW_EDGE_FALLBACK="${ALLOW_EDGE_FALLBACK:-false}"
 PLANNED_LATEST_SHA="${PLANNED_LATEST_SHA:-}"
+PLANNED_REPOSITORIES="${PLANNED_REPOSITORIES:-}"
 
 if [[ -z "$RECIPE_PACK" ]]; then
     echo "Error: RECIPE_PACK is required" >&2
@@ -117,10 +120,14 @@ check_source() {
     return 1
 }
 
+if ! listing="$(rtc_recipe_pack_oci_sources "$RECIPE_PACK")"; then
+    echo "Error: could not read the Recipe sources of the '$RECIPE_PACK' pack" >&2
+    exit 1
+fi
 sources=()
 while IFS= read -r source; do
-    sources+=("$source")
-done < <(rtc_recipe_pack_oci_sources "$RECIPE_PACK")
+    [[ -n "$source" ]] && sources+=("$source")
+done <<<"$listing"
 
 if [[ "${#sources[@]}" -eq 0 ]]; then
     echo "Error: no OCI Recipe sources found under '$PACK_DIR_ABS'" >&2
@@ -146,9 +153,9 @@ for source in "${sources[@]}"; do
     else
         status=$?
         if [[ -n "$PLANNED_LATEST_SHA" && "$status" == "10" && "$source" == *:latest ]] &&
-            rtc_is_repo_recipe_image "${source%:latest}" &&
+            grep -Fxq -- "${source%:latest}" <<<"$PLANNED_REPOSITORIES" &&
             resolves "${source%:latest}:$PLANNED_LATEST_SHA"; then
-            echo "PLANNED  $source (a release would create latest from ${PLANNED_LATEST_SHA})" >&2
+            echo "PLANNED  $source (latest will be created from ${PLANNED_LATEST_SHA})" >&2
             ((planned += 1))
         elif [[ "$ALLOW_EDGE_FALLBACK" == "true" && "$status" == "10" &&
             "$source" == *:latest ]] && resolves "${source%:latest}:edge"; then
@@ -178,5 +185,5 @@ fi
 
 echo "Resolved $resolved of ${#sources[@]} Recipe sources in the '$RECIPE_PACK' pack; ${#pending[@]} have latest unavailable but edge resolves." >&2
 if [[ "$planned" -gt 0 ]]; then
-    echo "$planned more have no latest yet; a release would create it from ${PLANNED_LATEST_SHA}." >&2
+    echo "$planned more have no latest yet; it will be created from ${PLANNED_LATEST_SHA}." >&2
 fi

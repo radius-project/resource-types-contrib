@@ -29,14 +29,18 @@
 # commit. Images that already have `latest` are left alone, and the next
 # stable Radius publication moves `latest` as usual.
 #
-# Every image is checked before the first write (recipe-oci.sh
-# bootstrap-latest): a failed tag listing or a missing SOURCE_SHA tag fails the
-# run with nothing tagged.
+# Nothing is written until every check passes: each tag listing succeeds, each
+# SOURCE_SHA tag matches the digest Publish Bicep Recipes signed for that
+# commit (verify-recipe-inventory.sh), and every Recipe source in the pack
+# resolves anonymously, using the SOURCE_SHA tag for the images about to get
+# `latest` (verify-recipe-pack-sources.sh).
 #
 # Inputs (environment variables):
 #   RECIPE_PACK          required, e.g. aws-eks
 #   SOURCE_SHA           required, full commit SHA being released
-#   DRY_RUN              report what would be tagged without writing (default: false)
+#   DRY_RUN              true to run every check and report what would be
+#                        tagged without writing; true or false (default: false)
+#   GH_TOKEN             token for `gh attestation verify`
 #   REPO_ROOT            repository root (default: git toplevel, else CWD)
 #   GITHUB_STEP_SUMMARY  optional; when set, the result is appended there
 #
@@ -52,15 +56,32 @@ source "$SCRIPT_DIR/lib.sh"
 
 RECIPE_PACK="${RECIPE_PACK:-}"
 SOURCE_SHA="${SOURCE_SHA:-}"
-DRY_RUN="${DRY_RUN:-false}"
+DRY_RUN="${DRY_RUN-false}"
 
-if [[ -z "$RECIPE_PACK" || -z "$SOURCE_SHA" ]]; then
-    echo "Error: RECIPE_PACK and SOURCE_SHA are required" >&2
+if [[ -z "$RECIPE_PACK" || ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Error: RECIPE_PACK and a full commit SHA in SOURCE_SHA are required" >&2
     exit 1
 fi
 
+case "$DRY_RUN" in
+    true | false) ;;
+    *)
+        echo "Error: DRY_RUN must be true or false, got '$DRY_RUN'" >&2
+        exit 1
+        ;;
+esac
+
 if ! rtc_is_recipe_pack "$RECIPE_PACK"; then
     echo "Error: '$RECIPE_PACK' is not a releasable recipe pack" >&2
+    exit 1
+fi
+
+OCI="$SCRIPT_DIR/../recipe-oci.sh"
+work="$(mktemp -d "${TMPDIR:-/tmp}/rtc-bootstrap-latest-XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+if ! sources="$(rtc_recipe_pack_oci_sources "$RECIPE_PACK")"; then
+    echo "Error: could not read the Recipe sources of the '$RECIPE_PACK' pack. No latest tags were created." >&2
     exit 1
 fi
 
@@ -69,23 +90,31 @@ while IFS= read -r source; do
     if [[ "$source" == *:latest ]] && rtc_is_repo_recipe_image "${source%:latest}"; then
         repositories+=("${source%:latest}")
     fi
-done < <(rtc_recipe_pack_oci_sources "$RECIPE_PACK")
+done <<<"$sources"
 
-if [[ "${#repositories[@]}" -eq 0 ]]; then
-    echo "The '$RECIPE_PACK' pack references no in-repo Recipe images as :latest." >&2
-    exit 0
-fi
-
-args=()
-if [[ "$DRY_RUN" == "true" ]]; then
-    args+=(--dry-run)
+missing=""
+if [[ "${#repositories[@]}" -gt 0 ]]; then
+    missing="$(bash "$OCI" missing-latest "${repositories[@]}")"
 fi
 
 status=0
-result="$(bash "$SCRIPT_DIR/../recipe-oci.sh" bootstrap-latest "${args[@]}" "$SOURCE_SHA" "${repositories[@]}")" ||
-    status=$?
-if [[ -n "$result" ]]; then
-    printf '%s\n' "$result" >&2
+result=""
+if [[ -n "$missing" ]]; then
+    mapfile -t planned <<<"$missing"
+    bash "$SCRIPT_DIR/../verify-recipe-inventory.sh" "$SOURCE_SHA" >"$work/subjects"
+    PLANNED_LATEST_SHA="$SOURCE_SHA" PLANNED_REPOSITORIES="$missing" bash "$SCRIPT_DIR/verify-recipe-pack-sources.sh"
+    args=()
+    if [[ "$DRY_RUN" == "true" ]]; then
+        args+=(--dry-run)
+    fi
+    result="$(bash "$OCI" bootstrap-latest "${args[@]}" "$SOURCE_SHA" "$work/subjects" "${planned[@]}")" ||
+        status=$?
+    if [[ -n "$result" ]]; then
+        printf '%s\n' "$result" >&2
+    fi
+else
+    echo "Every in-repo :latest image in the '$RECIPE_PACK' pack already has latest." >&2
+    bash "$SCRIPT_DIR/verify-recipe-pack-sources.sh"
 fi
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

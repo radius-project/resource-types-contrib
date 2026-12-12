@@ -156,38 +156,67 @@ promote() {
     done <"$subjects"
 }
 
+readonly RECIPE_IMAGE='^ghcr\.io/radius-project/[a-z0-9-]+-recipes/[a-z0-9]+(-[a-z0-9]+)*$'
+
+# Succeeds when a successful tag listing includes `latest`, returns 1 when it
+# doesn't, and fails the run when the listing fails.
+has_latest() {
+    local repository="$1" tags
+    [[ "$repository" =~ $RECIPE_IMAGE ]] || fail "Not a repository Recipe image: $repository"
+    tags="$(oras repo tags "$repository" --format json)" ||
+        fail "Could not list tags for $repository. No latest tags were created."
+    jq -e '.tags | type == "array" and all(.[]; type == "string")' <<<"$tags" >/dev/null ||
+        fail "Invalid registry tag listing for $repository. No latest tags were created."
+    jq -e '.tags | any(. == "latest")' <<<"$tags" >/dev/null
+}
+
+# Print the repositories whose tag listing has no `latest`.
+missing_latest() {
+    local repository
+    (($# > 0)) || fail "At least one recipe repository is required."
+    for repository in "$@"; do
+        if has_latest "$repository"; then
+            echo "keep          $repository:latest (already exists)" >&2
+        else
+            printf '%s\n' "$repository"
+        fi
+    done
+}
+
 bootstrap_latest() {
-    local dry_run=false source repository tags digest status
+    local dry_run=false source subjects repository signed digest status entry
     local -a planned=()
     if [[ "${1:-}" == --dry-run ]]; then
         dry_run=true
         shift
     fi
-    source="${1:-}"
-    shift || true
+    (($# >= 3)) || fail "Usage: bootstrap-latest [--dry-run] <source-sha> <subjects-file> <repository>..."
+    source="$1"
+    subjects="$2"
+    shift 2
     [[ "$source" =~ ^[0-9a-f]{40}$ ]] || fail "A full source commit SHA is required."
-    (($# > 0)) || fail "At least one recipe repository is required."
+    [[ -s "$subjects" ]] || fail "No signed recipe subjects were supplied."
 
-    # Decide for every image before the first write, so a failed listing or a
-    # missing source tag leaves every image as it was. Only a successful
-    # listing without `latest` allows a write.
+    # Decide for every image before the first write, so a failed listing or an
+    # unverified source tag leaves every image as it was. Only a successful
+    # listing without `latest` allows a write, and only of the digest that
+    # Publish Bicep Recipes signed for the source commit.
     for repository in "$@"; do
-        [[ "$repository" =~ ^ghcr\.io/radius-project/[a-z0-9-]+-recipes/[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
-            fail "Not a repository Recipe image: $repository"
-        tags="$(oras repo tags "$repository" --format json)" ||
-            fail "Could not list tags for $repository. No latest tags were created."
-        jq -e '.tags | type == "array" and all(.[]; type == "string")' <<<"$tags" >/dev/null ||
-            fail "Invalid registry tag listing for $repository. No latest tags were created."
-        if jq -e '.tags | any(. == "latest")' <<<"$tags" >/dev/null; then
+        if has_latest "$repository"; then
             echo "keep          $repository:latest (already exists)"
             continue
         fi
+        signed="$(awk -v repository="$repository" '$2 == repository && NF == 2 { print $1 }' "$subjects")"
+        [[ "$signed" =~ ^[0-9a-f]{64}$ ]] ||
+            fail "$repository has no signed digest for $source. No latest tags were created."
         status=0
         digest="$(resolve "$repository:$source")" || status=$?
         [[ "$status" != 10 ]] ||
             fail "$repository:$source does not exist. Publish Bicep Recipes tags every main commit; wait for its run on $source to finish, then retry. No latest tags were created."
         [[ "$status" == 0 ]] ||
             fail "Could not resolve $repository:$source. No latest tags were created."
+        [[ "$digest" == "sha256:$signed" ]] ||
+            fail "$repository:$source is $digest, not the signed digest sha256:$signed. No latest tags were created."
         planned+=("$repository $digest")
     done
 
@@ -220,9 +249,13 @@ promote)
     shift
     promote "$@"
     ;;
+missing-latest)
+    shift
+    missing_latest "$@"
+    ;;
 bootstrap-latest)
     shift
     bootstrap_latest "$@"
     ;;
-*) fail "Expected publish, tag-version, promote or bootstrap-latest." ;;
+*) fail "Expected publish, tag-version, promote, missing-latest or bootstrap-latest." ;;
 esac

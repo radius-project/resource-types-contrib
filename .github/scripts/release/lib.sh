@@ -172,16 +172,22 @@ rtc_is_valid_prerelease() {
 }
 
 # Print the unique OCI Recipe sources a recipe pack references, one per line.
-# Only literal `source: '<registry>/<repository>:<tag>'` (or `@<digest>`)
-# values in the pack's top-level Bicep templates count; interpolated values and
-# non-OCI strings are skipped.
+# Only literal `source` values of entries directly under `properties.recipes`
+# count (recipe-pack-sources.awk); comments, nested keys, interpolated values
+# and non-OCI strings are skipped. Fails, possibly after partial output, when a
+# template can't be read or parsed, so callers must check the exit status.
 rtc_recipe_pack_oci_sources() {
-    local pack_dir reference
+    local pack_dir files file reference
     pack_dir="$RTC_REPO_ROOT/$(rtc_recipe_pack_dir "$1")"
     reference='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
-    find "$pack_dir" -mindepth 1 -maxdepth 1 -type f -name '*.bicep' -print0 |
-        xargs -0 sed -nE "s/^[[:space:]]*source:[[:space:]]*'([^']+)'.*/\1/p" |
-        { grep -E "$reference" || true; } | sort -u
+    files="$(find "$pack_dir" -mindepth 1 -maxdepth 1 -type f -name '*.bicep')" || return 1
+    if [[ -z "$files" ]]; then
+        echo "Error: no Bicep templates under '$pack_dir'" >&2
+        return 1
+    fi
+    while IFS= read -r file; do
+        awk -f "$RTC_RELEASE_LIB_DIR/recipe-pack-sources.awk" "$file" || exit 1
+    done <<<"$files" | { grep -E "$reference" || [[ $? == 1 ]]; } | sort -u
 }
 
 # True when <repository> is a Recipe image this repository publishes
