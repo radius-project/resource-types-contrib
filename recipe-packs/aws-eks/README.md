@@ -334,19 +334,24 @@ Pull requests check what the Recipe compiles to, its input checks, and the pack 
 
 ## Search on Amazon OpenSearch Service
 
-The `Radius.AI/search` Recipe, [`aws-opensearch.bicep`](../../AI/search/recipes/aws/bicep/aws-opensearch.bicep), creates an OpenSearch Service domain running OpenSearch 2.19 on one `t3.small.search` node with `searchVolumeSize` GiB of `gp3` storage, 10 by default, in the first subnet of `subnetIds`. The domain encrypts data at rest and between nodes, and accepts only HTTPS with TLS 1.2 or 1.3 and forward-secret ciphers (`Policy-Min-TLS-1-2-PFS-2023-10`). A client that supports only TLS 1.2 without forward secrecy can't connect. AWS changes a domain's TLS policy in place, usually without a blue/green deployment. It returns `endpoint`, the domain's `https://` URL, and `awsIamPolicy`.
+The `Radius.AI/search` Recipe, [`aws-opensearch.bicep`](../../AI/search/recipes/aws/bicep/aws-opensearch.bicep), creates an OpenSearch Service domain running OpenSearch 2.19 on one `t3.small.search` node with `searchVolumeSize` GiB of `gp3` storage, 10 by default, in the first subnet of `subnetIds`. The domain encrypts data at rest and between nodes, and accepts only HTTPS with TLS 1.2 or 1.3 and forward-secret ciphers (`Policy-Min-TLS-1-2-PFS-2023-10`). A client that supports only TLS 1.2 without forward secrecy can't connect. AWS changes a domain's TLS policy in place, usually without a blue/green deployment. It returns `awsIamPolicy` and:
+
+| Property | Value |
+| --- | --- |
+| `endpoint` | The domain's `https://` URL |
+| `region` | The Environment's AWS Region |
 
 The domain name is `search-<hash>`, with the same hash as [MySQL names](#mysql-on-amazon-rds). Changing `eksClusterName` or the Environment's Kubernetes namespace changes the name, so the next deploy creates an empty domain, and Radius v0.63.0 and later delete the old one, with its indexes, without a snapshot. Before you change either one, [take a manual snapshot](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/managedomains-snapshots.html) and restore it into the new domain.
 
 ### Search access
 
-OpenSearch Service has no API keys, so the AWS Recipe returns no `apiKey` secret. Instead, apps sign each request with AWS credentials ([SigV4](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/request-signing.html)), which most OpenSearch clients support:
+OpenSearch Service has no API keys, so the AWS Recipe returns no `apiKey` secret. Instead, apps sign each request with AWS credentials and `region` ([SigV4](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/request-signing.html), service `es`), which most OpenSearch clients support:
 
 - The domain's access policy allows the account and leaves the decision to IAM, so only principals whose own policy allows `es:ESHttp*` on the domain get in.
 - `awsIamPolicy` allows the HTTP methods on this domain only. A `Radius.Compute/containers` resource that connects to the search resource gets it on its role through [EKS Pod Identity](#aws-credentials-for-containers), so its pods can call the domain and others can't.
 - An app written for the Azure Recipe's `apiKey` and the Azure AI Search API doesn't work against OpenSearch. Both platforms return `endpoint`, but the APIs differ.
 - A pod that is denied can keep getting `403` after its role gets access, for example when you add the connection to a running app. In a live test, a pod stayed denied for at least 3 minutes, and restarting it, which gets new credentials, fixed it.
-- `awsIamPolicy` is new in the `Radius.AI/search` Resource Type. Radius drops a Recipe output that the registered type doesn't declare, and the type Radius v0.63.0 registers doesn't have it, so connected containers get no access. Until a Radius release includes it, register the type from this repository with `rad resource-type create --from-file AI/search/search.yaml`.
+- `awsIamPolicy` and `region` are new in the `Radius.AI/search` Resource Type. Radius drops a Recipe output that the registered type doesn't declare, and the type Radius v0.63.0 registers has neither, so connected containers get no access and no `CONNECTION_SEARCH_REGION`. Until a Radius release includes them, register the type from this repository with `rad resource-type create --from-file AI/search/search.yaml`.
 
 ### Search network access
 
