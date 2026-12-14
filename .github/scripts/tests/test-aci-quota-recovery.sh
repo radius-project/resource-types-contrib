@@ -465,6 +465,13 @@ grep -q '^param desiredCount int = 3$' \
 if grep -q desiredCount "$REPO_ROOT/recipe-packs/azure-aci/azure-aci.bicep"; then
     fail "checked-in multi-instance pack must retain recipe defaults"
 fi
+# The MCR nginx image returns 404 on / unless its page is copied into the served root.
+container_app="$REPO_ROOT/Compute/containers/test/app.bicep"
+nginx_count=$(grep -c "image: 'mcr.microsoft.com/azurelinux/base/nginx:" "$container_app")
+((nginx_count > 0)) || fail "containers test app must use the MCR nginx image"
+[[ "$(grep -c '^        args: nginxArgs$' "$container_app")" == "$nginx_count" &&
+    "$(grep -c '^        command: nginxCommand$' "$container_app")" == "$nginx_count" ]] ||
+    fail "every MCR nginx container must copy its page into the served root"
 
 mkdir -p "$FIXTURE/AI/models/recipes/azure/bicep" "$FIXTURE/Data/unrelated/recipes/azure/bicep"
 touch "$FIXTURE/AI/models/recipes/azure/bicep/model.bicep" \
@@ -567,6 +574,9 @@ assert slots == {0, 1, 2, 3}
 assert re.search(r"name: Release ACI capacity.*?if: always\(\).*?run: make cleanup-azure-resources",
                  worker, re.S)
 assert "rrttest-${{ github.run_id }}-${{ github.run_attempt }}-aci" in worker
+# ACI capacity differs from the PostgreSQL and OpenAI regions, so ACI has its own setting.
+assert "AZURE_LOCATION: ${{ vars.RTC_ACI_TEST_LOCATION || 'southcentralus' }}" in worker
+assert "vars.AZURE_LOCATION" not in worker
 assert "RTC_ACI_TEST_SCOPE: only" in worker
 assert "RTC_ACI_TEST_SCOPE=only RECIPE_PLATFORM_FILTER=azure make test" in worker
 assert 'if [[ "$RELEASE_CANDIDATE" != true ]]; then\n            export RTC_ACI_TEST_DESIRED_COUNT=1' in worker
