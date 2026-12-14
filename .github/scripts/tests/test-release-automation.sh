@@ -519,6 +519,10 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         kind: 'bicep'
         source: 'mcr.microsoft.com/bicep/avm/res/sql/server:0.21.4'
       }
+      'Radius.Data/rabbitMQ': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/unused:latest' /* comment */ == '' ? 'mcr.microsoft.com/bicep/avm/res/a:1.0.0' : 'mcr.microsoft.com/bicep/avm/res/sql/server:0.21.4'
+      }
       'Radius.Data/postgreSqlDatabases': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/postgresqldatabases:latest'
@@ -753,6 +757,39 @@ test_recipe_pack_source_parser() {
         "    source: 'a:latest'" "  } } }" "})")" "recipePacks string outside a resource declaration"
     assert_eq "" "$(parse "resource p 'Radius.Core/environments@2025-08-01-preview' = {" \
         "  properties: { recipes: { $entry" "    source: 'a:latest'" "  } } }" "}")" "other resource type"
+    # Comments are whitespace: a value ends only where Bicep ends it.
+    assert_eq "" "$(pack "        source: 'u:latest' /* comment */ == '' ? 'a:1' : 'b:1'")" "block comment inside an expression"
+    assert_eq "" "$(pack "        source: 'u:latest' /* comment" "        */ == '' ? 'a:1' : 'b:1'")" \
+        "multi-line block comment inside an expression"
+    assert_eq "" "$(pack "        source: 'u:latest' // comment" "          ? 'a:1'" "          : 'b:1'")" \
+        "ternary continued on the next line"
+    assert_eq "" "$(pack "        source: x" "          ? 'u:latest'" "          : 'b:1'")" "multi-line ternary branch"
+    assert_eq "a:1 b:1" "$(pack "        kind: '/* not a comment'" "        source: 'a:1' // '*/'" "      }" \
+        "      'Radius.Data/mySqlDatabases': {" "        source: 'b:1' /* '//' */" | tr '\n' ' ' | sed 's/ $//')" \
+        "comment markers in strings and comments"
+    assert_eq "a:1 b:1" "$(parse "resource p 'Radius.Core/recipePacks@2025-08-01-preview' = {" \
+        "  properties: { recipes: { $entry source: 'a:1', kind: 'bicep' }, 'Radius.Data/x': { source: 'b:1' } } }" "}" |
+        tr '\n' ' ' | sed 's/ $//')" "single-line entries"
+    assert_eq "a:1" "$(parse "resource /* c */ p 'Radius.Core/recipePacks@2025-08-01-preview' = /* c */ if /* c */ (a && !empty(b)) {" \
+        "  properties: { recipes: { $entry" "    source: 'a:1'" "  } } }" "}")" "conditional declaration"
+    # Forms whose sources can't be read literally fail instead of being skipped.
+    if parse "resource p 'Radius.Core/recipePacks@2025-08-01-preview' = [for x in xs: {" \
+        "  properties: { recipes: { $entry" "    source: 'a:1'" "  } } }" "}]" >/dev/null; then
+        fail "parser accepted a resource loop of Recipe Packs"
+    fi
+    if parse "resource p 'Radius.Core/recipePacks@2025-08-01-preview' = {" "  properties: {" "    recipes: r" "  }" "}" \
+        >/dev/null; then
+        fail "parser accepted a recipes variable"
+    fi
+    if pack "        x: 1" "      }" "      'Radius.Data/x': union({ source: 'a:1' }, {})" "      'Radius.Data/y': {" >/dev/null; then
+        fail "parser accepted a recipe entry expression"
+    fi
+    if parse "resource p 'Radius.Core/recipePacks@2025-08-01-preview' = {" "  properties: union({}, {})" "}" >/dev/null; then
+        fail "parser accepted a properties expression"
+    fi
+    if pack "        x: 1" "      }" "      'Radius.Data/x': [" "      ]" "      'Radius.Data/y': {" >/dev/null; then
+        fail "parser accepted a recipe entry array"
+    fi
 }
 
 test_recipe_pack_release_is_synced() {

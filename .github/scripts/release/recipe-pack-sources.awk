@@ -19,9 +19,12 @@
 #
 # Comments, `source` keys nested deeper in an entry (for example inside
 # `parameters`), and values that aren't a single plain string (interpolations
-# and expressions) are skipped. A source string with an escape sequence or a
-# line break, an unterminated string or comment, and unbalanced brackets fail
-# with exit status 1.
+# and expressions, including ternaries continued on the next line) are skipped.
+# Conditional declarations (`= if (...) {`) are read. These fail with exit
+# status 1: a source string with an escape sequence or a line break, an
+# unterminated string or comment, unbalanced brackets, a resource loop of Recipe
+# Packs, and a `properties`, `recipes` or recipe entry value that isn't an
+# object literal, since its sources can't be read here.
 #
 # Usage: awk -f recipe-pack-sources.awk <pack>.bicep
 
@@ -95,6 +98,7 @@ function token(kind, value) {
     }
     member_start = 0
     pending = ""
+    if (expect_value && object_required()) fail("the " key " value of a Recipe Pack must be an object literal")
     if (depth == 0) declaration(kind, value)
     if (kind == "string" && expect_value && key == "source" && depth == 4 && stack[1] == "pack" &&
         stack[2] == "properties" && stack[3] == "recipes" && index(value, "${") == 0) {
@@ -111,13 +115,32 @@ function declaration(kind, value) {
     else if (decl == 1 && kind == "identifier") decl = 2
     else if (decl == 2 && kind == "string" && value ~ /^Radius\.Core\/recipePacks@/) decl = 3
     else if (decl == 3 && kind == "other" && value == "=") decl = 4
+    else if (decl == 4 && kind == "identifier" && value == "if") decl = 5
     else decl = 0
 }
 
-# A source counts only when the string is the whole value.
+# True where the next value must be an object: a pack's `properties`, their
+# `recipes`, and each recipe entry.
+function object_required() {
+    return (depth == 1 && stack[1] == "pack" && key == "properties") ||
+        (depth == 2 && stack[1] == "pack" && stack[2] == "properties" && key == "recipes") ||
+        (depth == 3 && stack[1] == "pack" && stack[2] == "properties" && stack[3] == "recipes")
+}
+
+# A source counts only when the string is the whole value. A newline ends the
+# value unless the next line continues a ternary with `?` or `:`.
 function flush_source() {
     if (pending != "") print pending
     pending = ""
+    line_ended = 0
+}
+
+# Called before each significant character. On the same line, any further
+# token cancels the pending source; after a line break, it ends the value.
+function settle(c) {
+    if (!line_ended) return
+    if (c == "?" || c == ":") pending = ""
+    flush_source()
 }
 
 function open_scope(label) {
@@ -149,18 +172,17 @@ END {
     while (i <= n) {
         c = substr(text, i, 1)
         if (c == "/" && substr(text, i + 1, 1) == "/") {
-            flush_source()
             j = index(substr(text, i), "\n")
             i = j ? i + j - 1 : n + 1
             continue
         }
         if (c == "/" && substr(text, i + 1, 1) == "*") {
-            flush_source()
             j = index(substr(text, i + 2), "*/")
             if (!j) fail("unterminated comment")
             i += j + 3
             continue
         }
+        if (c !~ /[ \t\r\n]/) settle(c)
         if (c == "'") {
             token("string", read_string())
             continue
@@ -173,7 +195,7 @@ END {
             continue
         }
         if (c == "\n") {
-            flush_source()
+            if (pending != "") line_ended = 1
             if (depth == 0) decl = 0
             member_start = 1
         } else if (c == ",") {
@@ -185,12 +207,14 @@ END {
             candidate = ""
         } else if (c == "{") {
             if (depth == 0) {
-                open_scope(decl == 4 ? "pack" : "other")
+                open_scope(decl == 4 || decl == 5 ? "pack" : "other")
                 decl = 0
             } else {
                 open_scope(expect_value ? key : "")
             }
         } else if (c == "[" || c == "(") {
+            if (expect_value && object_required()) fail("the " key " value of a Recipe Pack must be an object literal")
+            if (depth == 0 && decl == 4 && c == "[") fail("resource loops of Recipe Packs are not supported")
             open_scope(c)
         } else if (c == "}" || c == "]" || c == ")") {
             close_scope(c)
