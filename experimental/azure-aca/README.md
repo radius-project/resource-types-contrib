@@ -1,22 +1,35 @@
 # Experimental Azure Container Apps Recipe Pack
 
-`azure-aca` runs a [portable Radius app](app.bicep) on an **existing** Azure Container Apps (ACA) managed environment. The [pack](azure-aca.bicep) uses native HTTPS ingress, a Key Vault reference and a writable Azure Files mount. This is a subset of [radius-project/radius#13377](https://github.com/radius-project/radius/issues/13377) and the [core resource mappings](https://github.com/radius-project/radius/blob/main/eng/design-notes/extensibility/2026-10-ecs-aca-core-resource-mappings.md). It is outside automatic pack discovery and publication. It does not replace the ACI or default packs.
+`azure-aca` runs a [two-service Radius app](app.bicep) on an **existing** Azure Container Apps (ACA) managed environment. The frontend calls the backend over internal HTTPS on every request. Only the backend checks the Key Vault secret and reads the original release marker from Azure Files. An [optional HTTP route](route.bicep) exposes a path to the frontend without enabling direct external ingress on either app.
+
+This Phase 1A prototype implements a subset of [radius-project/radius#13377](https://github.com/radius-project/radius/issues/13377) and the [core resource mappings](https://github.com/radius-project/radius/blob/main/eng/design-notes/extensibility/2026-10-ecs-aca-core-resource-mappings.md). The [pack](azure-aca.bicep) is outside automatic discovery and publication. It does not replace the ACI or default packs.
 
 ## Scope
 
-- [Containers](modules/containers.bicep): one public Linux image, one HTTP listener on a TCP port, one replica, optional command, arguments and plain environment variables. Use an ACA-compatible container name. Omit requests for 0.25 CPU and 512 MiB, or request matching multiples through 2 CPU and 4096 MiB (`'0.25'`, `'0.5'`, `'0.75'`, `'1'`, etc.). No limits, probes, working directory, init containers, autoscaling, platform options, Dapr or Radius routes.
+- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource becomes a separate Container App with one public Linux image, one HTTP listener on a TCP port, one replica, optional command, arguments and plain environment variables. Use an ACA-compatible container name. Omit requests for 0.25 CPU and 512 MiB, or request matching multiples through 2 CPU and 4096 MiB (`'0.25'`, `'0.5'`, `'0.75'`, `'1'`, etc.). No limits, probes, working directory, init containers, autoscaling, platform options or Dapr.
+- [Routes](modules/routes.bicep): one `Microsoft.App/managedEnvironments/httpRouteConfigs` per `Radius.Compute/routes` resource, with an HTTPS listener on port 443. The route owns only this child resource. Different rules can target different Container Apps.
 - [Secrets](modules/secrets.bicep): one generic, nonempty string key. A user-assigned identity has **Key Vault Secrets User** only on this secret's dedicated vault. ACA resolves the versionless URL. No base64, secret volumes or registry credentials.
 - [Persistent volumes](modules/persistentvolumes.bicep): one positive `sizeInGib`, one `ReadWriteMany` SMB share and one mount. The storage account key goes directly to the environment storage binding. The app receives only a mount. Other workloads in that environment can reference the binding; use a trusted test environment.
 
-Declare dependencies in `connections`. Match `secretKeyRef` by secret resource name and key, and `persistentVolume.resourceId` by connection source, not alias. Unless disabled, `CONNECTION_<ALIAS>_<KEY>` references the secret and volume defaults expose the declared size and access mode. Explicit variables take precedence. Both connections are optional.
+Declare dependencies in `connections`. A peer container supplies only `CONNECTION_<ALIAS>_HOSTS`, a JSON map of container names to provider-returned hosts. The frontend reads `web` from `CONNECTION_BACKEND_HOSTS`; it receives no backend environment, identity, token or mount. Match `secretKeyRef` by secret resource name and key, and `persistentVolume.resourceId` by connection source, not alias. `CONNECTION_<ALIAS>_<KEY>` references the secret and volume defaults expose the declared size and access mode. Explicit variables take precedence. Set `disableDefaultEnvVars: true` per connection to suppress generated variables.
+
+### Routing and exposure
+
+Both apps are internal by default. [ACA environment routes can expose internal apps](https://learn.microsoft.com/azure/container-apps/rule-based-routing) without changing their ingress settings. Only enable `allowHttpRoutes` in a trusted environment where route authors can be trusted to publish their targets. On an internet-facing environment the route is public and unauthenticated. The demo never targets the backend. For direct ingress on a standalone workload, the full Radius `externalIngressContainerId` replaces the previous pack-wide `externalIngress` switch. Do not combine it with `allowHttpRoutes`.
+
+Deploy the target containers before their routes. A destination is not a Radius connection. The recipe reads the existing Radius container in the route's group, compares the full ID, application, environment, container name and port, then extracts the ACA app name from `properties.hosts[containerName]` after checking the managed environment's internal domain. It does not hash the route ID to guess the target or change existing Container App names.
+
+Only HTTP rules with path matches are supported. Omitted `kind` means HTTP; omitted `httpPath` means `/`. More specific paths come first, with declaration order breaking ties. `/demo` matches `/demo` and `/demo/items`, not `/demonstration`. Paths are case-sensitive and forwarded unchanged. The recipe rejects custom hostnames, non-HTTP kinds, method, header and query filters, empty rules or match lists, and nonliteral or relative paths.
 
 ## Prerequisites
 
-Use Bash on Linux with `jq`, OpenSSL, curl, Azure CLI with `containerapp`, and a configured `rad` workspace with the Azure provider credential. Use a matching Radius CLI and control plane with Recipe Packs, `context.azure.resourceNameHash` and the three `2025-08-01-preview` types from this repository. Check `rad resource-type list` and [register any missing types](../../docs/contributing/testing-resource-types-recipes.md) before continuing.
+Use Bash on Linux with `jq`, OpenSSL, curl, Azure CLI with `containerapp`, and a configured `rad` workspace with the Azure provider credential. Use a matching Radius CLI and control plane with Recipe Packs, `context.azure.resourceNameHash` and the four `2025-08-01-preview` types above. Check `rad resource-type list` and [register any missing types](../../docs/contributing/testing-resource-types-recipes.md) before continuing.
 
 Use an existing Consumption-capable environment in the **same subscription and Azure resource group** as the provider. Allow public image pulls, Key Vault access and SMB to Azure Files (TCP 445). The Radius provisioning identity needs rights to create and delete the resources, write secrets and environment storage, list storage keys, assign the identity and manage the vault's role assignment. Shared key access must be permitted. Use disposable data; Azure charges apply.
 
-From the repository root, prepare the ignored Bicep configuration. The optional local test uses Node.js 24 and cached Radius types. It compiles all five templates and evaluates synthetic snapshots, not Azure resources.
+For the optional route, the recipe deployment needs read access to the Radius containers and managed environment, plus permission to create, update and delete `httpRouteConfigs` on that environment. Use an Azure CLI with `az containerapp env http-route-config list`.
+
+From the repository root, prepare the ignored Bicep configuration. With Node.js 24 and cached Radius types, `node --test test.js` compiles all seven templates, substitutes synthetic provider reads for snapshots, exercises the frontend with a stubbed backend and runs the lifecycle against local stubs. This does not verify live extension lookups, DNS, ingress, persistence or deletion.
 
 ```bash
 cd experimental/azure-aca
@@ -28,7 +41,7 @@ node --test test.js
 
 ## Opt-in lifecycle smoke test
 
-Use [smoke.js](smoke.js) instead of the manual registration, deployment and cleanup steps below. It requires Node.js 24 or later on Linux, the prerequisites above and **all three modules already published** at the same tag. It never publishes modules. The signed-in Azure CLI user needs read access to the resource group, Container Apps environment, apps and storage bindings. The named Radius workspace must allow listing, creating and deleting groups and managing their contents.
+Use [smoke.js](smoke.js) instead of the manual registration, deployment and cleanup steps below. It requires Node.js 24 or later on Linux, the prerequisites above and **all four modules already published** at the same tag. It never publishes modules. The signed-in Azure CLI user needs read access to the resource group, Container Apps environment, apps, storage bindings and, for `--external`, HTTP routes. The named Radius workspace must allow listing, creating and deleting groups and managing their contents.
 
 From `experimental/azure-aca`, export `WORKSPACE` (Radius workspace name), `SUBSCRIPTION` (Azure subscription ID), `AZURE_RG`, `ACA_ENV`, `REPO` and `TAG` as described below. **This creates billable resources and deletes the test data.** By default, run from a host that can resolve and reach the internal HTTPS endpoint inside the same ACA environment. For a deliberately public, unauthenticated demo on an internet-facing environment only, append `--external`. The runner ignores `EXTERNAL` and never changes ingress on a failed probe.
 
@@ -36,15 +49,15 @@ From `experimental/azure-aca`, export `WORKSPACE` (Radius workspace name), `SUBS
 node smoke.js --live
 ```
 
-The runner checks that its random Radius group name is unused before creating it. Do not add anything to this group. It deploys the pack and sample, passes a new disposable token on stdin for each release and checks HTTPS 200 with `secret=present current=v1 first=v1`, then `secret=present current=v2 first=v1` on the same app and storage binding. It retries each readiness and inventory check up to 30 times, five seconds apart, with a ten-second HTTPS timeout.
+The runner checks that its random Radius group name is unused before creating it. Do not add anything to this group. It deploys the pack and sample, passes a new disposable token on stdin for each release and checks HTTPS 200 with `frontend=v1 secret=present current=v1 first=v1`, then `frontend=v1 secret=present current=v2 first=v1` on the same apps and storage binding. `--external` also deploys `/demo`, changes it to `/updated` on the same route and verifies that the only target is the frontend. The private run creates no route. The runner retries HTTPS and deletion inventory checks up to 30 times, five seconds apart, with a ten-second HTTPS timeout.
 
-After success or a failed probe, the runner deletes the container first and waits up to 600 seconds for Azure to remove it before deleting the Radius application. It checks that the app, storage account, vault, identity and environment storage binding are gone, removes the Radius environment, pack and group, then verifies that the group is gone and the original ACA environment still has the same ID and location. It never deletes the Azure resource group or managed environment.
+After success or a failed probe, the runner waits for route deletion before removing the frontend, then the backend, waiting up to 600 seconds for each app before deleting its dependencies. It checks that both apps, storage account, vault, identity and storage binding are gone, removes the Radius environment, pack and group, then verifies that the group is gone and the original ACA environment still has the same ID, location and domain. It never deletes the Azure resource group or managed environment.
 
 If a deployment leaves ownership uncertain or a cleanup step fails, the runner exits nonzero without forcing deletion. Use the printed group name, error code and correlation ID when available to [diagnose](#diagnose-before-cleanup) and [finish cleanup](#clean-up) manually. To exercise only the stubbed lifecycle checks without any cloud access or Bicep cache, run `node --test --test-name-pattern=smoke test.js`.
 
 ## Publish and register
 
-Set `SUBSCRIPTION`, `AZURE_RG`, `ACA_ENV` (existing environment name), `REPO` (registry host and repository prefix without `br:` or trailing slash) and `TAG` (a fresh immutable tag). Sign in to Azure and your OCI registry first. Radius must be able to pull all three modules; use a registry readable by the control plane, not a workstation-only registry. No prepublished ACA modules are assumed.
+Set `SUBSCRIPTION`, `AZURE_RG`, `ACA_ENV` (existing environment name), `REPO` (registry host and repository prefix without `br:` or trailing slash) and `TAG` (a fresh immutable tag). Sign in to Azure and your OCI registry first. Radius must be able to pull all four modules; use a registry readable by the control plane, not a workstation-only registry. No prepublished ACA modules are assumed.
 
 ```bash
 set -euo pipefail
@@ -52,21 +65,22 @@ azure=(--subscription "$SUBSCRIPTION" --resource-group "$AZURE_RG")
 env_info=$(az containerapp env show "${azure[@]}" --name "$ACA_ENV" -o json)
 env_id=$(jq -er .id <<<"$env_info")
 location=$(jq -er .location <<<"$env_info")
-for module in containers secrets persistentvolumes; do
+for module in containers secrets persistentvolumes routes; do
   rad bicep publish --file "modules/$module.bicep" --target "br:$REPO/$module:$TAG"
 done
 ```
 
-Create a fresh **Radius** group and environment. The pack list is replaced, not merged. Ingress defaults to internal. For a public demo only, set `EXTERNAL=true` before this step on an internet-facing environment. That exposes every app using this pack without authentication.
+Create a fresh **Radius** group and environment. The pack list is replaced, not merged. For a routed demo only, set `ALLOW_HTTP_ROUTES=true` before this step. The pack otherwise refuses route deployments.
 
 ```bash
-group="aca-demo-$(openssl rand -hex 4)"
+group="aca-demo-$(openssl rand -hex 16)"
+rad group list -o json | jq -e --arg name "$group" 'type == "array" and all(.[]; (.name | ascii_downcase) != $name)'
 rad group create "$group"
 rad env create demo -g "$group" --azure-subscription-id "$SUBSCRIPTION" --azure-resource-group "$AZURE_RG"
 rad deploy azure-aca.bicep -g "$group" -e demo \
   -p recipeRepository="$REPO" -p recipeTag="$TAG" \
   -p acaEnvironmentId="$env_id" -p acaLocation="$location" \
-  -p externalIngress=@/dev/stdin <<<"${EXTERNAL:-false}"
+  -p allowHttpRoutes=@/dev/stdin <<<"${ALLOW_HTTP_ROUTES:-false}"
 rad env update demo -g "$group" --recipe-packs azure-aca
 ```
 
@@ -77,17 +91,25 @@ Keep the same shell and group. Generate a disposable value for each deployment a
 ```bash
 deploy_demo() {
   openssl rand -hex 32 | jq -R . | rad deploy app.bicep -g "$group" -e demo \
-    -p token=@/dev/stdin -p release="$1"
+    -p token=@/dev/stdin -p release="$1" -p frontendRelease="${2:-v1}"
 }
 deploy_demo v1
-host=$(rad resource show Radius.Compute/containers demo-web -g "$group" -o json | jq -er '.properties.hosts.web')
-app_id=$(az containerapp show "${azure[@]}" -n "${host%%.*}" --query id -o tsv)
-printf 'https://%s/\n' "$host"
+backend=$(rad resource show Radius.Compute/containers demo-web -g "$group" -o json | jq -er '.properties.hosts.web')
+frontend=$(rad resource show Radius.Compute/containers demo-frontend -g "$group" -o json | jq -er '.properties.hosts.frontend')
+backend_id=$(az containerapp show "${azure[@]}" -n "${backend%%.*}" --query id -o tsv)
+frontend_id=$(az containerapp show "${azure[@]}" -n "${frontend%%.*}" --query id -o tsv)
+host=$frontend
+if [[ "${ALLOW_HTTP_ROUTES:-false}" == true ]]; then
+  rad deploy route.bicep -g "$group" -e demo
+  host=$(rad resource show Radius.Compute/routes demo-route -g "$group" -o json | jq -er '.properties.listener.hostname')
+  route_id="$env_id/httpRouteConfigs/${host%%.*}"
+fi
+printf 'https://%s/demo\n' "$host"
 ```
 
-Run `curl -fsS "https://$host/"` from another app **inside the same ACA environment** for internal ingress, or from your workstation for a public demo. Expect `secret=present current=v1 first=v1`. The server starts only after checking that the secret is nonempty. It serves a status page, not the mount or secret.
+Run `curl -fsS "https://$host/demo"` from another app **inside the same ACA environment** for internal ingress, or from your workstation for a public route. Expect `frontend=v1 secret=present current=v1 first=v1`. The backend starts only after checking that the secret is nonempty. The frontend forwards only a status line, not the mount or secret.
 
-Run `deploy_demo v2` and repeat the HTTPS request after the new revision is ready. Expect `secret=present current=v2 first=v1`: the new process read the original marker from the share. This does not prove immediate secret rotation; ACA refreshes versionless references asynchronously.
+Run `deploy_demo v2` and repeat the request after the new backend revision is ready. Expect `frontend=v1 secret=present current=v2 first=v1`: the new process read the original marker from the share. This does not prove immediate secret rotation; ACA refreshes versionless references asynchronously. Use `deploy_demo v2 v2` to change the frontend marker while retaining the backend release. With routing enabled, `rad deploy route.bicep -g "$group" -e demo -p path=/updated` changes just the route. Request `/updated` on the same listener.
 
 ## Diagnose before cleanup
 
@@ -98,20 +120,26 @@ az monitor activity-log list "${azure[@]}" --offset 1h --status Failed \
   --query '[].{time:eventTimestamp,operation:operationName.value,resource:resourceId,correlation:correlationId}' -o table
 ```
 
-Check the environment ID and region, role assignment permissions, vault reachability, storage policy and SMB connectivity. A new vault role can take time to propagate; retry `deploy_demo v1` in the same group after it takes effect. If deployment failed before `app_id` was saved, identify the specific app from the failed operation and confirm its ID before cleanup. Skip checks only for resources confirmed never created. If Radius requires `--force` after a failed deployment, inventory the Azure resources first: forced deletion can leave orphans.
+Check the environment ID and region, role assignment permissions, vault reachability, storage policy and SMB connectivity. A new vault role can take time to propagate; retry `deploy_demo v1` in the same group after it takes effect. If deployment failed before saving the route or app IDs, identify each resource from the failed operation and confirm ownership before cleanup. Skip checks only for resources confirmed never created. Do not force deletion; it can leave orphans.
 
 ## Clean up
 
-Remove the workload **first** and wait for Azure deletion before removing the identity or binding. Deleting the volume destroys its share and data. Do not delete the Azure resource group or managed environment.
+Remove the **route first** if deployed. Wait for Azure deletion at each step before removing the next dependency. Deleting the volume destroys its share and data. Do not delete the Azure resource group or managed environment.
 
 ```bash
+if [[ "${ALLOW_HTTP_ROUTES:-false}" == true ]]; then
+  rad resource delete Radius.Compute/routes demo-route -g "$group" --yes
+  az resource wait --deleted --ids "$route_id" --api-version 2025-07-01 --timeout 600
+fi
+rad resource delete Radius.Compute/containers demo-frontend -g "$group" --yes
+az resource wait --deleted --ids "$frontend_id" --api-version 2025-01-01 --timeout 600
 rad resource delete Radius.Compute/containers demo-web -g "$group" --yes
-az resource wait --deleted --ids "$app_id" --api-version 2025-01-01 --timeout 600
+az resource wait --deleted --ids "$backend_id" --api-version 2025-01-01 --timeout 600
 rad app delete files-demo -g "$group" --yes
 rad env delete demo -g "$group" --yes
 rad recipe-pack delete azure-aca -g "$group" --yes
 rad group delete "$group" --yes
-az containerapp list "${azure[@]}" --query "[?id=='$app_id'].id" -o json | jq -e 'length == 0'
+az containerapp list "${azure[@]}" --query "[?id=='$frontend_id' || id=='$backend_id'].id" -o json | jq -e 'length == 0'
 test "$(az containerapp env show "${azure[@]}" --name "$ACA_ENV" --query id -o tsv)" = "$env_id"
 az containerapp env storage list "${azure[@]}" --name "$ACA_ENV" --query '[].name' -o tsv
 ```

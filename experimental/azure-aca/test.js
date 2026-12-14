@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const vm = require('node:vm');
 const smoke = require('./smoke');
 
 const bicep = process.env.BICEP_CLI || path.join(os.homedir(), '.rad', 'bin', process.platform === 'win32' ? 'bicep.exe' : 'bicep');
@@ -13,7 +14,7 @@ const scope = `/subscriptions/${subscription}/resourceGroups/test/providers`;
 const acaEnvironmentId = `${scope}/Microsoft.App/managedEnvironments/shared`;
 const options = { acaEnvironmentId, acaLocation: 'eastus', recipeRepository: 'example.invalid/demo', recipeTag: 'v1' };
 
-test('render the sample through the ACA pack without publishing or deploying', t => {
+test('render the sample through the ACA pack without publishing or deploying', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'radius-aca-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const run = (...args) => execFileSync(bicep, args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
@@ -21,7 +22,7 @@ test('render the sample through the ACA pack without publishing or deploying', t
     experimentalFeaturesEnabled: { ociEnabled: true },
     extensions: { radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge' },
   }));
-  for (const file of ['app', 'azure-aca', 'modules/containers', 'modules/persistentvolumes', 'modules/secrets']) {
+  for (const file of ['app', 'route', 'azure-aca', 'modules/containers', 'modules/persistentvolumes', 'modules/secrets', 'modules/routes']) {
     const name = path.basename(file);
     const source = fs.readFileSync(path.join(__dirname, `${file}.bicep`), 'utf8');
     const copy = path.join(dir, `${name}.bicep`);
@@ -32,6 +33,17 @@ test('render the sample through the ACA pack without publishing or deploying', t
       assert.equal(template.parameters.context.type, 'secureObject');
       // Snapshots leave secure inputs unevaluated. Use synthetic data only in this temporary copy.
       fs.writeFileSync(copy, source.replace(/^@secure\(\)\r?\n/m, ''));
+    }
+    if (name === 'routes') {
+      const { apps, environment, route } = template.resources;
+      assert.ok(apps.existing && environment.existing);
+      assert.equal(apps.type, 'Radius.Compute/containers@2025-08-01-preview');
+      assert.match(route.properties.copy[0].input.targets[0].containerApp, /reference\(format\('apps\[/);
+      // Only replace the two provider reads. Exercise the real lookup, validation and path ordering.
+      fs.writeFileSync(copy, source
+        .replace(/resource apps .*? existing = /, 'param fixtures object\nvar apps = ')
+        .replace(/\{\s*name: last\(split\(id, '\/'\)\)\s*\}\]/, "fixtures[last(split(id, '/'))]]")
+        .replace('environment.properties.defaultDomain', "'example.invalid'"));
     }
   }
 
@@ -49,14 +61,14 @@ test('render the sample through the ACA pack without publishing or deploying', t
   const recipes = pack(options);
   const token = randomUUID();
   const sample = snapshot('app', { environment: 'test', token }).predictedResources;
-  const [app, secret, disk, web] = sample.map(r => ({ ...r.properties, type: r.type.split('@')[0] }));
+  const [app, secret, disk, web, frontend] = sample.map(r => ({ ...r.properties, type: r.type.split('@')[0] }));
   const prefix = '/planes/radius/local/resourceGroups/test/providers';
-  for (const resource of [app, secret, disk, web]) resource.id = `${prefix}/${resource.type}/${resource.name}`;
+  for (const resource of [app, secret, disk, web, frontend]) resource.id = `${prefix}/${resource.type}/${resource.name}`;
   const recipe = (resource, entries = recipes) => {
     const { source, parameters } = entries[resource.type];
     const name = resource.type.split('/')[1].toLowerCase();
     assert.equal(source, `${options.recipeRepository}/${name}:${options.recipeTag}`);
-    const context = { azure: { resourceNameHash: '0123456789abcdef' }, resource };
+    const context = { azure: { resourceNameHash: resource === frontend ? 'fedcba9876543210' : '0123456789abcdef' }, resource };
     return snapshot(name, { ...parameters, context });
   };
 
@@ -114,12 +126,121 @@ test('render the sample through the ACA pack without publishing or deploying', t
 
   const bare = { ...web, properties: { containers: { api: { image: container.image, ports: { api: { containerPort: 3000 } } } } } };
   delete bare.connections;
-  const updated = recipe(bare, pack({ ...options, externalIngress: true })).predictedResources[0];
+  const direct = pack({ ...options, externalIngressContainerId: web.id });
+  const updated = recipe(bare, direct).predictedResources[0];
   assert.equal(updated.id, aca.id);
   assert.equal(updated.properties.configuration.ingress.external, true);
   assert.equal(updated.properties.configuration.ingress.targetPort, 3000);
   assert.deepEqual(updated.properties.configuration.secrets, []);
   assert.deepEqual(updated.properties.template.volumes, []);
+
+  assert.equal(frontend.properties.connections.backend.source, "[reference('backend').id]");
+  frontend.properties.connections.backend.source = web.id;
+  const hosts = { web: `${aca.name}.internal.example.invalid` };
+  frontend.connections = { backend: { ...web, properties: { ...web.properties, hosts, status: { sensitive: token } } } };
+  const front = recipe(frontend, direct).predictedResources[0];
+  assert.notEqual(front.id, aca.id);
+  assert.equal(front.properties.configuration.ingress.external, false);
+  const [client] = front.properties.template.containers;
+  const hostVar = 'CONNECTION_BACKEND_HOSTS';
+  assert.deepEqual(client.env, [
+    { name: 'FRONTEND_RELEASE', value: 'v1' }, { name: hostVar, value: JSON.stringify(hosts) },
+  ]);
+  let request, url, body, status;
+  vm.runInNewContext(client.args[0], {
+    process: { env: Object.fromEntries(client.env.map(e => [e.name, e.value])) },
+    require: () => ({ createServer(handler) { request = handler; return { listen() {} }; } }),
+    fetch: async address => { url = address; return { ok: true, text: () => status }; },
+    AbortSignal,
+  });
+  const response = { end(value) { body = value; }, writeHead(code) { assert.equal(code, 502); return this; } };
+  status = 'secret=present current=v2 first=v1\n';
+  await request({}, response);
+  assert.equal(url, `https://${hosts.web}/`);
+  assert.equal(body, `frontend=v1 ${status}`);
+  status = token;
+  await request({}, response);
+  assert.equal(body, 'Backend unavailable');
+  const variables = () => recipe(frontend).predictedResources[0].properties.template.containers[0].env;
+  frontend.properties.connections.backend.disableDefaultEnvVars = true;
+  assert.deepEqual(variables(), [client.env[0]]);
+  frontend.properties.connections.backend.disableDefaultEnvVars = false;
+  frontend.properties.containers.frontend.env[hostVar] = { value: 'override' };
+  assert.deepEqual(variables().filter(e => e.name === hostVar), [{ name: hostVar, value: 'override' }]);
+  delete frontend.properties.containers.frontend.env[hostVar];
+  delete frontend.connections.backend.properties.hosts;
+  assert.throws(variables, /one nonempty host/);
+  frontend.connections.backend.properties.status.computedValues = { hosts, private: token };
+  assert.deepEqual(variables(), client.env);
+  frontend.connections.backend.id = disk.id;
+  assert.throws(variables, /declared source/);
+  frontend.connections.backend.id = web.id;
+  frontend.properties.connections.BACKEND = { source: web.id };
+  frontend.connections.BACKEND = frontend.connections.backend;
+  assert.throws(variables, /names collide/);
+  delete frontend.properties.connections.BACKEND;
+  delete frontend.connections.BACKEND;
+
+  const [example] = snapshot('route', { environment: 'test' }).predictedResources.filter(r => r.type.startsWith('Radius.Compute/routes'));
+  const route = { ...example.properties, type: 'Radius.Compute/routes' };
+  const [rule] = route.properties.rules;
+  assert.equal(rule.destinationContainer.resourceId, "[reference('frontend').id]");
+  rule.destinationContainer.resourceId = frontend.id;
+  route.properties.application = app.id;
+  const second = { ...frontend, name: 'second', id: `${prefix}/Radius.Compute/containers/second` };
+  const fixtures = Object.fromEntries([frontend, second].map((r, i) => [r.name, {
+    id: r.id,
+    properties: { ...r.properties, application: app.id, hosts: { frontend: `${i ? 'ca-2222222222222222' : front.name}.internal.example.invalid` } },
+  }]));
+  const context = { resource: route, application: { id: app.id }, environment: { id: 'test' }, azure: { resourceNameHash: '3333333333333333' } };
+  const routed = pack({ ...options, allowHttpRoutes: true });
+  const render = (pack = routed) => snapshot('routes', { ...pack[route.type].parameters, context, fixtures });
+  assert.equal(routed[route.type].source, `${options.recipeRepository}/routes:v1`);
+  assert.throws(() => render(recipes), /allowHttpRoutes/);
+  assert.throws(() => pack({ ...options, allowHttpRoutes: true, externalIngressContainerId: web.id }), /not both/);
+  const first = render();
+  const [config] = first.predictedResources;
+  assert.equal(config.id, `${acaEnvironmentId}/httpRouteConfigs/route3333333333333333`);
+  assert.equal(config.properties.rules[0].targets[0].containerApp, front.name);
+  assert.match(first.outputs.result, /'listener', createObject\('hostname', reference\(.*\.fqdn, 'port', 443, 'protocol', 'HTTPS'/);
+  assert.ok(first.outputs.result.includes(`createArray('${config.id}')`));
+  rule.matches.push({ httpPath: '/' });
+  route.properties.rules.push({
+    matches: [{ httpPath: '/demo/items/ ' }, { httpPath: '/help' }],
+    destinationContainer: { ...rule.destinationContainer, resourceId: second.id },
+  });
+  const [changed] = render().predictedResources;
+  assert.equal(changed.id, config.id);
+  assert.deepEqual(changed.properties.rules.map(r => [r.routes[0].match, r.targets[0].containerApp]), [
+    [{ pathSeparatedPrefix: '/demo/items', caseSensitive: true }, 'ca-2222222222222222'],
+    [{ pathSeparatedPrefix: '/demo', caseSensitive: true }, front.name],
+    [{ pathSeparatedPrefix: '/help', caseSensitive: true }, 'ca-2222222222222222'],
+    [{ prefix: '/' }, front.name],
+  ]);
+  const target = fixtures[frontend.name].properties;
+  for (const [object, key, value, message] of [
+    [route.properties, 'kind', 'TCP', /HTTP rules/],
+    [route.properties, 'hostnames', ['example.com'], /custom hostnames/],
+    [rule, 'matches', [], /requires matches/],
+    [rule.matches[0], 'httpPath', 'relative', /literal HTTP path/],
+    [rule.matches[0], 'httpMethod', 'POST', /header, method or query/],
+    [rule.matches[0], 'httpQueryParams', [{ name: 'key', value: 'x' }], /header, method or query/],
+    [rule.matches[0], 'httpHeaders', [{ name: 'key', value: 'x' }], /header, method or query/],
+    [rule.destinationContainer, 'resourceId', frontend.id.replace('/test/', '/other/'), /Radius group/],
+    [rule.destinationContainer, 'containerName', 'web', /container name/],
+    [rule.destinationContainer, 'containerPort', 80, /HTTP port/],
+    [target, 'application', 'other', /Radius group/],
+    [target, 'environment', 'other', /Radius group/],
+    [target, 'hosts', {}, /internal ACA host/],
+    [target, 'hosts', { frontend: `${front.name}.example.invalid` }, /internal ACA host/],
+    [target, 'hosts', { frontend: 'ca-other.internal.wrong.invalid' }, /internal ACA host/],
+  ]) {
+    const original = object[key];
+    object[key] = value;
+    assert.throws(() => render(), message);
+    if (original === undefined) delete object[key];
+    else object[key] = original;
+  }
 
   const defaults = structuredClone(web);
   for (const link of Object.values(defaults.properties.connections)) delete link.disableDefaultEnvVars;
@@ -148,16 +269,22 @@ function lifecycle(scenario) {
     REPO: options.recipeRepository, TAG: options.recipeTag, GROUP: 'existing', EXTERNAL: 'true',
   };
   const name = 'ca-1111111111111111';
-  const host = `${name}.${scenario === 'external' ? '' : 'internal.'}example.invalid`;
+  const host = `${name}.internal.example.invalid`;
   const id = `${scope}/Microsoft.App/containerApps/${name}`;
+  const frontend = 'ca-4444444444444444';
+  const frontendHost = `${frontend}.internal.example.invalid`;
+  const frontendId = `${scope}/Microsoft.App/containerApps/${frontend}`;
+  const routeName = 'route5555555555555555';
+  const routeHost = `${routeName}.example.invalid`;
+  const routeId = `${acaEnvironmentId}/httpRouteConfigs/${routeName}`;
   const binding = 'files-2222222222222222';
   const identity = `${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/id-3333333333333333`;
-  const resources = [id, identity, `${scope}/Microsoft.Storage/storageAccounts/stp2222222222222222`,
+  const resources = [id, frontendId, identity, `${scope}/Microsoft.Storage/storageAccounts/stp2222222222222222`,
     `${scope}/Microsoft.KeyVault/vaults/kv-3333333333333333`];
   const calls = [];
   const logs = [];
   const tokens = [];
-  let group, external, release, deleted = false, probes = 0;
+  let group, external, release, routePath, deleted = false, probes = 0;
   const json = value => ({ status: 0, stdout: JSON.stringify(value) });
   function spawn(command, args, { input, timeout }) {
     assert.ok(timeout > 0);
@@ -184,9 +311,10 @@ function lifecycle(scenario) {
       if (scenario === 'create failed') return { status: 1 };
     }
     if (op === 'rad deploy azure-aca.bicep') {
-      assert.ok(args.includes('externalIngress=@/dev/stdin'));
+      assert.ok(args.includes('allowHttpRoutes=@/dev/stdin'));
       external = JSON.parse(input);
-      assert.equal(external, scenario === 'external');
+      assert.equal(external, scenario?.startsWith('external') ?? false);
+      assert.ok(!args.some(a => a.startsWith('externalIngress')));
       assert.ok(args.includes(`recipeRepository=${env.REPO}`) && args.includes(`recipeTag=${env.TAG}`));
     }
     if (op === 'rad deploy app.bicep') {
@@ -197,13 +325,35 @@ function lifecycle(scenario) {
         return { status: 1, stderr: `Code: DeploymentFailed Correlation ID: ${subscription} token=${input}` };
       }
     }
-    if (op === 'rad resource show') return json({ properties: { hosts: { web: host } } });
+    if (op === 'rad deploy route.bicep') {
+      assert.ok(external && release);
+      routePath = args.find(a => a.startsWith('path=')).slice(5);
+      assert.equal(routePath, release === 'v1' ? '/demo' : '/updated');
+    }
+    if (op === 'rad resource show') {
+      if (args[3] === 'demo-route') return json({ properties: { listener: { hostname: routeHost, protocol: 'HTTPS', port: 443 } } });
+      const hosts = args[3] === 'demo-frontend' ? { frontend: frontendHost } : { web: host };
+      return json({ properties: { hosts } });
+    }
     if (op === 'az containerapp show') {
+      if (args[args.indexOf('--name') + 1] === frontend) {
+        return json({ id: frontendId, env: acaEnvironmentId, host: frontendHost, external: false, identities: [] });
+      }
       const storage = scenario === 'changed binding' && release === 'v2' ? 'files-4444444444444444' : binding;
-      return json({ id, env: acaEnvironmentId, host, external, binding: storage, identities: [identity] });
+      return json({ id, env: acaEnvironmentId, host, external: scenario === 'public backend', binding: storage, identities: [identity] });
     }
     if (op === 'az containerapp env' && args[2] === 'show') {
-      return json({ id: deleted && scenario === 'changed environment' ? 'other' : acaEnvironmentId, location: 'eastus' });
+      return json({ id: deleted && scenario === 'changed environment' ? 'other' : acaEnvironmentId, location: 'eastus', domain: 'example.invalid' });
+    }
+    if (op === 'az containerapp env' && args[2] === 'http-route-config') {
+      assert.equal(args[3], 'list');
+      const rules = [{
+        targets: [{ containerApp: scenario === 'external wrong target' ? name : frontend }],
+        routes: [{ match: { pathSeparatedPrefix: routePath } }],
+      }];
+      const configs = [{ id: `${acaEnvironmentId}/httpRouteConfigs/unrelated` }];
+      if (routePath || scenario === 'external existing route') configs.push({ id: routeId, host: routeHost, rules });
+      return json(configs);
     }
     if (op === 'az resource list') return json([acaEnvironmentId, ...(release && !deleted ? resources : [])]);
     if (op === 'az containerapp env' && args[2] === 'storage') {
@@ -211,13 +361,21 @@ function lifecycle(scenario) {
       return json(['unrelated', ...(present ? [binding] : [])]);
     }
     if (command === 'curl') {
-      assert.equal(args.at(-1), `https://${host}/`);
+      assert.equal(args.at(-1), external ? `https://${routeHost}${routePath}` : `https://${frontendHost}/demo`);
       if (++probes === 1) return { status: 7 };
       const first = scenario === 'lost marker' ? release : 'v1';
-      return { status: 0, stdout: `secret=present current=${release} first=${first}\n200` };
+      return { status: 0, stdout: `frontend=v1 secret=present current=${release} first=${first}\n200` };
+    }
+    if (op === 'rad resource delete') {
+      if (args[2] === 'Radius.Compute/routes') {
+        assert.equal(args[3], 'demo-route');
+        if (scenario !== 'external route left') routePath = undefined;
+      } else {
+        assert.ok(!routePath);
+      }
     }
     if (op === 'az resource wait') {
-      assert.equal(args[args.indexOf('--ids') + 1], id);
+      assert.equal(args[args.indexOf('--ids') + 1], calls.at(-2).includes('demo-frontend') ? frontendId : id);
       assert.ok(args.includes('--deleted') && args.includes('--timeout'));
       if (scenario === 'wait failed') return { status: 1 };
     }
@@ -237,16 +395,34 @@ test('smoke deploys both releases privately, retries HTTPS and deletes the workl
   const { run, calls, logs, tokens } = lifecycle();
   await run();
   assert.deepEqual(logs.filter(s => s.startsWith('HTTPS')), [
-    'HTTPS 200: secret=present current=v1 first=v1', 'HTTPS 200: secret=present current=v2 first=v1',
+    'HTTPS 200: frontend=v1 secret=present current=v1 first=v1', 'HTTPS 200: frontend=v1 secret=present current=v2 first=v1',
   ]);
   assert.equal(new Set(tokens).size, 2);
   for (const token of tokens) assert.ok(token && ![...calls, ...logs].some(line => line.includes(token)));
   assert.equal(calls.filter(c => c.startsWith('curl ')).length, 3);
   const cleanup = calls.filter(c => c.includes(' delete ') || c.startsWith('az resource wait'));
   assert.deepEqual(cleanup.map(c => c.split(' ').slice(0, 3).join(' ')),
-    ['rad resource delete', 'az resource wait', 'rad app delete', 'rad env delete', 'rad recipe-pack delete', 'rad group delete']);
+    ['rad resource delete', 'az resource wait', 'rad resource delete', 'az resource wait', 'rad app delete',
+      'rad env delete', 'rad recipe-pack delete', 'rad group delete']);
   assert.ok(!calls.some(c => /--force|publish|^az .* delete /.test(c)));
-  await lifecycle('external').run(['--live', '--external']);
+  assert.ok(!calls.some(c => c.includes('route.bicep') || c.includes('http-route-config')));
+});
+
+test('smoke routes only to the frontend, updates the path and waits for deletion before either app', async () => {
+  const args = ['--live', '--external'];
+  const routed = lifecycle('external');
+  await routed.run(args);
+  assert.equal(routed.calls.filter(c => c.startsWith('rad deploy route.bicep')).length, 2);
+  assert.deepEqual(routed.calls.filter(c => c.startsWith('rad resource delete')).map(c => c.split(' ')[4]),
+    ['demo-route', 'demo-frontend', 'demo-web']);
+  const stuck = lifecycle('external route left');
+  await assert.rejects(stuck.run(args), /ACA route deletion/);
+  assert.ok(!stuck.calls.some(c => c.includes('delete Radius.Compute/containers') || c.includes('group delete')));
+  for (const scenario of ['external wrong target', 'external existing route']) {
+    const unsafe = lifecycle(scenario);
+    await assert.rejects(unsafe.run(args), /manual cleanup/);
+    assert.ok(!unsafe.calls.some(c => c.startsWith('curl') || c.includes(' delete ')));
+  }
 });
 
 test('smoke requires opt-in and never arms cleanup on failed lookup, collision or failed group creation', async () => {
@@ -274,7 +450,7 @@ test('smoke preserves uncertain deployments and reports only safe diagnostics', 
   assert.match(logs.join('\n'), new RegExp(`DeploymentFailed correlationId=${subscription}`));
   assert.ok(!logs.join('\n').includes(tokens[0]));
   assert.ok(!calls.some(c => c.includes(' delete ')));
-  for (const scenario of ['existing binding', 'changed binding']) {
+  for (const scenario of ['existing binding', 'changed binding', 'public backend']) {
     const unsafe = lifecycle(scenario);
     await assert.rejects(unsafe.run(), /manual cleanup/);
     assert.ok(!unsafe.calls.some(c => c.includes(' delete ')));

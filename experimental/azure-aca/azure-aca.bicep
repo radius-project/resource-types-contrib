@@ -1,9 +1,9 @@
 extension radius
 
-@description('OCI registry and repository prefix containing the three published modules, without br: or a trailing slash.')
+@description('OCI registry and repository prefix containing the four published modules, without br: or a trailing slash.')
 param recipeRepository string
 
-@description('Tag published for all three modules.')
+@description('Tag published for all four modules.')
 param recipeTag string
 
 @description('Full ARM ID of an existing Container Apps environment in the Azure provider resource group.')
@@ -12,8 +12,11 @@ param acaEnvironmentId string
 @description('Azure region of that Container Apps environment.')
 param acaLocation string
 
-@description('Allow HTTPS callers outside the Container Apps environment. Applies to every app using this pack.')
-param externalIngress bool = false
+@description('Allow environment HTTP routes to expose selected internal apps. Does not change app ingress.')
+param allowHttpRoutes bool = false
+
+@description('For a standalone workload only, the full Radius Container ID to expose directly instead of using routes.')
+param externalIngressContainerId string = ''
 
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
@@ -25,7 +28,17 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         parameters: {
           acaEnvironmentId: acaEnvironmentId
           acaLocation: acaLocation
-          externalIngress: externalIngress
+          externalIngressContainerId: allowHttpRoutes && !empty(externalIngressContainerId)
+            ? fail('Choose HTTP routes or direct ingress, not both.')
+            : externalIngressContainerId
+        }
+      }
+      'Radius.Compute/routes': {
+        kind: 'bicep'
+        source: '${recipeRepository}/routes:${recipeTag}'
+        parameters: {
+          acaEnvironmentId: acaEnvironmentId
+          allowHttpRoutes: allowHttpRoutes
         }
       }
       'Radius.Security/secrets': {

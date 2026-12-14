@@ -8,8 +8,8 @@ param acaEnvironmentId string
 @description('Azure region of the Container Apps environment.')
 param acaLocation string
 
-@description('Allow HTTPS callers outside the Container Apps environment.')
-param externalIngress bool = false
+@description('Full Radius Container ID selected for direct external ingress. Empty keeps every app internal.')
+param externalIngressContainerId string = ''
 
 var props = context.resource.properties
 var workloads = items(props.containers)
@@ -45,6 +45,7 @@ var links = map(items(props.?connections ?? {}), link => {
 })
 var secrets = filter(links, link => link.resource.type =~ 'Radius.Security/secrets')
 var disks = filter(links, link => link.resource.type =~ 'Radius.Compute/persistentVolumes')
+var peers = filter(links, link => link.resource.type =~ 'Radius.Compute/containers')
 var secret = secrets[?0]
 var disk = disks[?0]
 var credentials = secret.?resource.?properties.?status.?computedValues ?? {}
@@ -65,7 +66,19 @@ var secretEnv = secret.?defaults == true && !contains(envNames, defaultSecretNam
 var diskEnv = disk.?defaults == true ? map(filter(items(disk.resource.properties), p =>
   contains(['sizeInGib', 'allowedAccessModes'], p.key) && p.value != null && !contains(envNames, toUpper('CONNECTION_${disk.alias}_${p.key}'))
 ), p => { name: toUpper('CONNECTION_${disk.alias}_${p.key}'), value: string(p.value) }) : []
-var environmentVariables = concat(explicitEnv, secretEnv, diskEnv)
+// As on Kubernetes, hosts is a JSON map keyed by container name. Never forward peer configuration.
+var peerDefaults = map(filter(peers, peer => peer.defaults && !contains(envNames, toUpper('CONNECTION_${peer.alias}_HOSTS'))), peer => {
+  name: toUpper('CONNECTION_${peer.alias}_HOSTS')
+  hosts: peer.resource.properties.?hosts ?? peer.resource.properties.?status.?computedValues.?hosts ?? {}
+})
+var peerEnv = map(peerDefaults, peer => {
+  name: peer.name
+  value: length(items(peer.hosts)) == 1 && !empty(items(peer.hosts)[?0].?value ?? '')
+    ? string(peer.hosts)
+    : fail('A connected ACA container must return one nonempty host.')
+})
+var environmentVariables = concat(explicitEnv, secretEnv, diskEnv, peerEnv)
+var names = map(environmentVariables, variable => variable.name)
 var useSecret = !empty(filter(environmentVariables, e => e.?secretRef != null))
 var identityId = credentials.?userAssignedIdentityId ?? ''
 var validCredentials = !empty(identityId) && !empty(credentials.?keyVaultUrl ?? '') && !empty(credentials.?secretKey ?? '')
@@ -95,7 +108,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
     configuration: {
       activeRevisionsMode: 'Single'
       ingress: {
-        external: externalIngress
+        external: !empty(externalIngressContainerId) && externalIngressContainerId =~ context.resource.id
         allowInsecure: false
         transport: 'auto'
         targetPort: port >= 1 && port <= 65535 ? port : fail('The HTTP port must be between 1 and 65535.')
@@ -117,9 +130,9 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
           command: spec.?command
           args: spec.?args
           resources: allocation
-          env: length(links) == length(secrets) + length(disks) && length(secrets) <= 1 && length(disks) <= 1
-            ? environmentVariables
-            : fail('ACA supports at most one secret and one persistent volume connection.')
+          env: length(links) == length(secrets) + length(disks) + length(peers) && length(secrets) <= 1 && length(disks) <= 1
+            ? length(union(names, [])) == length(names) ? environmentVariables : fail('Connection environment variable names collide.')
+            : fail('ACA supports container peers, at most one secret and one persistent volume connection.')
           volumeMounts: mount != null ? [
             { volumeName: 'data', mountPath: mount.mountPath }
           ] : []
