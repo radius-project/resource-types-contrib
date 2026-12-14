@@ -26,6 +26,22 @@ rad bicep download
 node --test test.js
 ```
 
+## Opt-in lifecycle smoke test
+
+Use [smoke.js](smoke.js) instead of the manual registration, deployment and cleanup steps below. It requires Node.js 24 or later on Linux, the prerequisites above and **all three modules already published** at the same tag. It never publishes modules. The signed-in Azure CLI user needs read access to the resource group, Container Apps environment, apps and storage bindings. The named Radius workspace must allow listing, creating and deleting groups and managing their contents.
+
+From `experimental/azure-aca`, export `WORKSPACE` (Radius workspace name), `SUBSCRIPTION` (Azure subscription ID), `AZURE_RG`, `ACA_ENV`, `REPO` and `TAG` as described below. **This creates billable resources and deletes the test data.** By default, run from a host that can resolve and reach the internal HTTPS endpoint inside the same ACA environment. For a deliberately public, unauthenticated demo on an internet-facing environment only, append `--external`. The runner ignores `EXTERNAL` and never changes ingress on a failed probe.
+
+```bash
+node smoke.js --live
+```
+
+The runner checks that its random Radius group name is unused before creating it. Do not add anything to this group. It deploys the pack and sample, passes a new disposable token on stdin for each release and checks HTTPS 200 with `secret=present current=v1 first=v1`, then `secret=present current=v2 first=v1` on the same app and storage binding. It retries each readiness and inventory check up to 30 times, five seconds apart, with a ten-second HTTPS timeout.
+
+After success or a failed probe, the runner deletes the container first and waits up to 600 seconds for Azure to remove it before deleting the Radius application. It checks that the app, storage account, vault, identity and environment storage binding are gone, removes the Radius environment, pack and group, then verifies that the group is gone and the original ACA environment still has the same ID and location. It never deletes the Azure resource group or managed environment.
+
+If a deployment leaves ownership uncertain or a cleanup step fails, the runner exits nonzero without forcing deletion. Use the printed group name, error code and correlation ID when available to [diagnose](#diagnose-before-cleanup) and [finish cleanup](#clean-up) manually. To exercise only the stubbed lifecycle checks without any cloud access or Bicep cache, run `node --test --test-name-pattern=smoke test.js`.
+
 ## Publish and register
 
 Set `SUBSCRIPTION`, `AZURE_RG`, `ACA_ENV` (existing environment name), `REPO` (registry host and repository prefix without `br:` or trailing slash) and `TAG` (a fresh immutable tag). Sign in to Azure and your OCI registry first. Radius must be able to pull all three modules; use a registry readable by the control plane, not a workstation-only registry. No prepublished ACA modules are assumed.
