@@ -63,25 +63,5 @@ gh api "repos/$contrib/compare/$pinned...main?per_page=1" |
     jq -se --arg pin "$pinned" '.[0] | .merge_base_commit.sha == $pin' >/dev/null ||
     fail "The frozen recipe commit must be reachable on contrib main."
 
-locator="$(mktemp)"
-trap 'rm -f "$locator"' EXIT
-printf '%s\n' "$pinned" >"$locator"
-checksum="$(sha256sum <"$locator")"
-# One verified statement covers the locator and the build's entire recipe set.
-subjects="$(gh attestation verify "$locator" --repo "$contrib" \
-    --signer-workflow "$contrib/.github/workflows/publish-bicep-recipes.yaml" \
-    --source-ref refs/heads/main --source-digest "$pinned" --signer-digest "$pinned" \
-    --deny-self-hosted-runners --format json | jq -er --arg checksum "${checksum%% *}" '
-    [.[].verificationResult.statement.subject |
-        if [.[] | select(.name == "recipe-source.txt")] != [{name: "recipe-source.txt", digest: {sha256: $checksum}}]
-        then error("Invalid recipe source locator") end |
-        map(select(.name != "recipe-source.txt")) | sort_by(.name) |
-        if length == 0 or length != (unique_by(.name) | length) or
-            (all(.[]; (.name | test("^ghcr\\.io/radius-project/[a-z0-9-]+-recipes/[a-z0-9]+(-[a-z0-9]+)*\\z")) and
-                (.digest.sha256 | test("^[0-9a-f]{64}\\z"))) | not)
-        then error("Invalid signed recipe inventory") end |
-        map("\(.digest.sha256)  \(.name)")
-    ] | unique | if length == 1 then .[0][] else error("Missing or conflicting signed recipe inventories") end
-')" || fail "Could not verify the signed recipe inventory for $pinned. Check the original main publication."
-[[ -n "$subjects" ]] || fail "The verified inventory contains no recipes."
+subjects="$(bash "$(dirname "$0")/verify-recipe-inventory.sh" "$pinned")" || exit 1
 printf 'source=%s\nsubjects<<EOF\n%s\nEOF\n' "$pinned" "$subjects"

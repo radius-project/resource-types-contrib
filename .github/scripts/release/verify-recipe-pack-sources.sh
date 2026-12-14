@@ -25,20 +25,32 @@
 # pack could be released while a referenced tag does not exist, or while its
 # GHCR package is still private.
 #
-# `latest` is promoted only by a stable Radius publication; pushes to `main`
-# publish `edge`. Monitoring callers may set ALLOW_EDGE_FALLBACK=true to report
-# an unresolved `:latest` with a resolvable `:edge` as pending. Release callers
-# remain strict by default, since the authored pack still references `:latest`.
+# Pushes to `main` publish `edge`. `latest` is promoted by a stable Radius
+# publication, and Release Recipe Pack creates it for an in-repo image's first
+# release (bootstrap-recipe-pack-latest.sh). Monitoring callers may set
+# ALLOW_EDGE_FALLBACK=true to report an unresolved `:latest` with a resolvable
+# `:edge` as pending. Release callers remain strict by default, since the
+# authored pack still references `:latest`.
 #
 # Checks literal OCI references and full-commit-pinned GitHub Git modules.
 # Git checks inspect the public archive for the referenced module's main.tf;
 # they do not execute Terraform or prove that a deployment succeeds.
+#
+# Only literal `source: '<registry>/<repository>:<tag>'` (or `@<digest>`)
+# values in the pack's top-level Bicep templates are checked; interpolated
+# values and non-OCI strings are skipped (rtc_recipe_pack_oci_sources).
 #
 # Inputs (environment variables):
 #   RECIPE_PACK         required, e.g. azure-aci
 #   REPO_ROOT           repository root (default: git toplevel, else CWD)
 #   ALLOW_EDGE_FALLBACK optionally tolerate a missing `:latest` when `:edge`
 #                       resolves; intended for monitoring only (default: false)
+#   PLANNED_LATEST_SHA  set by bootstrap-recipe-pack-latest.sh before it writes:
+#                       the commit whose SHA tag becomes `latest` for the images
+#                       in PLANNED_REPOSITORIES. A missing `:latest` for one of
+#                       them passes when `<repository>:<sha>` resolves, and is
+#                       reported as PLANNED (default: unset)
+#   PLANNED_REPOSITORIES newline-separated repositories that will get `latest`
 #   CHECK_SOURCE_CMD    optional command run as `$CHECK_SOURCE_CMD <reference>`
 #                       instead of the built-in anonymous registry check
 #                       (used by tests)
@@ -56,6 +68,8 @@ source "$SCRIPT_DIR/lib.sh"
 RECIPE_PACK="${RECIPE_PACK:-}"
 CHECK_SOURCE_CMD="${CHECK_SOURCE_CMD:-}"
 ALLOW_EDGE_FALLBACK="${ALLOW_EDGE_FALLBACK:-false}"
+PLANNED_LATEST_SHA="${PLANNED_LATEST_SHA:-}"
+PLANNED_REPOSITORIES="${PLANNED_REPOSITORIES:-}"
 
 if [[ -z "$RECIPE_PACK" ]]; then
     echo "Error: RECIPE_PACK is required" >&2
@@ -64,6 +78,11 @@ fi
 
 if ! rtc_is_recipe_pack "$RECIPE_PACK"; then
     echo "Error: '$RECIPE_PACK' is not a releasable recipe pack" >&2
+    exit 1
+fi
+
+if [[ -n "$PLANNED_LATEST_SHA" && ! "$PLANNED_LATEST_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Error: PLANNED_LATEST_SHA must be a full commit SHA, got '$PLANNED_LATEST_SHA'" >&2
     exit 1
 fi
 
@@ -115,14 +134,14 @@ check_source() {
     return 1
 }
 
+if ! listing="$(rtc_recipe_pack_oci_sources "$RECIPE_PACK" with-git)"; then
+    echo "Error: could not read the Recipe sources of the '$RECIPE_PACK' pack" >&2
+    exit 1
+fi
 sources=()
 while IFS= read -r source; do
-    sources+=("$source")
-done < <(
-    find "$PACK_DIR_ABS" -mindepth 1 -maxdepth 1 -type f -name '*.bicep' -print0 |
-        xargs -0 sed -nE "s/^[[:space:]]*source:[[:space:]]*'([^']+)'.*/\1/p" |
-        { grep -E "$OCI_REFERENCE|^git::" || true; } | sort -u
-)
+    [[ -n "$source" ]] && sources+=("$source")
+done <<<"$listing"
 
 if [[ "${#sources[@]}" -eq 0 ]]; then
     echo "Error: no supported Recipe sources found under '$PACK_DIR_ABS'" >&2
@@ -146,6 +165,7 @@ resolves() {
 
 missing=()
 pending=()
+planned=0
 resolved=0
 for source in "${sources[@]}"; do
     if resolves "$source"; then
@@ -153,7 +173,12 @@ for source in "${sources[@]}"; do
         ((resolved += 1))
     else
         status=$?
-        if [[ "$ALLOW_EDGE_FALLBACK" == "true" && "$status" == "10" &&
+        if [[ -n "$PLANNED_LATEST_SHA" && "$status" == "10" && "$source" == *:latest ]] &&
+            grep -Fxq -- "${source%:latest}" <<<"$PLANNED_REPOSITORIES" &&
+            resolves "${source%:latest}:$PLANNED_LATEST_SHA"; then
+            echo "PLANNED  $source (latest will be created from ${PLANNED_LATEST_SHA})" >&2
+            ((planned += 1))
+        elif [[ "$ALLOW_EDGE_FALLBACK" == "true" && "$status" == "10" &&
             "$source" == *:latest ]] && resolves "${source%:latest}:edge"; then
             echo "PENDING  $source (latest could not be resolved; edge is available; verify publication status)" >&2
             pending+=("$source")
@@ -174,9 +199,12 @@ if [[ "${#missing[@]}" -gt 0 ]]; then
     {
         echo "Error: ${#missing[@]} Recipe source(s) in the '$RECIPE_PACK' pack cannot be pulled anonymously."
         echo "Check the MISSING references above, that Git revisions contain the module paths, and that GHCR packages are public."
-        echo "For missing :latest tags, see the tracked first-publication fix: https://github.com/radius-project/resource-types-contrib/issues/572"
+        echo "Release Recipe Pack creates :latest only for in-repo Recipe images that have never had one; other :latest tags must be published before the pack is released."
     } >&2
     exit 1
 fi
 
 echo "Resolved $resolved of ${#sources[@]} Recipe sources in the '$RECIPE_PACK' pack; ${#pending[@]} have latest unavailable but edge resolves." >&2
+if [[ "$planned" -gt 0 ]]; then
+    echo "$planned more have no latest yet; it will be created from ${PLANNED_LATEST_SHA}." >&2
+fi

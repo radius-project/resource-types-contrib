@@ -10,8 +10,9 @@ name: Nightly Recipe Pack Sources
 # GHCR package stays hidden until a release runs. This workflow finds it earlier.
 #
 # It uses no cloud account and no cluster. A failure here is an early warning
-# and does not block pull requests. A Recipe with no stable release yet has
-# `edge` but no `latest`; it is reported as a warning, not a failure.
+# and does not block pull requests. A Recipe that has never been in a pack
+# release or a stable Radius release has `edge` but no `latest`; it is reported
+# as a warning, not a failure.
 
 on:
   schedule:

@@ -1,0 +1,50 @@
+Building Compute/containers/test/app.bicep...
+WARNING: The following experimental Bicep features have been enabled: OCI registry support. Experimental features should be enabled for testing purposes only, as there are no guarantees about the quality or stability of these features. Do not enable these settings for any production usage, or your production environment may be subject to breaking.
+/home/runner/work/resource-types-contrib/resource-types-contrib/Compute/containers/test/app.bicep(225,16) : Warning use-secure-value-for-secure-inputs: Property 'value' expects a secure value, but the value provided may not be secure. [https://aka.ms/bicep/linter-diagnostics#use-secure-value-for-secure-inputs]
+WARNING: Radius type compatibility is not verified.
+  Configured Radius extension tag(s): edge
+  CLI release: edge
+  Target control-plane release: edge
+  The CLI does not report a full release version.
+  The target control plane does not report a full release version.
+  Could not check the Radius extension release: the configured reference is floating, local, custom, or digest-pinned and does not identify a full release.
+  Use a published exact-version extension pin for the target release, or upgrade the target and CLI together.
+
+Deploying template 'Compute/containers/test/app.bicep' for application 'testapp-quota-1-1796415154-21845' and environment '/planes/radius/local/resourcegroups/default/providers/Radius.Core/environments/default' from workspace 'default'...
+
+Deployment In Progress...
+
+Error: {
+  "code": "DeploymentFailed",
+  "message": "At least one resource deployment operation failed. Please list deployment operations for details. Please see https://aka.ms/arm-deployment-operations for usage details. Correlation ID: e15168bc-163c-42de-8016-0a76dfb42253",
+  "target": "/planes/radius/local/resourceGroups/default/providers/Microsoft.Resources/deployments/rad-deploy-af79d1c9-f961-4b48-b16e-1f371b221b33",
+  "details": [
+    {
+      "code": "ResourceDeploymentFailure",
+      "message": "The resource operation completed with terminal provisioning state 'Failed'.",
+      "target": "/planes/radius/local/resourceGroups/default/providers/Radius.Compute/containers/myApp",
+      "details": [
+        {
+          "code": "RecipeDeploymentFailed",
+          "message": "failed to deploy recipe default of type Radius.Compute/containers",
+          "details": [
+            {
+              "code": "DeploymentFailed",
+              "message": "At least one resource deployment operation failed. Please list deployment operations for details. Please see https://aka.ms/arm-deployment-operations for usage details. Correlation ID: 8ccd0df7-e90a-44b5-ae5c-18e0d294cbee",
+              "target": "/planes/radius/local/resourceGroups/default/providers/Microsoft.Resources/deployments/recipe1796415297735024467",
+              "details": [
+                {
+                  "code": "PublicIPCountLimitReached",
+                  "message": "Cannot create more than 20 public IP addresses for this subscription in this region.",
+                  "target": "/subscriptions/***/resourceGroups/rrttest-47415059506-1-aci/providers/Microsoft.Network/publicIPAddresses/inboundPIP-vhuja64ejny6q"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+
+TraceId:  720588369d1ef5eac11892e65673851d

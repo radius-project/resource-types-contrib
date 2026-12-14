@@ -14,6 +14,11 @@ param password string = 'secretpassword'
 #disable-next-line secure-parameter-default @secure()
 param apiKey string = 'abc123xyz'
 
+// The MCR nginx image serves /usr/share/nginx/html but ships its page in
+// /etc/nginx/html. Copy it so / returns 200. The ACI recipe joins command and args.
+var nginxCommand = ['/bin/sh', '-c']
+var nginxArgs = ['mkdir -p /usr/share/nginx/html && cp /etc/nginx/html/* /usr/share/nginx/html/ && exec nginx -g "daemon off;"']
+
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
   properties: {
@@ -39,9 +44,9 @@ resource myContainer 'containers:Radius.Compute/containers@2025-08-01-preview' =
     }
     containers: {
       orderProcessor: {
-        image: 'nginx:alpine'
-        command: ['/bin/sh', '-c']
-        args: ['nginx -g "daemon off;"']
+        image: 'mcr.microsoft.com/azurelinux/base/nginx:1.30'
+        command: nginxCommand
+        args: nginxArgs
         workingDir: '/usr/share/nginx/html'
         ports: {
           httpPort: {
@@ -129,7 +134,7 @@ resource myContainer 'containers:Radius.Compute/containers@2025-08-01-preview' =
       }
       dbMigration: {
         initContainer: true
-        image: 'busybox:latest'
+        image: 'mcr.microsoft.com/azurelinux/busybox:1.36'
         command: ['sh', '-c']
         args: ['echo "Initializing..." && sleep 5']
         workingDir: '/tmp'
@@ -192,7 +197,9 @@ resource noConnectionsContainer 'containers:Radius.Compute/containers@2025-08-01
     application: app.id
     containers: {
       simple: {
-        image: 'nginx:alpine'
+        image: 'mcr.microsoft.com/azurelinux/base/nginx:1.30'
+        command: nginxCommand
+        args: nginxArgs
         ports: {
           http: {
             containerPort: 80
