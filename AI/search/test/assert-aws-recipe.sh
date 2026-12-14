@@ -38,12 +38,12 @@ jq --argjson result "$(jq '.outputs.result.value' <<<"$TEMPLATE")" '
   .resources.resultProbe = (.resources.domain | .properties = {alias: "result", properties: $result} | del(.dependsOn))
 ' <<<"$TEMPLATE" >"$WORK_DIR/recipe.json"
 
-# The endpoint and the IAM policy are values. OpenSearch has no API key, so
-# there are no secrets.
+# The endpoint, the Region, and the IAM policy are values. OpenSearch has no
+# API key, so there are no secrets.
 jq -e '
   .outputs.result.value |
-  (has("secrets") | not) and (.values | keys | sort) == ["awsIamPolicy", "endpoint"]
-' <<<"$TEMPLATE" >/dev/null || fail "the result must have only endpoint and awsIamPolicy values"
+  (has("secrets") | not) and (.values | keys | sort) == ["awsIamPolicy", "endpoint", "region"]
+' <<<"$TEMPLATE" >/dev/null || fail "the result must have only endpoint, region, and awsIamPolicy values"
 
 ID=/planes/radius/local/resourceGroups/test/providers/Radius.AI/search/search
 
@@ -118,13 +118,15 @@ jq -e --arg arn "$arn" '
   ([.Tags[].Key] | sort) == ["radapp.io/application", "radapp.io/environment", "radapp.io/resource"]
 ' <<<"$out" >/dev/null || fail "unexpected domain properties: $(jq -c '."AWS.OpenSearchService/Domain".properties' <<<"$out")"
 
-# The endpoint is the domain's HTTPS URL, read when the deploy runs. The
-# policy that connected containers get covers only this domain, as a string
-# that the containers Recipe parses.
+# The endpoint is the domain's HTTPS URL, read when the deploy runs. Apps sign
+# requests for the domain's Region, the Environment's. The policy that
+# connected containers get covers only this domain, as a string that the
+# containers Recipe parses.
 endpoint="[format('https://{0}', reference('domain').properties.DomainEndpoint)]"
 jq -e --arg arn "$arn" --arg endpoint "$endpoint" '
   .result.properties.values |
   .endpoint == $endpoint and
+  .region == "us-east-2" and
   (.awsIamPolicy | type) == "string" and
   (.awsIamPolicy | fromjson) == {Version: "2012-10-17", Statement: [{Effect: "Allow",
     Action: ["es:ESHttpDelete", "es:ESHttpGet", "es:ESHttpHead", "es:ESHttpPatch", "es:ESHttpPost", "es:ESHttpPut"],

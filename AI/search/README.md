@@ -13,6 +13,7 @@ Developer documentation is embedded in the resource type definition YAML file an
 | `environment` | string | Required | The Radius Environment ID. Typically set by the `rad` CLI. |
 | `application` | string | Optional | The Radius Application ID. |
 | `endpoint` | string | Read only | The endpoint used to connect to the search service. Set from the Recipe module's output. |
+| `region` | string | Read only | The AWS Region of the Amazon OpenSearch Service domain, for signing requests. Set by the AWS Recipe. |
 | `awsIamPolicy` | string | Read only | A JSON IAM policy document that grants access to the search service, set by Recipes whose service authorizes apps with IAM credentials instead of an API key. The AWS Recipe sets it, and the aws-eks containers Recipe adds it to each connected container's role. It isn't injected as an environment variable. |
 | `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource; `secrets.apiKey` is the secret key (delivered via that managed secret, never stored on the resource). |
 
@@ -29,4 +30,4 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 
 Add a `search` resource to your application and connect a container to it. With Radius control-plane support from `radius-project/radius#12709` and Kubernetes Container Recipe support from `resource-types-contrib#300` or later, one connection named `search` injects the ordinary `CONNECTION_SEARCH_ENDPOINT` value plus the secret-backed `CONNECTION_SEARCH_APIKEY`. No second managed-Secret connection is needed on compatible Kubernetes versions. For custom or backward-compatible Kubernetes configuration, `search.properties.secrets.name` remains available as the `secretName` for an explicitly authored `secretKeyRef`. See [`test/app.bicep`](test/app.bicep) for the gradual-adoption example.
 
-On AWS, the Recipe returns no `apiKey`. Apps sign requests with the AWS credentials of the connected container instead. See [Search access](../../recipe-packs/aws-eks/README.md#search-access).
+On AWS, the Recipe returns no `apiKey`. Apps sign requests with the AWS credentials of the connected container and `CONNECTION_SEARCH_REGION` instead. See [Search access](../../recipe-packs/aws-eks/README.md#search-access).
