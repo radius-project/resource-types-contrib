@@ -21,7 +21,12 @@ databases or messaging services.
   Protect the Terraform state and its backups with access control and
   encryption. State can contain database passwords, registry credentials,
   Secret data, and generated storage keys. Do not delete it between runs.
-- A default StorageClass for persistent services. Routes need the Gateway API
+- A default StorageClass for persistent services. Without one, volume claims
+  stay Pending and the tests time out. KinD and AKS include a default. A new
+  Amazon EKS cluster does not. On EKS, install the Amazon EBS CSI driver
+  add-on (`aws-ebs-csi-driver`) and mark a StorageClass that uses the
+  `ebs.csi.aws.com` provisioner as the default.
+  Routes need the Gateway API
   CRDs and an existing Gateway with suitable listeners. SQL Server needs
   Linux AMD64 nodes and sufficient memory.
 - Image builds need a reachable registry. For authenticated builds, create a
