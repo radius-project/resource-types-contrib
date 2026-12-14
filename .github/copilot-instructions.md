@@ -179,7 +179,7 @@ rad deploy <app>.bicep -w <workspace>
 
 Pay attention to `BCP318` (null safety) and `BCP120` (deploy-time constant) warnings — they often indicate runtime failures even when the build succeeds.
 
-**Recipe Pack releases:** Release Recipe Pack must never pass with an authored Recipe source that doesn't resolve as written. Only monitoring paths, such as **Nightly Recipe Pack Sources**, may report a source as pending. New in-repo images need `latest` before their first pack release ([Radius recipe pack guide, step 3](https://github.com/radius-project/radius/blob/main/docs/contributing/contributing-recipe-packs.md#3-publish-new-recipe-images)).
+**Recipe Pack releases:** Release Recipe Pack must never pass with an authored Recipe source that doesn't resolve as written. Only monitoring paths, such as **Nightly Recipe Pack Sources**, may report a source as pending. Release Recipe Pack creates `latest` for in-repo images that have never had one, from the commit being released; it never moves an existing `latest`.
 
 ### `test/app.bicep` template
 

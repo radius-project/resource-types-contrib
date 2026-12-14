@@ -1,0 +1,57 @@
+Building Compute/containers/test/app.bicep...
+WARNING: The following experimental Bicep features have been enabled: OCI registry support. Experimental features should be enabled for testing purposes only, as there are no guarantees about the quality or stability of these features. Do not enable these settings for any production usage, or your production environment may be subject to breaking.
+/home/runner/work/resource-types-contrib/resource-types-contrib/Compute/containers/test/app.bicep(225,16) : Warning use-secure-value-for-secure-inputs: Property 'value' expects a secure value, but the value provided may not be secure. [https://aka.ms/bicep/linter-diagnostics#use-secure-value-for-secure-inputs]
+WARNING: Radius type compatibility is not verified.
+  Configured Radius extension tag(s): edge
+  CLI release: edge
+  Target control-plane release: edge
+  The CLI does not report a full release version.
+  The target control plane does not report a full release version.
+  Could not check the Radius extension release: the configured reference is floating, local, custom, or digest-pinned and does not identify a full release.
+  Use a published exact-version extension pin for the target release, or upgrade the target and CLI together.
+
+Deploying template 'Compute/containers/test/app.bicep' for application 'testapp-quota-1-1796923100-1676' and environment '/planes/radius/local/resourcegroups/default/providers/Radius.Core/environments/default' from workspace 'default'...
+
+Deployment In Progress...
+
+Error: {
+  "code": "DeploymentFailed",
+  "message": "At least one resource deployment operation failed. Please list deployment operations for details. Please see https://aka.ms/arm-deployment-operations for usage details. Correlation ID: 9939bb2d-487d-4584-904c-da1a00893ad5",
+  "target": "/planes/radius/local/resourceGroups/default/providers/Microsoft.Resources/deployments/rad-deploy-b9796ed9-80fd-4f8b-a007-49f8c7c36de5",
+  "details": [
+    {
+      "code": "ResourceDeploymentFailure",
+      "message": "The resource operation completed with terminal provisioning state 'Failed'.",
+      "target": "/planes/radius/local/resourceGroups/default/providers/Radius.Compute/containers/myApp",
+      "details": [
+        {
+          "code": "RecipeDeploymentFailed",
+          "message": "failed to deploy recipe default of type Radius.Compute/containers",
+          "details": [
+            {
+              "code": "DeploymentFailed",
+              "message": "At least one resource deployment operation failed. Please list deployment operations for details. Please see https://aka.ms/arm-deployment-operations for usage details. Correlation ID: 3a0e1630-2c3a-44a0-a805-88a2e25bd8ed",
+              "target": "/planes/radius/local/resourceGroups/default/providers/Microsoft.Resources/deployments/recipe1796923405834790690",
+              "details": [
+                {
+                  "code": "ResourceDeploymentFailure",
+                  "message": "The resource write operation failed to complete successfully, because it reached terminal provisioning state 'Failed'.",
+                  "target": "/subscriptions/***/resourceGroups/rrttest-48600182378-1-aci/providers/Microsoft.ContainerInstance/ngroups/ngroups-evhnsqjd7dupo",
+                  "details": [
+                    {
+                      "code": "AzureContainerInstance/InternalOperationError",
+                      "message": "Error(s) encountered during update of the Container Scale Set. Please see the individual errors below and take corrective actions. [\r\n  {\r\n    \"ErrorCode\": \"AzureContainerInstance/InternalOperationError\",\r\n    \"SampleErrorMessage\": \"The requested resource is not available in the location 'westus3' at this moment. Please retry with a different resource request or in another location. Resource requested: '1' CPU '1' GB memory 'Linux' OS virtual network\",\r\n    \"ExceptionType\": \"AciException\",\r\n    \"ErrorTargets\": \"37f95e51-3a1e-405a-9f48-8449b6c10700\"\r\n  }\r\n]",
+                      "target": "37f95e51-3a1e-405a-9f48-8449b6c10700"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+
+TraceId:  ec5aa1c1ab2fbea46f9a7b618c021a47

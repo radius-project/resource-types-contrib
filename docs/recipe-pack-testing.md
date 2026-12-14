@@ -122,11 +122,7 @@ tests are explicitly skipped: this lane does not grant operator license
 consent. Kubernetes object storage uses its existing Secret lifecycle helper;
 credential values are never Recipe Pack or Environment parameters.
 
-This branch is rebased onto `main`, which now includes recipe prerequisites
-#512, #515, and #516. Pack integration PRs #518 and #547 remain separate; their
-unmerged code is not copied here. The baseline Bicep pack has eight entries.
-The expanded packs can add coverage after their integration changes merge.
-Their merge state is not evidence that these cloud tests passed.
+The branch includes the recipe prerequisites from #512, #515, and #516 and the expanded default Bicep pack from #518. The checked-in pack now has 13 entries. Managed tests discover those entries without granting SQL Server license consent or enabling the excluded container image workload. The merged pack changes are not evidence that these cloud tests passed.
 
 Offline checks use `make test-managed-kubernetes-unit` and the existing pack
 script tests. They check ownership, failed creation, cleanup, source routing,
@@ -163,7 +159,7 @@ One shared script, `.github/scripts/lib-recipe-packs.sh`, supplies discovery
 helpers for the three testing layers. It answers three questions:
 
 | Function | Answers |
-|---|---|
+| --- | --- |
 | `rtc_list_recipe_packs` (from `lib-namespaces.sh`) | "What packs exist?" — scans directories under `recipe-packs/` for Bicep files |
 | `rtc_recipe_pack_platform_group <pack>` | "What platform does this pack target?" — small lookup table (`kubernetes` → `kubernetes`, `azure-aks`/`azure-aci` → `azure`, `aws-eks` → `aws`); every new pack needs a mapping, and a new platform also needs CI jobs |
 | `rtc_list_direct_module_types <pack>` | "Which entries reference external modules and have test apps?" — selects sources outside `ghcr.io/radius-project/` when the Resource Type has a `test/app.bicep`; it does not check for a recipe folder |
@@ -187,7 +183,7 @@ Three testing layers use these shared helpers:
   per-template parameter detection from `deploy-checked-in-azure-recipe-pack.sh`,
   generalized). This replaces the two hand-written Azure steps and adds the
   missing Kubernetes step, with one call per platform group:
-  - `validate-resource-types.yaml` calls it with `kubernetes` (local KinD, free).
+  - `validate-resource-types.yaml` calls it with `kubernetes` (local KinD, no cloud resources).
   - `validate-azure-recipes.yaml` calls it with `azure` (real Azure resources,
     already gated by the existing approval flow for forks).
   These calls run in the Bicep jobs, after the build step.
@@ -232,6 +228,30 @@ Three testing layers use these shared helpers:
   nightly cannot silently lose coverage. The current exclusion is
   `containerImages`; issue #398 tracks its enablement.
   New entries with test apps are picked up automatically.
+
+## Kubernetes cluster coverage
+
+`make create-radius-cluster` calls `.github/scripts/create-cluster.sh`, which
+creates a local KinD cluster. PR validation tests both Bicep and Terraform
+recipes. The nightly and release-candidate workflows also use this cluster
+setup for generated packs and checked-in pack entries.
+
+The script does not pin a `kindest/node` image. It uses the installed KinD
+version's default Kubernetes version, so there is no fixed Kubernetes version
+or supported-version test matrix. Local runs use the same setup, but their
+version can differ from GitHub Actions runners.
+
+These workflows do not run the Kubernetes recipes on AKS or EKS. The
+`azure-aks` pack name does not prove AKS cluster coverage: Azure tests also
+start a local KinD cluster and add Azure provider credentials for cloud
+resources. AWS pack registration and input checks do not prove EKS coverage.
+Managed-cluster coverage and explicit Kubernetes version selection need
+separate test work.
+
+Pack registration and script fixtures are not workload tests. The
+`containerImages` workload remains excluded under #398. SQL Server Kubernetes
+workload tests require explicit operator license consent; a skipped test is
+not proof that SQL Server works.
 
 ## Rollout
 
