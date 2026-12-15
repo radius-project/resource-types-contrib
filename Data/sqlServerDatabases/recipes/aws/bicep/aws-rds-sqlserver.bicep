@@ -340,7 +340,6 @@ resource rdsCa 'core/Secret@v1' = {
   metadata: {
     name: rdsCaSecretName(context.resource.name)
     namespace: namespace
-    labels: labels
   }
   type: 'Opaque'
   stringData: {

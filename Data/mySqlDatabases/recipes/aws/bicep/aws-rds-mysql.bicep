@@ -229,11 +229,6 @@ resource rdsCa 'core/Secret@v1' = {
   metadata: {
     name: rdsCaSecretName(context.resource.name)
     namespace: namespace
-    labels: {
-      'radapp.io/resource': context.resource.name
-      'radapp.io/application': context.application == null ? '' : context.application.name
-      'radapp.io/environment': context.environment.name
-    }
   }
   type: 'Opaque'
   stringData: {
