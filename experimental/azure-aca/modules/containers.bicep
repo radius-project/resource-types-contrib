@@ -18,13 +18,58 @@ var workload = length(workloads) == 1 && singleReplica && empty(props.?extension
   ? workloads[0]
   : fail('ACA supports one always-running container and replica without scaling, extensions or platform options.')
 var container = workload.value
-var spec = container.?initContainer != true && container.?workingDir == null && container.?livenessProbe == null && container.?readinessProbe == null
+var spec = container.?initContainer != true && container.?workingDir == null
   ? container
-  : fail('ACA requires an ordinary container without workingDir or custom probes.')
+  : fail('ACA requires an ordinary container without workingDir.')
 var ports = items(spec.?ports ?? {})
 var port = length(ports) == 1 && (ports[?0].?value.?protocol ?? 'TCP') == 'TCP'
   ? ports[0].value.containerPort
   : fail('ACA requires one HTTP port using TCP.')
+
+func bounded(field string, value int, low int, high int) int =>
+  value >= low && value <= high ? value : fail('ACA probe ${field} must be between ${low} and ${high}.')
+
+func probeHandler(check object) object =>
+  check.?exec != null || (check.?httpGet == null) == (check.?tcpSocket == null)
+    ? fail('Specify exactly one HTTP GET or TCP socket probe. ACA does not support exec.')
+    : check.?httpGet != null ? {
+        httpGet: {
+          port: bounded('port', check.httpGet.port, 1, 65535)
+          path: startsWith(check.httpGet.?path ?? '', '/') ? check.httpGet.path : fail('HTTP probes require an absolute path.')
+          scheme: contains(['http', 'https'], check.httpGet.?scheme ?? 'http')
+            ? toUpper(check.httpGet.?scheme ?? 'http')
+            : fail('HTTP probe scheme must be http or https.')
+          ...(!empty(check.httpGet.?httpHeaders ?? []) ? {
+            httpHeaders: map(check.httpGet.httpHeaders, header => !empty(trim(header.?name ?? '')) && header.?value != null
+              ? { name: header.name, value: header.value }
+              : fail('ACA HTTP probe headers require both name and value.'))
+          } : {})
+        }
+      } : {
+        tcpSocket: { port: bounded('port', check.tcpSocket.port, 1, 65535) }
+      }
+
+func probe(kind string, check object) object => {
+  type: kind
+  ...probeHandler(check)
+  periodSeconds: bounded('periodSeconds', check.?periodSeconds ?? 10, 1, 240)
+  timeoutSeconds: bounded('timeoutSeconds', check.?timeoutSeconds ?? 1, 1, 240)
+  failureThreshold: bounded('failureThreshold', check.?failureThreshold ?? 3, 1, 10)
+  successThreshold: bounded('successThreshold', check.?successThreshold ?? 1, 1, kind == 'Liveness' ? 1 : 10)
+  ...(check.?initialDelaySeconds != null ? {
+    initialDelaySeconds: bounded('initialDelaySeconds', check.initialDelaySeconds, 1, 60)
+  } : {})
+  ...(check.?terminationGracePeriodSeconds != null ? {
+    terminationGracePeriodSeconds: kind == 'Liveness'
+      ? bounded('terminationGracePeriodSeconds', check.terminationGracePeriodSeconds, 0, 3600)
+      : fail('Readiness probes cannot set terminationGracePeriodSeconds.')
+  } : {})
+}
+
+var probes = concat(
+  spec.?readinessProbe != null ? [probe('Readiness', spec.readinessProbe)] : [],
+  spec.?livenessProbe != null ? [probe('Liveness', spec.livenessProbe)] : []
+)
 
 // Consumption allocations come in 0.25 CPU / 512 MiB increments.
 var requests = spec.?resources.?requests ?? { cpu: '0.25', memoryInMib: 512 }
@@ -46,26 +91,58 @@ var links = map(items(props.?connections ?? {}), link => {
 var secrets = filter(links, link => link.resource.type =~ 'Radius.Security/secrets')
 var disks = filter(links, link => link.resource.type =~ 'Radius.Compute/persistentVolumes')
 var peers = filter(links, link => link.resource.type =~ 'Radius.Compute/containers')
-var secret = secrets[?0]
-var disk = disks[?0]
-var credentials = secret.?resource.?properties.?status.?computedValues ?? {}
-var storage = disk.?resource.?properties.?status.?computedValues ?? {}
+
+func secretUrls(outputs object) object =>
+  !empty(outputs.?keyVaultUrls ?? {}) ? outputs.keyVaultUrls
+    : !empty(outputs.?secretKey ?? '') && !empty(outputs.?keyVaultUrl ?? '') ? { '${outputs.secretKey}': outputs.keyVaultUrl }
+    : fail('A connected secret must provide Key Vault references.')
+
+var credentials = map(secrets, link => {
+  alias: link.alias
+  defaults: link.defaults
+  id: toLower(link.resource.id)
+  name: link.resource.name
+  outputs: link.resource.properties.?status.?computedValues ?? {}
+})
+var secretNames = map(credentials, secret => toLower(secret.name))
+// Reserve the old ACA "credential" name for its original source, even when adding keys or connections.
+var legacyKey = credentials[?0].?outputs.?secretKey ?? ''
+var initialRef = length(credentials) == 1 && !empty(legacyKey) ? uniqueString(credentials[0].id, legacyKey) : ''
+var legacyRef = props.?status.?computedValues.?legacyRef ?? initialRef
+var bindings = flatten(map(credentials, secret => map(items(secretUrls(secret.outputs)), entry => {
+  source: { secretName: secret.name, key: entry.key }
+  defaultName: secret.defaults ? toUpper('CONNECTION_${secret.alias}_${entry.key}') : ''
+  ref: uniqueString(secret.id, entry.key)
+  keyVaultUrl: entry.value
+  identity: secret.outputs.?userAssignedIdentityId ?? ''
+})))
+var refs = map(bindings, binding => binding.ref == legacyRef ? 'credential' : 's-${binding.ref}')
+var sources = map(bindings, binding => binding.source)
 
 var env = items(spec.?env ?? {})
 var envNames = map(env, e => e.key)
-var secretKeyRef = { secretName: secret.?resource.?name, key: credentials.?secretKey }
 var explicitEnv = map(env, e => e.value.?valueFrom == null && e.value.?value != null
   ? { name: e.key, value: e.value.value }
-  : secret != null && e.value.?value == null && e.value.?valueFrom.?secretKeyRef == secretKeyRef
-    ? { name: e.key, secretRef: 'credential' }
+  : e.value.?value == null && contains(sources, e.value.?valueFrom.?secretKeyRef ?? {})
+    ? { name: e.key, secretRef: refs[indexOf(sources, e.value.valueFrom.secretKeyRef)] }
     : fail('Each environment variable requires a plain value or a matching connected secretKeyRef.'))
-var defaultSecretName = toUpper('CONNECTION_${secret.?alias ?? ''}_${credentials.?secretKey ?? ''}')
-var secretEnv = secret.?defaults == true && !contains(envNames, defaultSecretName)
-  ? [{ name: defaultSecretName, secretRef: 'credential' }]
-  : []
-var diskEnv = disk.?defaults == true ? map(filter(items(disk.resource.properties), p =>
+var indices = range(0, length(bindings))
+var defaults = filter(indices, i => !empty(bindings[i].defaultName) && !contains(envNames, bindings[i].defaultName))
+var secretEnv = map(defaults, i => { name: bindings[i].defaultName, secretRef: refs[i] })
+var usedRefs = map(concat(explicitEnv, secretEnv), e => e.?secretRef ?? '')
+// Build one ACA reference per used key, not per environment variable.
+var appSecrets = map(filter(indices, i => contains(usedRefs, refs[i])), i => {
+  name: refs[i]
+  keyVaultUrl: !empty(bindings[i].keyVaultUrl) && !empty(bindings[i].identity)
+    ? bindings[i].keyVaultUrl
+    : fail('A referenced key requires its Key Vault URL and managed identity.')
+  identity: bindings[i].identity
+})
+var identities = union(map(appSecrets, secret => secret.identity), [])
+
+var diskEnv = flatten(map(filter(disks, disk => disk.defaults), disk => map(filter(items(disk.resource.properties), p =>
   contains(['sizeInGib', 'allowedAccessModes'], p.key) && p.value != null && !contains(envNames, toUpper('CONNECTION_${disk.alias}_${p.key}'))
-), p => { name: toUpper('CONNECTION_${disk.alias}_${p.key}'), value: string(p.value) }) : []
+), p => { name: toUpper('CONNECTION_${disk.alias}_${p.key}'), value: string(p.value) })))
 // As on Kubernetes, hosts is a JSON map keyed by container name. Never forward peer configuration.
 var peerDefaults = map(filter(peers, peer => peer.defaults && !contains(envNames, toUpper('CONNECTION_${peer.alias}_HOSTS'))), peer => {
   name: toUpper('CONNECTION_${peer.alias}_HOSTS')
@@ -79,27 +156,56 @@ var peerEnv = map(peerDefaults, peer => {
 })
 var environmentVariables = concat(explicitEnv, secretEnv, diskEnv, peerEnv)
 var names = map(environmentVariables, variable => variable.name)
-var useSecret = !empty(filter(environmentVariables, e => e.?secretRef != null))
-var identityId = credentials.?userAssignedIdentityId ?? ''
-var validCredentials = !empty(identityId) && !empty(credentials.?keyVaultUrl ?? '') && !empty(credentials.?secretKey ?? '')
 
 var volumes = items(props.?volumes ?? {})
 var mounts = spec.?volumeMounts ?? []
-var volume = volumes[?0]
-var pv = volume.?value.?persistentVolume
-var validVolume = (pv.?accessMode ?? 'ReadWriteMany') == 'ReadWriteMany' && volume.?value.?emptyDir == null && volume.?value.?secretName == null
-var validMount = length(volumes) == 1 && length(mounts) == 1 && mounts[?0].?volumeName == volume.?key
-var validBinding = (pv.?resourceId ?? '') =~ (disk.?resource.?id ?? '') && (storage.?acaEnvironmentId ?? '') =~ acaEnvironmentId && !empty(storage.?storageName ?? '')
-var mount = disk == null && empty(volumes) && empty(mounts) ? null
-  : validVolume && validMount && validBinding ? mounts[0]
-  : fail('Connect and mount one matching ReadWriteMany volume bound to this ACA environment.')
+var mounted = map(mounts, mount => mount.volumeName)
+var paths = map(mounts, mount => mount.mountPath)
+var diskIds = map(disks, disk => toLower(disk.resource.id))
+var volumeIds = map(volumes, volume => toLower(volume.value.?persistentVolume.?resourceId ?? ''))
+var volumeKeys = map(volumes, volume => volume.key)
+var volumeNames = map(volumeKeys, key => key == 'data' ? 'data' : 'v-${uniqueString(key)}')
+
+func storageName(storage object, environmentId string) string =>
+  (storage.?acaEnvironmentId ?? '') =~ environmentId && !empty(storage.?storageName ?? '')
+    ? storage.storageName
+    : fail('The Azure Files binding must belong to this ACA environment.')
+
+func readWriteMany(volume object) bool =>
+  (volume.?persistentVolume.?accessMode ?? 'ReadWriteMany') == 'ReadWriteMany' && volume.?emptyDir == null && volume.?secretName == null
+
+var storageNames = map(disks, disk => (disk.resource.properties.?allowedAccessModes ?? 'ReadWriteMany') == 'ReadWriteMany'
+  ? storageName(disk.resource.properties.?status.?computedValues ?? {}, acaEnvironmentId)
+  : fail('Only ReadWriteMany Azure Files shares are supported.'))
+var uniqueDisks = length(union(diskIds, [])) == length(diskIds) && length(union(storageNames, [])) == length(storageNames)
+var unusedDisks = filter(diskIds, id => !contains(volumeIds, id))
+var appVolumes = map(volumes, (volume, i) => {
+  name: volumeNames[i]
+  storageType: 'AzureFile'
+  storageName: contains(diskIds, volumeIds[i]) && contains(mounted, volume.key) && readWriteMany(volume.value)
+    ? storageNames[indexOf(diskIds, volumeIds[i])]
+    : fail('Connect and mount a matching ReadWriteMany persistent volume for each declaration.')
+})
+
+func absolutePath(path string) bool =>
+  startsWith(path, '/') && !endsWith(path, '/') && !contains(path, '//') && !contains(split(path, '/'), '.') && !contains(split(path, '/'), '..')
+
+func validPath(path string, paths array) bool =>
+  absolutePath(path) && length(filter(paths, other => other == path || startsWith(other, '${path}/'))) == 1
+
+var appMounts = map(mounts, mount => {
+  volumeName: contains(volumeKeys, mount.volumeName)
+    ? volumeNames[indexOf(volumeKeys, mount.volumeName)]
+    : fail('Each mount must name a declared volume.')
+  mountPath: validPath(mount.mountPath, paths) ? mount.mountPath : fail('Use distinct, non-overlapping absolute mount paths.')
+})
 
 resource app 'Microsoft.App/containerApps@2025-01-01' = {
   name: 'ca-${context.azure.resourceNameHash}'
   location: acaLocation
-  identity: useSecret ? {
+  identity: !empty(identities) ? {
     type: 'UserAssigned'
-    userAssignedIdentities: { '${identityId}': {} }
+    userAssignedIdentities: toObject(identities, id => id, id => {})
   } : { type: 'None' }
   properties: {
     environmentId: acaEnvironmentId =~ resourceId('Microsoft.App/managedEnvironments', last(split(acaEnvironmentId, '/')))
@@ -113,13 +219,9 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
         transport: 'auto'
         targetPort: port >= 1 && port <= 65535 ? port : fail('The HTTP port must be between 1 and 65535.')
       }
-      secrets: useSecret ? [
-        {
-          name: 'credential'
-          keyVaultUrl: validCredentials ? credentials.keyVaultUrl : fail('The connected secret must provide the ACA Key Vault reference and identity.')
-          identity: identityId
-        }
-      ] : []
+      secrets: length(union(secretNames, [])) == length(secretNames) && length(union(refs, [])) == length(refs)
+        ? appSecrets
+        : fail('Ambiguous secret names or references.')
     }
     template: {
       scale: { minReplicas: 1, maxReplicas: 1 }
@@ -130,17 +232,16 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
           command: spec.?command
           args: spec.?args
           resources: allocation
-          env: length(links) == length(secrets) + length(disks) + length(peers) && length(secrets) <= 1 && length(disks) <= 1
+          env: length(links) == length(secrets) + length(disks) + length(peers)
             ? length(union(names, [])) == length(names) ? environmentVariables : fail('Connection environment variable names collide.')
-            : fail('ACA supports container peers, at most one secret and one persistent volume connection.')
-          volumeMounts: mount != null ? [
-            { volumeName: 'data', mountPath: mount.mountPath }
-          ] : []
+            : fail('ACA supports only container, secret and persistent volume connections.')
+          volumeMounts: appMounts
+          ...(!empty(probes) ? { probes: probes } : {})
         }
       ]
-      volumes: mount != null ? [
-        { name: 'data', storageType: 'AzureFile', storageName: storage.storageName }
-      ] : []
+      volumes: uniqueDisks && empty(unusedDisks) && length(union(volumeNames, [])) == length(volumeNames)
+        ? appVolumes
+        : fail('Each matching ReadWriteMany volume connection must be unique and mounted.')
     }
   }
 }
@@ -148,6 +249,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
 output result object = {
   resources: [app.id]
   values: {
+    legacyRef: legacyRef
     hosts: {
       '${workload.key}': app.properties.configuration.ingress.fqdn
     }

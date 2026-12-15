@@ -6,12 +6,53 @@ This Phase 1A prototype implements a subset of [radius-project/radius#13377](htt
 
 ## Scope
 
-- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource becomes a separate Container App with one public Linux image, one HTTP listener on a TCP port, one replica, optional command, arguments and plain environment variables. Use an ACA-compatible container name. Omit requests for 0.25 CPU and 512 MiB, or request matching multiples through 2 CPU and 4096 MiB (`'0.25'`, `'0.5'`, `'0.75'`, `'1'`, etc.). No limits, probes, working directory, init containers, autoscaling, platform options or Dapr.
+- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource becomes a separate Container App with one public Linux image, one HTTP listener on a TCP port, one replica, optional command, arguments, environment variables and readiness and liveness probes. Use an ACA-compatible container name. Omit requests for 0.25 CPU and 512 MiB, or request matching multiples through 2 CPU and 4096 MiB (`'0.25'`, `'0.5'`, `'0.75'`, `'1'`, etc.). No limits, working directory, init containers, autoscaling, platform options or Dapr.
 - [Routes](modules/routes.bicep): one `Microsoft.App/managedEnvironments/httpRouteConfigs` per `Radius.Compute/routes` resource, with an HTTPS listener on port 443. The route owns only this child resource. Different rules can target different Container Apps.
-- [Secrets](modules/secrets.bicep): one generic, nonempty string key. A user-assigned identity has **Key Vault Secrets User** only on this secret's dedicated vault. ACA resolves the versionless URL. No base64, secret volumes or registry credentials.
-- [Persistent volumes](modules/persistentvolumes.bicep): one positive `sizeInGib`, one `ReadWriteMany` SMB share and one mount. The storage account key goes directly to the environment storage binding. The app receives only a mount. Other workloads in that environment can reference the binding; use a trusted test environment.
+- [Secrets](modules/secrets.bicep): each generic Radius secret holds one or more nonempty string keys in its own vault. Its user-assigned identity has **Key Vault Secrets User** on that vault, not individual keys. ACA resolves versionless URLs. No base64, secret volumes or registry credentials.
+- [Persistent volumes](modules/persistentvolumes.bicep): each positive `sizeInGib` provisions one `ReadWriteMany` SMB share. A container can mount multiple shares. The storage account key goes directly to the environment storage binding. Other workloads in the same environment can reference that binding; use a trusted test environment.
 
 Declare dependencies in `connections`. A peer container supplies only `CONNECTION_<ALIAS>_HOSTS`, a JSON map of container names to provider-returned hosts. The frontend reads `web` from `CONNECTION_BACKEND_HOSTS`; it receives no backend environment, identity, token or mount. Match `secretKeyRef` by secret resource name and key, and `persistentVolume.resourceId` by connection source, not alias. `CONNECTION_<ALIAS>_<KEY>` references the secret and volume defaults expose the declared size and access mode. Explicit variables take precedence. Set `disableDefaultEnvVars: true` per connection to suppress generated variables.
+
+### Multiple secrets and Azure Files mounts
+
+The sample still provisions one vault and one share. To extend it, add `username: { value: username }` alongside `token` in `credentials.properties.data` using a secure string parameter. Given a second generic secret `partner` with its own `token` and another persistent volume `archive`, use these fields in the backend's `properties`:
+
+```bicep
+connections: {
+  credentials: { source: credentials.id }
+  partnerApi: { source: partner.id, disableDefaultEnvVars: true }
+  files: { source: disk.id, disableDefaultEnvVars: true }
+  history: { source: archive.id, disableDefaultEnvVars: true }
+}
+volumes: {
+  data: { persistentVolume: { resourceId: disk.id, accessMode: 'ReadWriteMany' } }
+  logs: { persistentVolume: { resourceId: archive.id, accessMode: 'ReadWriteMany' } }
+}
+```
+
+In `containers.web`, keep the existing image, command, arguments and port, and use:
+
+```bicep
+env: {
+  RELEASE: { value: release }
+  TOKEN: { valueFrom: { secretKeyRef: { secretName: credentials.name, key: 'token' } } }
+  PARTNER_TOKEN: { valueFrom: { secretKeyRef: { secretName: partner.name, key: 'token' } } }
+}
+volumeMounts: [
+  { volumeName: 'logs', mountPath: '/archive' }
+  { volumeName: 'data', mountPath: '/data' }
+]
+```
+
+`TOKEN` and `CONNECTION_CREDENTIALS_TOKEN` share one ACA reference. `CONNECTION_CREDENTIALS_USERNAME` is generated automatically. `PARTNER_TOKEN` uses the second vault. A disabled or fully overridden connection contributes no identity unless explicitly referenced. Connect each secret name and volume ID only once. Mount each declared volume by name at an absolute, non-root path without trailing slashes, `.` or `..` segments, duplicates or nested mounts. The storage binding must belong to the configured ACA environment.
+
+**Upgrades:** use a Radius runtime that [preserves server-owned status on update](https://github.com/radius-project/radius/blob/main/pkg/dynamicrp/frontend/statusfilter.go). Upgrade the container recipe before adding keys. It reads both the original `secretKey`/`keyVaultUrl` pair and the new `keyVaultUrls` map. The original key keeps its physical Key Vault name `value` when the resource grows; new keys have stable names derived from the key, not its position. To upgrade an existing single-secret app, redeploy it once before adding connections so Radius records which reference owns the ACA name `credential`. Rotate values or add keys in place. **Do not remove or rename keys in place**: the recipe rejects this because ARM cannot delete a single Key Vault secret while keeping the vault. Instead, create a new Radius secret, move consumers, then remove the old resource and its dedicated vault.
+
+### Health probes
+
+The backend checks HTTP readiness on `/` and TCP liveness on port 8080. Each [ACA probe](https://learn.microsoft.com/azure/container-apps/health-probes) accepts exactly one `httpGet` (absolute path, `http` or `https`, default `http`) or `tcpSocket`. Ports are integers from 1 to 65535 and address the container directly, not the HTTPS ingress. ACA receives uppercase schemes. `exec` is unsupported. The current Radius schema declares only `value` for HTTP headers; ACA also requires a name, so omit custom headers.
+
+If supplied, `initialDelaySeconds` must be 1–60. `periodSeconds` and `timeoutSeconds` accept 1–240 (defaults 10 and 1). `failureThreshold` and `successThreshold` accept 1–10 (defaults 3 and 1); liveness requires `successThreshold: 1`. Only liveness accepts `terminationGracePeriodSeconds` (0–3600), subject to [ACA API support](https://learn.microsoft.com/azure/templates/microsoft.app/2025-01-01/containerapps#containerappprobe).
 
 ### Routing and exposure
 

@@ -32,7 +32,15 @@ test('render the sample through the ACA pack without publishing or deploying', a
     if (name === 'containers' || name === 'secrets') {
       assert.equal(template.parameters.context.type, 'secureObject');
       // Snapshots leave secure inputs unevaluated. Use synthetic data only in this temporary copy.
-      fs.writeFileSync(copy, source.replace(/^@secure\(\)\r?\n/m, ''));
+      let synthetic = source.replace(/^@secure\(\)\r?\n/m, '');
+      if (name === 'secrets') {
+        assert.match(template.outputs.result.value.values, /\.vaultUri/);
+        synthetic = synthetic.replaceAll('vault.properties.vaultUri', "'https://${vault.name}.vault.azure.net/'");
+      } else {
+        assert.match(JSON.stringify(template.outputs.result), /reference\(.*\.configuration\.ingress\.fqdn/);
+        synthetic = synthetic.replace('app.properties.configuration.ingress.fqdn', "'${app.name}.internal.example.invalid'");
+      }
+      fs.writeFileSync(copy, synthetic);
     }
     if (name === 'routes') {
       const { apps, environment, route } = template.resources;
@@ -64,11 +72,11 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const [app, secret, disk, web, frontend] = sample.map(r => ({ ...r.properties, type: r.type.split('@')[0] }));
   const prefix = '/planes/radius/local/resourceGroups/test/providers';
   for (const resource of [app, secret, disk, web, frontend]) resource.id = `${prefix}/${resource.type}/${resource.name}`;
-  const recipe = (resource, entries = recipes) => {
+  const recipe = (resource, entries = recipes, hash = resource === frontend ? 'fedcba9876543210' : '0123456789abcdef') => {
     const { source, parameters } = entries[resource.type];
     const name = resource.type.split('/')[1].toLowerCase();
     assert.equal(source, `${options.recipeRepository}/${name}:${options.recipeTag}`);
-    const context = { azure: { resourceNameHash: resource === frontend ? 'fedcba9876543210' : '0123456789abcdef' }, resource };
+    const context = { azure: { resourceNameHash: hash }, resource };
     return snapshot(name, { ...parameters, context });
   };
 
@@ -78,9 +86,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const [store, value, reader, role] = vault.predictedResources;
   assert.ok(value.properties.value === token);
   assert.ok(!JSON.stringify(vault.outputs).includes(token));
-  for (const resource of vault.predictedResources) assert.ok(vault.outputs.result.includes(resource.id));
-  assert.match(vault.outputs.result, /'secretKey', 'token', 'keyVaultUrl', format\(.*\.vaultUri, 'value'/);
-  assert.ok(vault.outputs.result.includes(`'userAssignedIdentityId', '${reader.id}'`));
+  assert.deepEqual(vault.outputs.result.resources.sort(), vault.predictedResources.map(r => r.id).sort());
   assert.ok(role.id.startsWith(`${store.id}/providers/Microsoft.Authorization/roleAssignments/`));
   assert.ok(role.properties.roleDefinitionId.endsWith('/4633458b-17de-408a-b874-0445c86b69e6'));
   const volume = recipe(disk);
@@ -91,9 +97,10 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.doesNotMatch(JSON.stringify(volume.outputs), /listKeys|accountKey/i);
   assert.deepEqual(volume.outputs.result.resources.sort(), [account.id, share.id, binding.id].sort());
 
-  // Stand in for Radius resolving IDs and Azure returning the vault URI. No secret value crosses this boundary.
+  // An existing producer may still have only the original single-key outputs.
   const keyVaultUrl = `https://${store.name}.vault.azure.net/secrets/value`;
   const credentials = { secretKey: 'token', keyVaultUrl, userAssignedIdentityId: reader.id };
+  assert.deepEqual(vault.outputs.result.values, { ...credentials, keyVaultUrls: { token: keyVaultUrl } });
   web.connections = {
     credentials: { ...secret, properties: { status: { computedValues: credentials } } },
     files: { ...disk, properties: { ...disk.properties, status: { computedValues: volume.outputs.result.values } } },
@@ -120,9 +127,12 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.deepEqual(Object.keys(aca.identity.userAssignedIdentities), [reader.id]);
   assert.equal(container.volumeMounts[0].volumeName, template.volumes[0].name);
   assert.equal(`${acaEnvironmentId}/storages/${template.volumes[0].storageName}`, binding.id);
-  // Runtime references remain ARM expressions in snapshots.
-  assert.ok(deployment.outputs.result.includes(`createArray('${aca.id}')`));
-  assert.match(deployment.outputs.result, /'hosts', createObject\('web', reference\(.*\.configuration\.ingress\.fqdn/);
+  assert.deepEqual(deployment.outputs.result.resources, [aca.id]);
+  assert.deepEqual(deployment.outputs.result.values.hosts, { web: `${aca.name}.internal.example.invalid` });
+  assert.deepEqual(container.probes, [
+    { type: 'Readiness', httpGet: { path: '/', port: 8080, scheme: 'HTTP' }, periodSeconds: 5, timeoutSeconds: 1, failureThreshold: 3, successThreshold: 1 },
+    { type: 'Liveness', tcpSocket: { port: 8080 }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 1, failureThreshold: 3, successThreshold: 1 },
+  ]);
 
   const bare = { ...web, properties: { containers: { api: { image: container.image, ports: { api: { containerPort: 3000 } } } } } };
   delete bare.connections;
@@ -133,6 +143,136 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.equal(updated.properties.configuration.ingress.targetPort, 3000);
   assert.deepEqual(updated.properties.configuration.secrets, []);
   assert.deepEqual(updated.properties.template.volumes, []);
+  assert.equal(updated.properties.template.containers[0].probes, undefined);
+
+  await t.test('grow a legacy vault without reassigning value, then rotate and reject key removal', () => {
+    const data = { 'api.key': { value: randomUUID() }, token: { value: token } };
+    const grow = computedValues => recipe({ ...secret, properties: { data, status: { computedValues } } });
+    const grown = grow(credentials);
+    const values = grown.outputs.result.values;
+    assert.equal(values.keyVaultUrl, keyVaultUrl);
+    assert.equal(values.secretKey, 'token');
+    assert.equal(values.keyVaultUrls.token, keyVaultUrl);
+    assert.match(values.keyVaultUrls['api.key'], /\/secrets\/key-[a-z0-9]+$/);
+    assert.deepEqual(grown.outputs.result.resources.sort(), grown.predictedResources.map(r => r.id).sort());
+    for (const [key, entry] of Object.entries(data)) {
+      const url = values.keyVaultUrls[key];
+      assert.ok(grown.predictedResources.some(r => r.id === `${store.id}/secrets/${url.split('/').pop()}` && r.properties.value === entry.value));
+      assert.ok(!JSON.stringify(grown.outputs).includes(entry.value));
+    }
+    data.token.value = randomUUID();
+    data.aaa = { value: randomUUID() };
+    const rotated = grow(values).outputs.result.values;
+    for (const key of ['token', 'api.key']) assert.equal(rotated.keyVaultUrls[key], values.keyVaultUrls[key]);
+    delete data['api.key'];
+    assert.throws(() => grow(rotated), /Removing or renaming/);
+    delete data.token;
+    assert.throws(() => grow(credentials), /Removing or renaming/);
+    data.aaa.encoding = 'base64';
+    assert.throws(() => grow({}), /nonempty string/);
+  });
+
+  await t.test('resolve identical keys across vaults, deduplicate references and attach only used identities', () => {
+    const other = { ...secret, name: 'other', id: `${prefix}/Radius.Security/secrets/other`,
+      properties: { data: { token: { value: randomUUID() }, password: { value: randomUUID() }, unused: { value: randomUUID() } } } };
+    const second = recipe(other, recipes, '76543210fedcba98').outputs.result.values;
+    const multi = structuredClone(web);
+    const spec = multi.properties.containers.web;
+    multi.properties.status = { computedValues: deployment.outputs.result.values };
+    multi.properties.connections.auth = { source: other.id };
+    multi.connections.auth = { ...other, properties: { status: { computedValues: second } } };
+    spec.env.REPEAT = spec.env.TOKEN;
+    spec.env.OTHER = { valueFrom: { secretKeyRef: { secretName: other.name, key: 'token' } } };
+    spec.env.CONNECTION_AUTH_UNUSED = { value: 'override' };
+    const render = () => recipe(multi).predictedResources[0];
+    const result = render();
+    const entries = result.properties.configuration.secrets;
+    const vars = Object.fromEntries(result.properties.template.containers[0].env.map(e => [e.name, e.secretRef ?? e.value]));
+    assert.equal(entries.length, 3);
+    assert.equal(new Set(entries.map(e => e.name)).size, 3);
+    assert.equal(vars.REPEAT, vars.TOKEN);
+    assert.equal(vars.TOKEN, 'credential');
+    assert.equal(vars.OTHER, vars.CONNECTION_AUTH_TOKEN);
+    assert.notEqual(vars.OTHER, vars.TOKEN);
+    assert.equal(vars.CONNECTION_AUTH_UNUSED, 'override');
+    assert.equal(vars.CONNECTION_CREDENTIALS_TOKEN, undefined);
+    assert.deepEqual(Object.keys(result.identity.userAssignedIdentities).sort(), [reader.id, second.userAssignedIdentityId].sort());
+    for (const key of ['password', 'token']) {
+      const name = vars[`CONNECTION_AUTH_${key.toUpperCase()}`];
+      assert.match(name, /^s-[a-z0-9]+$/);
+      assert.deepEqual(entries.find(e => e.name === name), { name, identity: second.userAssignedIdentityId, keyVaultUrl: second.keyVaultUrls[key] });
+    }
+    multi.properties.connections.auth.disableDefaultEnvVars = true;
+    delete spec.env.OTHER;
+    assert.deepEqual(render().identity, aca.identity);
+    multi.connections.auth.name = secret.name;
+    assert.throws(render, /Ambiguous secret/);
+  });
+
+  await t.test('resolve out-of-order mounts by declaration and resource ID, not connection alias', () => {
+    const copy = structuredClone(web);
+    const p = copy.properties;
+    const extra = structuredClone(copy.connections.files);
+    extra.id = `${prefix}/Radius.Compute/persistentVolumes/another`;
+    const storage = extra.properties.status.computedValues;
+    storage.storageName = 'files-second';
+    copy.connections.archive = extra;
+    p.connections.archive = { source: extra.id };
+    p.volumes['logs.dir'] = { persistentVolume: { resourceId: extra.id.toUpperCase(), accessMode: 'ReadWriteMany' } };
+    const mounts = p.containers.web.volumeMounts;
+    mounts.unshift({ volumeName: 'logs.dir', mountPath: '/logs' });
+    const render = () => recipe(copy).predictedResources[0].properties.template;
+    const result = render();
+    const volumes = Object.fromEntries(result.volumes.map(v => [v.name, v.storageName]));
+    assert.deepEqual(result.containers[0].volumeMounts.map(m => [m.mountPath, volumes[m.volumeName]]),
+      [['/logs', 'files-second'], ['/data', volume.outputs.result.values.storageName]]);
+    assert.equal(result.volumes.length, 2);
+    for (const path of ['/data', '/data/subdir', '/logs/../data', 'relative']) {
+      mounts[0].mountPath = path;
+      assert.throws(render, /absolute mount paths/);
+    }
+    mounts[0].mountPath = '/logs';
+    storage.acaEnvironmentId = `${acaEnvironmentId}-other`;
+    assert.throws(render, /this ACA environment/);
+    storage.acaEnvironmentId = acaEnvironmentId;
+    p.connections.duplicate = { source: extra.id };
+    copy.connections.duplicate = extra;
+    assert.throws(render, /unique and mounted/);
+  });
+
+  await t.test('map HTTP and TCP probes and reject incompatible handlers and ACA limits', () => {
+    const copy = structuredClone(bare);
+    const spec = copy.properties.containers.api;
+    const readiness = spec.readinessProbe = { tcpSocket: { port: 8123 }, successThreshold: 2, failureThreshold: 10 };
+    const liveness = spec.livenessProbe = {
+      httpGet: { path: '/health', port: 8443, scheme: 'https' },
+      initialDelaySeconds: 60, periodSeconds: 240, timeoutSeconds: 5, terminationGracePeriodSeconds: 30,
+    };
+    const render = () => recipe(copy).predictedResources[0].properties.template.containers[0].probes;
+    assert.deepEqual(render(), [
+      { type: 'Readiness', ...readiness, periodSeconds: 10, timeoutSeconds: 1 },
+      { type: 'Liveness', ...liveness, httpGet: { ...liveness.httpGet, scheme: 'HTTPS' }, successThreshold: 1, failureThreshold: 3 },
+    ]);
+    for (const [target, key, value, message] of [
+      [spec, 'readinessProbe', { exec: { command: ['test'] } }, /exactly one/],
+      [readiness, 'httpGet', liveness.httpGet, /exactly one/],
+      [readiness.tcpSocket, 'port', 65536, /probe port/],
+      [readiness, 'failureThreshold', 11, /failureThreshold/],
+      [readiness, 'terminationGracePeriodSeconds', 5, /Readiness probes/],
+      [liveness, 'successThreshold', 2, /successThreshold/],
+      [liveness, 'initialDelaySeconds', 0, /initialDelaySeconds/],
+      [liveness, 'periodSeconds', 241, /periodSeconds/],
+      [liveness, 'timeoutSeconds', 0, /timeoutSeconds/],
+      [liveness.httpGet, 'scheme', 'ftp', /scheme/],
+      [liveness.httpGet, 'httpHeaders', [{ value: 'nameless' }], /both name and value/],
+    ]) {
+      const original = target[key];
+      target[key] = value;
+      assert.throws(render, message);
+      if (original === undefined) delete target[key];
+      else target[key] = original;
+    }
+  });
 
   assert.equal(frontend.properties.connections.backend.source, "[reference('backend').id]");
   frontend.properties.connections.backend.source = web.id;
@@ -248,7 +388,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const env = recipe(defaults).predictedResources[0].properties.template.containers[0].env;
   assert.deepEqual(env.find(e => e.secretRef), { name: 'CONNECTION_CREDENTIALS_TOKEN', secretRef: 'credential' });
   assert.equal(env.find(e => e.name === 'CONNECTION_FILES_SIZEINGIB').value, '1');
-  assert.throws(() => recipe({ ...secret, properties: { ...secret.properties, kind: 'basicAuthentication' } }), /one generic secret/);
+  assert.throws(() => recipe({ ...secret, properties: { ...secret.properties, kind: 'basicAuthentication' } }), /generic secret/);
   assert.throws(() => recipe({ ...disk, properties: { sizeInGib: 1, allowedAccessModes: 'ReadOnlyMany' } }), /only ReadWriteMany/);
   for (const [change, message] of [
     [p => p.replicas = 2, /one always-running container/],

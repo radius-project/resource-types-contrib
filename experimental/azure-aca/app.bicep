@@ -64,6 +64,14 @@ resource backend 'Radius.Compute/containers@2025-08-01-preview' = {
         ports: {
           http: { containerPort: 8080, protocol: 'TCP' }
         }
+        readinessProbe: {
+          httpGet: { path: '/', port: 8080, scheme: 'http' }
+          periodSeconds: 5
+        }
+        livenessProbe: {
+          tcpSocket: { port: 8080 }
+          initialDelaySeconds: 10
+        }
         resources: {
           requests: { cpu: '0.25', memoryInMib: 512 }
         }
