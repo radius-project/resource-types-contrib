@@ -474,6 +474,55 @@ EOF
     fi
 }
 
+# Write a pack template with one Terraform entry sourced from a Git module.
+write_git_pack() {
+    local template="$1" module="$2" ref="$3"
+    cat >"$template" <<EOF
+extension radius
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'widgets'
+  properties: {
+    recipes: {
+      'Radius.Data/widgets': {
+        recipeKind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//${module}/recipes/kubernetes/terraform?ref=${ref}'
+      }
+    }
+  }
+}
+EOF
+}
+
+test_pinned_git_recipe_sources() {
+    local repo="$TEST_ROOT/git-sources" revision=0123456789012345678901234567890123456789
+    local archive="$TEST_ROOT/source-archive" bin="$TEST_ROOT/source-bin" template
+    create_recipe_pack_repo "$repo" widgets
+    template="$repo/recipe-packs/widgets/default-recipepack.bicep"
+    mkdir -p "$archive/contrib-$revision/Data/widgets/recipes/kubernetes/terraform" "$bin"
+    touch "$archive/contrib-$revision/Data/widgets/recipes/kubernetes/terraform/main.tf"
+    tar -czf "$TEST_ROOT/module.tar.gz" -C "$archive" "contrib-$revision"
+    cat >"$bin/curl" <<'EOF'
+#!/bin/bash
+[[ "${!#}" == "https://codeload.github.com/example/contrib/tar.gz/0123456789012345678901234567890123456789" ]] || exit 1
+cat "$SOURCE_ARCHIVE"
+EOF
+    chmod +x "$bin/curl"
+    write_git_pack "$template" "Data/widgets" "$revision"
+    SOURCE_ARCHIVE="$TEST_ROOT/module.tar.gz" PATH="$bin:$PATH" \
+        REPO_ROOT="$repo" RECIPE_PACK=widgets bash "$SOURCES_SCRIPT" >/dev/null 2>&1 ||
+        fail "pinned Git source containing the module should resolve"
+    write_git_pack "$template" "Data/missing" "$revision"
+    if SOURCE_ARCHIVE="$TEST_ROOT/module.tar.gz" PATH="$bin:$PATH" \
+        REPO_ROOT="$repo" RECIPE_PACK=widgets bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "an existing commit without the requested module must fail"
+    fi
+    write_git_pack "$template" "Data/widgets" main
+    if REPO_ROOT="$repo" RECIPE_PACK=widgets CHECK_SOURCE_CMD=true \
+        bash "$SOURCES_SCRIPT" >/dev/null 2>&1; then
+        fail "a moving Git source must fail before invoking the checker"
+    fi
+}
+
 # A pack release creates `latest` only for in-repo images directly referenced
 # as `:latest` that have never had one, and only after the whole pack checks
 # out and each SHA tag matches its signed digest. Registry semantics are in
@@ -1110,6 +1159,7 @@ test_prerelease_labels
 test_recipe_pack_versioning
 test_recipe_pack_bundle
 test_recipe_pack_sources_must_resolve
+test_pinned_git_recipe_sources
 test_recipe_pack_source_parser
 test_recipe_pack_latest_bootstrap
 test_recipe_pack_release_is_synced

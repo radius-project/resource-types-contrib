@@ -19,7 +19,7 @@
 # =============================================================================
 # verify-recipe-pack-sources.sh
 # -----------------------------------------------------------------------------
-# Fail a recipe pack release when any OCI Recipe source the pack references
+# Fail a recipe pack release when any supported Recipe source the pack references
 # cannot be pulled anonymously. Registering a pack only records the source
 # strings; Radius pulls them when a resource is deployed. Without this check a
 # pack could be released while a referenced tag does not exist, or while its
@@ -31,6 +31,10 @@
 # ALLOW_EDGE_FALLBACK=true to report an unresolved `:latest` with a resolvable
 # `:edge` as pending. Release callers remain strict by default, since the
 # authored pack still references `:latest`.
+#
+# Checks literal OCI references and full-commit-pinned GitHub Git modules.
+# Git checks inspect the public archive for the referenced module's main.tf;
+# they do not execute Terraform or prove that a deployment succeeds.
 #
 # Only literal `source: '<registry>/<repository>:<tag>'` (or `@<digest>`)
 # values in the pack's top-level Bicep templates are checked; interpolated
@@ -84,6 +88,8 @@ fi
 
 PACK_DIR_ABS="$RTC_REPO_ROOT/$(rtc_recipe_pack_dir "$RECIPE_PACK")"
 
+readonly OCI_REFERENCE='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
+readonly GIT_REFERENCE='^git::https://github\.com/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)\.git//([A-Za-z0-9_/-]+)\?ref=([a-f0-9]{40})$'
 readonly MANIFEST_ACCEPT='application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json'
 
 # Anonymously resolve <registry>/<repository>:<tag|@digest> through the OCI
@@ -91,6 +97,14 @@ readonly MANIFEST_ACCEPT='application/vnd.oci.image.manifest.v1+json, applicatio
 # requires one.
 check_source() {
     local reference="$1" registry path repository tag url status challenge realm service token
+    if [[ "$reference" =~ $GIT_REFERENCE ]]; then
+        local owner="${BASH_REMATCH[1]}" repo="${BASH_REMATCH[2]}"
+        local module="${BASH_REMATCH[3]}" revision="${BASH_REMATCH[4]}" files
+        files="$(curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            "https://codeload.github.com/$owner/$repo/tar.gz/$revision" | tar -tzf -)" || return 1
+        grep -Fxq "$repo-$revision/$module/main.tf" <<<"$files"
+        return
+    fi
     registry="${reference%%/*}"
     path="${reference#*/}"
     if [[ "$path" == *@* ]]; then
@@ -120,7 +134,7 @@ check_source() {
     return 1
 }
 
-if ! listing="$(rtc_recipe_pack_oci_sources "$RECIPE_PACK")"; then
+if ! listing="$(rtc_recipe_pack_oci_sources "$RECIPE_PACK" with-git)"; then
     echo "Error: could not read the Recipe sources of the '$RECIPE_PACK' pack" >&2
     exit 1
 fi
@@ -130,9 +144,16 @@ while IFS= read -r source; do
 done <<<"$listing"
 
 if [[ "${#sources[@]}" -eq 0 ]]; then
-    echo "Error: no OCI Recipe sources found under '$PACK_DIR_ABS'" >&2
+    echo "Error: no supported Recipe sources found under '$PACK_DIR_ABS'" >&2
     exit 1
 fi
+
+for source in "${sources[@]}"; do
+    if [[ ! "$source" =~ $OCI_REFERENCE && ! "$source" =~ $GIT_REFERENCE ]]; then
+        echo "Error: unsupported or unpinned Recipe source '$source'." >&2
+        exit 1
+    fi
+done
 
 resolves() {
     if [[ -n "$CHECK_SOURCE_CMD" ]]; then
@@ -177,7 +198,7 @@ fi
 if [[ "${#missing[@]}" -gt 0 ]]; then
     {
         echo "Error: ${#missing[@]} Recipe source(s) in the '$RECIPE_PACK' pack cannot be pulled anonymously."
-        echo "Check the MISSING references above and make sure their GHCR packages are public."
+        echo "Check the MISSING references above, that Git revisions contain the module paths, and that GHCR packages are public."
         echo "Release Recipe Pack creates :latest only for in-repo Recipe images that have never had one; other :latest tags must be published before the pack is released."
     } >&2
     exit 1
