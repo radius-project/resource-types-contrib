@@ -140,14 +140,15 @@ resource domain 'AWS.OpenSearchService/Domain@default' = {
 // Output Radius result
 //
 // The endpoint is an HTTPS URL, like the Azure Recipe's. There is no API key:
-// apps sign requests with the credentials EKS Pod Identity gives them, and the
-// aws-eks containers Recipe adds this policy to each connected container's
-// role.
+// apps sign requests (SigV4) with the credentials EKS Pod Identity gives them
+// and the domain's Region, and the aws-eks containers Recipe adds this policy
+// to each connected container's role.
 //////////////////////////////////////////
 
 output result object = {
   values: {
     endpoint: 'https://${domain.properties.DomainEndpoint}'
+    region: region
     awsIamPolicy: string({
       Version: '2012-10-17'
       Statement: [

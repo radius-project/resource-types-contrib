@@ -15,32 +15,13 @@ Cloud PR checks are reported but are not added to branch protection by this chan
 
 An offline job checks the selected schemas, Kubernetes Bicep and Terraform backends, and required test applications before cloud login. Missing prerequisites fail without creating a billed cluster. Published-source release tests require the pinned schemas and test apps, but do not require local Recipe source folders or rebuild Recipes. External PR approval happens before checkout and preflight; trusted runs need no human approval. The pack runner repeats the check before changing Kubernetes resources.
 
-Each selected provider gets a **new cluster for that run**. The workflow does
-not attach to an existing cluster. It installs the same Radius, Contour, Dapr,
-and HPA permissions as the KinD path, then creates the existing `default`
-workspace and `radius-recipe-validation` namespace. It checks managed node
-provider IDs and a default StorageClass. The pack runner checks a run-owned
-ConfigMap before it changes the cluster context's resources. EKS uses the EBS CSI add-on with an
-IAM role and a `gp3` default class with `WaitForFirstConsumer` and `Delete`.
-AKS uses its installed default class.
+Each selected provider gets a **new cluster for that run**. The workflow does not attach to an existing cluster. It installs the same Radius, Contour, Dapr, and HPA permissions as the KinD path, then creates the existing `default` workspace and `radius-recipe-validation` namespace. It checks managed node provider IDs and a default StorageClass. The pack runner checks a run-owned ConfigMap before it changes the cluster context's resources. EKS uses the EBS CSI add-on with an IAM role and a `gp3` default class with `WaitForFirstConsumer` and `Delete`. AKS uses its installed default class.
 
-These are the generic **Kubernetes** recipes running on AKS or EKS. The
-`azure-aks` and `aws-eks` packs provision cloud services and are not selected.
-Blob/Azurite remains the Kubernetes object storage contract; these tests do
-not substitute S3 or Azure Storage.
+These are the generic **Kubernetes** recipes running on AKS or EKS. The `azure-aks` and `aws-eks` packs provision cloud services and are not selected. Blob/Azurite remains the Kubernetes object storage contract; these tests do not substitute S3 or Azure Storage.
 
-The test runner discovers the checked-in Kubernetes pack entries, publishes
-their recipes from the checkout, and runs their existing `test/app.bicep`
-applications through the shared pack-entry lifecycle. The Bicep pack keeps
-its mappings; only repository-owned source locations and HTTP transport
-change. A generated Terraform pack tests the same type set with the same
-applications. Checked-in Terraform packs are also tested when present and
-mapped to the `kubernetes` platform group. A missing Terraform backend fails
-the run instead of reducing coverage.
+The test runner discovers both checked-in Kubernetes packs and runs their existing `test/app.bicep` applications through the shared pack-entry lifecycle. The Bicep pack keeps its mappings; only repository-owned Bicep source locations and HTTP transport change to test checkout recipes. The checked-in Terraform pack keeps its authored Git source pins. A generated Terraform pack also tests checkout modules for the same type set with the same applications. Shared helpers supply required pack test parameters and select each backend's existing lifecycle. A missing Terraform backend or required test parameter fails before cloud login instead of reducing coverage.
 
-The registry runs inside the cluster. The runner publishes through a local
-port-forward; Radius reads recipes through cluster DNS. The existing
-Terraform module server supplies the Terraform archives.
+The registry runs inside the cluster. The runner publishes through a local port-forward; Radius reads recipes through cluster DNS. The existing Terraform module server supplies the checkout Terraform archives.
 
 ### Cloud configuration and trust
 
@@ -55,14 +36,7 @@ Configure these **repository** variables before dispatch:
 
 AKS uses the existing `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` repository secrets. Use a dedicated test subscription or account, not production or shared clusters. The Azure identity needs rights to create and delete the test resource group, AKS cluster, managed identity, and managed node resources. It needs permission to fetch the new cluster's admin credentials. No Radius Azure provider or `TEST_AZURE_OIDC_JSON` is needed for these Kubernetes workloads.
 
-EKS requires a protected `aws` environment and an `AWS_ROLE_TO_ASSUME` OIDC
-role secret. Configure that role for a six-hour session. It needs the
-permissions required by `eksctl` for EKS, managed node groups, CloudFormation,
-VPC resources, IAM roles, OIDC, and the EBS CSI role. Cleanup also needs permission
-to inspect and delete owned classic/v2 load balancers, inspect and delete tagged
-EBS volumes, wait for volume deletion, and remove the owned EKS worker group
-through the AWS API. Node roles need image pull access; CSI needs disk
-create/delete access. No long-lived AWS access keys are used.
+EKS requires a protected `aws` environment and an `AWS_ROLE_TO_ASSUME` OIDC role secret. Configure that role for a six-hour session. It needs the permissions required by `eksctl` for EKS, managed node groups, CloudFormation, VPC resources, IAM roles, OIDC, and the EBS CSI role. Cleanup also needs permission to inspect and delete owned classic/v2 load balancers, inspect and delete tagged EBS volumes, wait for volume deletion, and remove the owned EKS worker group through the AWS API. Node roles need image pull access; CSI needs disk create/delete access. No long-lived AWS access keys are used.
 
 Set required reviewers and deployment restrictions on the `azure` and `aws` environments for external PR approval. Same-repository PRs, nightly runs, merge queue runs, and release runs bypass that human gate. External PR approval authorizes the exact head SHA, including its scripts and Terraform provisioners, to run with test cloud credentials. The credential job checks that the PR remains open at that SHA after waiting for provider concurrency; a stale approval fails before login. No external PR code is checked out before approval.
 
@@ -89,31 +63,11 @@ Use the version being released, not the example above or `edge`. The existing pi
 
 ### Cleanup and coverage limits
 
-Cloud resources use `rtc-<aks|eks>-<run-id>-<attempt>` names and an `rtc-owner`
-tag containing the repository, run ID, and attempt. Setup refuses an existing
-group or cluster stack. Cleanup checks the account and ownership tag before
-deletion. Failed setup still enables cleanup once creation can start.
-EKS cleanup removes load balancer Services and the test, Radius, and Dapr
-namespaces while the CSI controller still runs. It waits for their PV deletion,
-including a second PV list after namespace deletion. Kubernetes operations use
-three bounded attempts within a ten-minute phase limit.
+Cloud resources use `rtc-<aks|eks>-<run-id>-<attempt>` names and an `rtc-owner` tag containing the repository, run ID, and attempt. Setup refuses an existing group or cluster stack. Cleanup checks the account and ownership tag before deletion. Failed setup still enables cleanup once creation can start. EKS cleanup removes load balancer Services and the test, Radius, and Dapr namespaces while the CSI controller still runs. It waits for their PV deletion, including a second PV list after namespace deletion. Kubernetes operations use three bounded attempts within a ten-minute phase limit.
 
-Before cluster deletion, an AWS recovery phase checks the account, root stack,
-and cluster ownership again. It removes only load balancers in the owned
-cluster's VPC with that cluster's exact `owned` tag. The EKS StorageClass tags
-test disks with `rtc-owner`, `rtc-cluster`, and `rtc-test-volume=true`. Recovery
-requires all three tags and waits for disk release before deletion. If test
-disks remain attached, it verifies the worker group's run ownership and removes
-that worker group through the AWS API first, without a Kubernetes drain.
-It never force-detaches a disk. Node root disks are not selected by the test disk
-tags.
+Before cluster deletion, an AWS recovery phase checks the account, root stack, and cluster ownership again. It removes only load balancers in the owned cluster's VPC with that cluster's exact `owned` tag. The EKS StorageClass tags test disks with `rtc-owner`, `rtc-cluster`, and `rtc-test-volume=true`. Recovery requires all three tags and waits for disk release before deletion. If test disks remain attached, it verifies the worker group's run ownership and removes that worker group through the AWS API first, without a Kubernetes drain. It never force-detaches a disk. Node root disks are not selected by the test disk tags.
 
-The AWS phase has a 25-minute limit; root cluster deletion has a 20-minute limit.
-Unknown ownership, failed AWS inventories, or remaining disks/load balancers
-block root teardown with an error for operator recovery. A failed Kubernetes
-phase still fails the job even when AWS recovery and root deletion succeed.
-AKS cleanup waits for deletion of the owned resource group and cluster.
-Cleanup failures fail the job.
+The AWS phase has a 25-minute limit; root cluster deletion has a 20-minute limit. Unknown ownership, failed AWS inventories, or remaining disks/load balancers block root teardown with an error for operator recovery. A failed Kubernetes phase still fails the job even when AWS recovery and root deletion succeed. AKS cleanup waits for deletion of the owned resource group and cluster. Cleanup failures fail the job.
 
 Runner loss, forced cancellation, provider outages, or an expired credential can prevent in-job cleanup. `cleanup-managed-kubernetes.yaml` runs independently every six hours and can also be dispatched for recovery. It uses the same provider concurrency groups and cleanup helpers. Before deletion it checks the cloud account, exact resource name and ownership tag, the originating GitHub run ID and attempt, an allowed test workflow, completed run status, and a completion time at least 12 hours old. Active/recent runs are left alone. Unknown ownership, unavailable run metadata, and cloud inventory failures produce errors rather than permission to delete. AWS recovery still checks disks and load balancers before deleting the cluster.
 
@@ -121,13 +75,9 @@ Recovery requires the GitHub token's `actions: read` permission and cloud list/r
 
 `containerImages` remains skipped under #398. SQL Server is tested only with recorded consent. Kubernetes object storage uses its existing Secret lifecycle helper; credential values are never Recipe Pack or Environment parameters.
 
-The branch includes the recipe prerequisites from #512, #515, and #516 and the expanded default Bicep pack from #518. The checked-in pack has 13 entries, discovered automatically. The merged pack changes are not evidence that these cloud tests passed.
+The branch includes the recipe prerequisites from #512, #515, and #516, the expanded default Bicep pack from #518, and the Terraform pack from #547. Each checked-in Kubernetes pack has 13 entries, discovered automatically. The merged pack changes are not evidence that these cloud tests passed.
 
-Offline checks use `make test-managed-kubernetes-unit` and the existing pack
-script tests. They check ownership, failed creation, cleanup, source routing,
-backend selection, failure handling, and explicit exclusions. **A passing
-offline run does not prove a live AKS or EKS deployment.** No cloud deployment
-is claimed until an approved workflow run succeeds.
+Offline checks use `make test-managed-kubernetes-unit` and the existing pack script tests. They check ownership, failed creation, cleanup, source routing, backend selection, failure handling, and explicit exclusions. **A passing offline run does not prove a live AKS or EKS deployment.** No cloud deployment is claimed until an approved workflow run succeeds.
 
 ## Problem
 

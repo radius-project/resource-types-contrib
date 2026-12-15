@@ -60,6 +60,7 @@ on:
           - azure-aks
           - azure-aci
           - kubernetes
+          - kubernetes-terraform
       bump:
         description: Semantic version bump
         type: choice

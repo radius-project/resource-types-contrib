@@ -89,17 +89,6 @@ tested=0
 skipped=0
 empty_packs=0
 
-skip_reason() {
-    case "$1" in
-        Compute/containerImages)
-            echo "requires a registry-backed test application; tracked by #398"
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
-
 # Checks a cloud dependency immediately before its entry deploys, so a known
 # provider capacity limit is reported as such instead of as a recipe failure.
 preflight() {
@@ -199,12 +188,14 @@ for pack_id in "${packs[@]}"; do
 
     rad env update "$environment_name" --workspace "$workspace_name" --recipe-packs "$pack_name"
     pack_tested=0
+    pack_skipped=0
 
     while IFS= read -r resource_type_dir; do
         [[ -z "$resource_type_dir" ]] && continue
-        if reason="$(skip_reason "$resource_type_dir")"; then
+        if reason="$(rtc_recipe_pack_entry_skip_reason "$pack_id" "$resource_type_dir")"; then
             echo "==> SKIPPED: $resource_type_dir from pack '$pack_id': $reason"
             skipped=$((skipped + 1))
+            pack_skipped=$((pack_skipped + 1))
             continue
         fi
 
@@ -217,6 +208,13 @@ for pack_id in "${packs[@]}"; do
         tested=$((tested + 1))
         pack_tested=$((pack_tested + 1))
 
+        entry_kind="$(rtc_recipe_pack_entry_body "$template" "Radius.$resource_type_dir" |
+            sed -nE "s/^[[:space:]]*kind: '(bicep|terraform)'[[:space:]]*$/\1/p")"
+        if [[ "$entry_kind" != bicep && "$entry_kind" != terraform ]]; then
+            echo "Error: expected a literal recipe kind for $resource_type_dir." >&2
+            failures=$((failures + 1))
+            continue
+        fi
         test_args=("$resource_type_dir" "$workspace_name" "$environment_name")
         if [[ "$resource_type_dir" == "Data/mySqlDatabases" ]]; then
             mysql_test_mode="connection-only"
@@ -224,9 +222,12 @@ for pack_id in "${packs[@]}"; do
                 mysql_test_mode="verify-transport"
             fi
             test_args+=("$mysql_test_mode")
+        elif [[ "$platform_group" == kubernetes && "$resource_type_dir" == Data/mongoDatabases &&
+                "$entry_kind" == terraform ]]; then
+            test_args+=("verify-mongodb-credentials" "$entry_kind")
         elif [[ "$resource_type_dir" == "Data/postgreSqlDatabases" && "$platform_group" == kubernetes ]]; then
             if [[ -f "$resource_type_dir/test/test-kubernetes.sh" ]]; then
-                test_args+=("verify-postgresql-transport")
+                test_args+=("verify-postgresql-transport" "$entry_kind")
             else
                 echo "==> Pinned PostgreSQL sources have no transport lifecycle; running the legacy application test."
             fi
@@ -246,24 +247,26 @@ for pack_id in "${packs[@]}"; do
             failures=$((failures + 1))
             continue
         fi
-        entry_kind="$(rtc_recipe_pack_entry_body "$template" "Radius.$resource_type_dir" |
-            sed -nE "s/^[[:space:]]*kind: '(bicep|terraform)'[[:space:]]*$/\1/p")"
-        if [[ "$entry_kind" != bicep && "$entry_kind" != terraform ]]; then
-            echo "Error: expected a literal recipe kind for $resource_type_dir." >&2
-            failures=$((failures + 1))
-            continue
-        fi
-        if ! RTC_TEST_PLATFORM="$platform_group" RTC_POSTGRES_TEST_SIZE="$postgres_test_size" \
+        if RTC_TEST_PLATFORM="$platform_group" RTC_POSTGRES_TEST_SIZE="$postgres_test_size" \
             RTC_RECIPE_PACK_TEST_KIND="$entry_kind" \
             RTC_POSTGRES_TEST_PHASE="recipe-pack:$pack_id" \
             RTC_POSTGRES_TEST_DEADLINE_EPOCH="$postgres_deadline" \
             "$SCRIPT_DIR/test-recipe-pack-entry.sh" "${test_args[@]}"; then
+            test_status=0
+        else
+            test_status=$?
+        fi
+        if [[ "$test_status" -eq 77 ]]; then
+            echo "==> SKIPPED: $resource_type_dir from pack '$pack_id': entry returned 77"
+            tested=$((tested - 1))
+            skipped=$((skipped + 1))
+        elif [[ "$test_status" -ne 0 ]]; then
             echo "==> FAILED: $resource_type_dir (from pack '$pack_id')" >&2
             failures=$((failures + 1))
         fi
     done <<<"$resource_types"
 
-    if [[ "$pack_tested" -eq 0 ]]; then
+    if [[ "$pack_tested" -eq 0 && "$pack_skipped" -eq 0 ]]; then
         echo "Error: Recipe Pack '$pack_id' has no entries with test applications." >&2
         empty_packs=$((empty_packs + 1))
     fi
@@ -273,4 +276,8 @@ echo "=============================================================="
 echo "==> Recipe Pack entry tests complete: $tested tested, $skipped skipped, $failures failed"
 echo "=============================================================="
 
-[[ ( "$tested" -gt 0 || "$skipped" -gt 0 ) && "$failures" -eq 0 && "$empty_packs" -eq 0 ]]
+if [[ "$tested" -eq 0 && "$skipped" -gt 0 && "$failures" -eq 0 && "$empty_packs" -eq 0 ]]; then
+    exit 77
+fi
+
+[[ "$tested" -gt 0 && "$failures" -eq 0 && "$empty_packs" -eq 0 ]]

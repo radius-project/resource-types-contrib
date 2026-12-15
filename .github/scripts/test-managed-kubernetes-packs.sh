@@ -8,7 +8,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/lib-recipe-packs.sh"
 # shellcheck source=.github/scripts/lib-sqlserver-eula.sh
 source "$script_dir/lib-sqlserver-eula.sh"
-export RTC_TEST_PLATFORM=kubernetes
+export RTC_TEST_PLATFORM=kubernetes RTC_MANAGED_CLUSTER_TESTS=1
 export RTC_RECIPE_REGISTRY=reciperegistry.radius-recipe-registry.svc.cluster.local:5000
 
 types="$(bash "$script_dir/managed-kubernetes-preflight.sh")"
@@ -64,13 +64,25 @@ while IFS= read -r type; do
 done <<<"$types"
 bash "$script_dir/update-bicepconfig.sh"
 
+deploy_and_test_pack() {
+    local template="$1" required parameter value
+    local -a parameters=()
+    required="$(rtc_recipe_pack_required_params "$template")" || return
+    while IFS= read -r parameter; do
+        [[ -n "$parameter" ]] || continue
+        value="$(rtc_recipe_pack_param_value "$parameter")" || return
+        parameters+=(--parameters "$parameter=$value")
+    done <<<"$required"
+    rad deploy "$template" --group default --environment default "${parameters[@]}" &&
+        bash "$script_dir/test-all-recipe-pack-entries.sh" kubernetes default default "$template"
+}
+
 if [[ "${RTC_MANAGED_SOURCE_MODE:-checkout}" == published ]]; then
     # Only extension schemas are built locally. Keep released Recipe sources.
     failures=0
     while IFS= read -r pack; do
         template="$(rtc_recipe_pack_template "$pack")"
-        if ! { rad deploy "$template" --group default --environment default &&
-            bash "$script_dir/test-all-recipe-pack-entries.sh" kubernetes default default "$template"; }; then
+        if ! deploy_and_test_pack "$template"; then
             echo "Error: released Kubernetes pack '$pack' failed." >&2
             failures=$((failures + 1))
         fi
@@ -109,8 +121,7 @@ while IFS= read -r pack; do
     # Keep the committed Bicep mappings; change only repo-owned source transport.
     local_template="$tmp/$pack.bicep"
     if RECIPE_PACK_USE_LOCAL_RECIPES=true bash "$script_dir/prepare-local-recipe-pack.sh" "$template" "$local_template" &&
-        rad deploy "$local_template" --group default --environment default &&
-        bash "$script_dir/test-all-recipe-pack-entries.sh" kubernetes default default "$local_template"; then
+        deploy_and_test_pack "$local_template"; then
         echo "==> PASSED: $pack"
     else
         echo "Error: checked-in Kubernetes pack '$pack' failed." >&2
@@ -126,8 +137,7 @@ if [[ "$sqlserver_eula" != Y ]]; then
 fi
 RTC_RECIPE_PACK_TYPES="$terraform_types" RECIPE_PLATFORM_FILTER=kubernetes \
     bash "$script_dir/generate-recipe-pack.sh" "$RTC_REPO_ROOT" managedterraform "$terraform_pack"
-if ! { rad deploy "$terraform_pack" --group default --environment default &&
-    bash "$script_dir/test-all-recipe-pack-entries.sh" kubernetes default default "$terraform_pack"; }; then
+if ! deploy_and_test_pack "$terraform_pack"; then
     failures=$((failures + 1))
 fi
 [[ "$failures" == 0 ]]

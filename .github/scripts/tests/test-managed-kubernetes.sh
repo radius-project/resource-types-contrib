@@ -214,6 +214,26 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   }
 }
 EOF
+mkdir -p "$fixture/recipe-packs/kubernetes-terraform"
+cat >"$fixture/recipe-packs/kubernetes-terraform/terraform.bicep" <<'EOF'
+extension radius
+param containerImagesRegistry string
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'kubernetes-terraform'
+  properties: {
+    recipes: {
+      'Radius.Data/widgets': {
+        kind: 'terraform'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/widgets/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'terraform'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Data/sqlServerDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+    }
+  }
+}
+EOF
 for type in Data/widgets Data/sqlServerDatabases Compute/containerImages AI/models; do
     mkdir -p "$fixture/$type/recipes/kubernetes/bicep" "$fixture/$type/recipes/kubernetes/terraform" "$fixture/$type/test"
     printf 'param context object\n' >"$fixture/$type/recipes/kubernetes/bicep/main.bicep"
@@ -235,6 +255,22 @@ if RTC_REPO_ROOT="$fixture" bash "$tmp/scripts/test-managed-kubernetes-packs.sh"
 fi
 [[ ! -s "$CALL_LOG" ]] || fail "missing backend caused cloud or Kubernetes calls"
 mv "$tmp/held-main.tf" "$fixture/Data/widgets/recipes/kubernetes/terraform/main.tf"
+printf '\nparam unknownRequired string\n' >>"$fixture/recipe-packs/kubernetes-terraform/terraform.bicep"
+if RTC_REPO_ROOT="$fixture" bash "$tmp/scripts/managed-kubernetes-preflight.sh" >"$tmp/preflight-output" 2>&1; then
+    fail "unknown required pack parameter passed offline preflight"
+fi
+[[ ! -s "$CALL_LOG" ]] || fail "unknown pack parameter caused cloud or Kubernetes calls"
+sed -i '/^param unknownRequired string$/d' "$fixture/recipe-packs/kubernetes-terraform/terraform.bicep"
+mv "$fixture/Data/sqlServerDatabases/test/app.bicep" "$tmp/held-sql-app.bicep"
+RTC_REPO_ROOT="$fixture" RTC_SQLSERVER_ACCEPT_EULA=N \
+    bash "$tmp/scripts/managed-kubernetes-preflight.sh" >/dev/null
+if RTC_REPO_ROOT="$fixture" RTC_SQLSERVER_ACCEPT_EULA=Y \
+    bash "$tmp/scripts/managed-kubernetes-preflight.sh" >"$tmp/preflight-output" 2>&1; then
+    fail "consented SQL test without an application passed offline preflight"
+fi
+grep -q 'missing test/app.bicep for Data/sqlServerDatabases' "$tmp/preflight-output" ||
+    fail "missing SQL test application was not reported"
+mv "$tmp/held-sql-app.bicep" "$fixture/Data/sqlServerDatabases/test/app.bicep"
 for script in build-resource-type build-bicep-recipe build-terraform-recipe update-bicepconfig; do
     # shellcheck disable=SC2016
     printf '#!/bin/bash\necho "%s $*" >>"$CALL_LOG"\n' "$script" >"$tmp/scripts/$script.sh"
@@ -278,6 +314,10 @@ reset_calls
 ) >"$tmp/pack-output" 2>&1 || { cat "$tmp/pack-output"; fail "managed pack orchestration failed"; }
 grep -q 'entry Data/widgets kind=bicep' "$CALL_LOG" || fail "checked-in Bicep pack was not tested"
 grep -q 'entry Data/widgets kind=terraform' "$CALL_LOG" || fail "Terraform equivalent was not tested"
+grep -q 'rad deploy .*kubernetes-terraform.bicep.*--parameters containerImagesRegistry=localhost:5000' "$CALL_LOG" ||
+    fail "checked-in Terraform pack did not receive its shared required test parameter"
+grep -Fq 'ref=0123456789012345678901234567890123456789' "$tmp/captured-kubernetes-terraform.bicep" ||
+    fail "checked-in Terraform source pin was rewritten"
 ! grep -q '^entry Data/sqlServerDatabases' "$CALL_LOG" || fail "SQL license terms were silently accepted"
 ! grep -q '^rad resource create' "$CALL_LOG" || fail "Environment consent was written without approval"
 ! grep -q '^entry Compute/containerImages' "$CALL_LOG" || fail "containerImages exclusion was bypassed"
@@ -336,6 +376,10 @@ mv "$fixture/Data/widgets/recipes" "$tmp/released-recipes"
 ! grep -Eq 'build-(bicep|terraform)-recipe|kubectl create namespace radius-recipe-registry|managedterraform' "$CALL_LOG" ||
     fail "release validation rebuilt or replaced published recipes"
 grep -q 'entry Data/widgets kind=bicep' "$CALL_LOG" || fail "released pack entries were not exercised"
+grep -q 'rad deploy .*terraform.bicep.*--parameters containerImagesRegistry=localhost:5000' "$CALL_LOG" ||
+    fail "released Terraform pack did not receive its shared required test parameter"
+grep -Fq 'ref=0123456789012345678901234567890123456789' "$tmp/captured-terraform.bicep" ||
+    fail "release validation changed the authored Terraform source pin"
 grep -q 'ghcr.io/radius-project/kube-recipes/widgets:latest' "$tmp/captured-default.bicep" ||
     fail "release validation changed the authored published source"
 

@@ -8,7 +8,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/lib-recipe-packs.sh"
 # shellcheck source=.github/scripts/lib-sqlserver-eula.sh
 source "$script_dir/lib-sqlserver-eula.sh"
-rtc_read_sqlserver_eula >/dev/null
+sqlserver_eula="$(rtc_read_sqlserver_eula)"
 source_mode="${RTC_MANAGED_SOURCE_MODE:-checkout}"
 [[ "$source_mode" == checkout || "$source_mode" == published ]] || {
     echo "Error: managed source mode must be checkout or published." >&2; exit 1;
@@ -20,6 +20,12 @@ types=""
 while IFS= read -r pack; do
     pack_types="$(rtc_list_recipe_pack_types "$pack")"
     [[ -n "$pack_types" ]] || { echo "Error: pack '$pack' has no entries." >&2; exit 1; }
+    template="$(rtc_recipe_pack_template "$pack")"
+    required="$(rtc_recipe_pack_required_params "$template")"
+    while IFS= read -r parameter; do
+        [[ -n "$parameter" ]] || continue
+        rtc_recipe_pack_param_value "$parameter" >/dev/null
+    done <<<"$required"
     types+="$pack_types"$'\n'
 done <<<"$packs"
 types="$(printf '%s' "$types" | sed '/^$/d' | sort -u)"
@@ -44,7 +50,8 @@ while IFS= read -r type; do
         failures=$((failures + 1))
     fi
     case "$type" in
-        Compute/containerImages | Data/sqlServerDatabases) continue ;;
+        Compute/containerImages) continue ;;
+        Data/sqlServerDatabases) [[ "$sqlserver_eula" == Y ]] || continue ;;
     esac
     if [[ ! -f "$type_root/test/app.bicep" ]]; then
         echo "Error: missing test/app.bicep for $type." >&2
