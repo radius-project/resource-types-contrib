@@ -190,16 +190,21 @@ fi
 # endpoint that RDS returns.
 jq -e --arg name "$name" --arg pod "$pod_name" '
   .result.properties |
-  .resources == ["/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/\($name)-admin", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Pod/\($pod)", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/db-sqlserver-rds-ca"] and
+  .resources == ["/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/\($name)-admin", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Pod/\($pod)"] and
   .values.port == 1433 and .values.database == "appdb" and
   (.values.host | contains("reference(\u0027instance\u0027).properties.Endpoint.Address"))
 ' <<<"$out" >/dev/null || fail "unexpected result: $(jq -c .result <<<"$out")"
 
 # The Amazon RDS CA Secret for the Environment's Region, in the app's
-# namespace. Radius deletes it with the app, and creates it after the DB
-# instance, so a deploy that fails earlier leaves no Secret.
+# namespace. It is created after the DB instance, so a deploy that fails
+# earlier leaves no Secret. No resource owns it: the result doesn't list it.
 rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c .rdsCa <<<"$out")" db-sqlserver-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
-rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" ns-a db-sqlserver-rds-ca || fail "unexpected result"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" db-sqlserver-rds-ca || fail "unexpected result"
+# Two resources named db in different resource groups share the namespace and
+# the Secret, with the same content, so deleting one leaves the other's mount.
+team_a="$(snapshot cluster-a ns-a /planes/radius/local/resourceGroups/team-a/providers/Radius.Data/sqlServerDatabases/db "$VALID")" || fail "team-a failed"
+team_b="$(snapshot cluster-a ns-a /planes/radius/local/resourceGroups/team-b/providers/Radius.Data/sqlServerDatabases/db "$VALID")" || fail "team-b failed"
+rtc_check_rds_ca_shared "$(jq -c .rdsCa <<<"$team_a")" "$(jq -c .rdsCa <<<"$team_b")" || fail "same-name resources must share the CA Secret"
 jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the DB instance"
 out_region="$(REGION=sa-west-1 resources "$VALID")"
 rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c .rdsCa <<<"$out_region")" db-sqlserver-rds-ca ns-a sa-west-1 || fail "the CA Secret must follow the Region"

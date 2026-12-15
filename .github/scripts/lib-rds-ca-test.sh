@@ -61,17 +61,31 @@ rtc_check_rds_ca_secret() {
     (( count > 0 )) || { echo "ca.pem must hold only the ${region} root CAs, and at least one" >&2; return 1; }
 }
 
-# Fails unless the Recipe result lists the CA Secret in resources, so that
-# deleting the app deletes it, and has no CA in values or secrets, which
-# become environment variables. Arguments: the result as JSON, the
-# namespace, and the Secret name.
+# Fails unless the Recipe result keeps the CA Secret out of resources, so no
+# resource owns the Secret that others with the same name and engine in the
+# namespace share, and keeps the CA out of values and secrets, which become
+# environment variables. Arguments: the result as JSON and the Secret name.
 rtc_check_rds_ca_result() {
-    local result="$1" namespace="$2" name="$3"
-    jq -e --arg id "/planes/kubernetes/local/namespaces/${namespace}/providers/core/Secret/${name}" '
-      (.resources | index($id)) != null and
+    local result="$1" name="$2"
+    jq -e --arg name "${name}" '
+      ([.resources[]? | select(endswith("/providers/core/Secret/" + $name))] | length) == 0 and
       ([.values, .secrets] | tostring | (contains("BEGIN CERTIFICATE") or contains("rds-ca")) | not)
     ' <<<"${result}" >/dev/null || {
-        echo "the result must list Secret ${namespace}/${name} in resources and keep the CA out of values and secrets: $(jq -c . <<<"${result}")" >&2
+        echo "the result must not list Secret ${name} in resources or put the CA in values or secrets: $(jq -c . <<<"${result}")" >&2
+        return 1
+    }
+}
+
+# Fails unless two resources with the same name and engine but different
+# Radius resource IDs, in one namespace, get the same CA Secret name and
+# content, so either can be deleted without breaking the other. Arguments:
+# the two CA Secrets as JSON.
+rtc_check_rds_ca_shared() {
+    jq -e -n --argjson a "$1" --argjson b "$2" '
+      $a.metadata.name == $b.metadata.name and $a.metadata.namespace == $b.metadata.namespace and
+      $a.stringData == $b.stringData and $a.type == $b.type
+    ' >/dev/null || {
+        echo "resources with the same name and engine must share one CA Secret: $(jq -c '.metadata' <<<"$1") $(jq -c '.metadata' <<<"$2")" >&2
         return 1
     }
 }

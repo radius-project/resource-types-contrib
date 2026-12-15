@@ -261,7 +261,10 @@ resource instance 'AWS.RDS/DBInstance@default' = {
 // RDS server certificates chain to the Region's Amazon RDS root CA, which
 // isn't in default trust stores. Apps mount ca.pem from this Secret to verify
 // the server. It is created after the DB instance, so a deploy that fails
-// before then leaves no Secret.
+// before then leaves no Secret. Every resource of this engine in the
+// namespace with the same base name writes the same Secret with the same
+// content, the Region's public bundle, so no resource owns it, and it stays
+// after the last app that uses it is deleted.
 //////////////////////////////////////////
 
 resource rdsCa 'core/Secret@v1' = {
@@ -283,15 +286,13 @@ resource rdsCa 'core/Secret@v1' = {
 //
 // Same values as the Kubernetes and Azure Recipes, so one application
 // definition works on every platform. The administrator credentials are
-// developer-authored inputs, not Recipe outputs. The CA Secret is in
-// resources only, so that deleting the app deletes it: values and secrets
-// become environment variables.
+// developer-authored inputs, not Recipe outputs. The CA Secret isn't in the
+// result: values and secrets become environment variables, and resources
+// would make this resource its owner, so deleting it would delete the Secret
+// that other resources in the namespace use.
 //////////////////////////////////////////
 
 output result object = {
-  resources: [
-    '/planes/kubernetes/local/namespaces/${namespace}/providers/core/Secret/${rdsCa.metadata.name}'
-  ]
   values: {
     host: instance.properties.Endpoint.Address
     port: port

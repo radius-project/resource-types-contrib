@@ -44,10 +44,10 @@ fail() {
 }
 
 # The same values and secret as the Kubernetes Recipe. The password is a
-# secret only. The only resource is the CA Secret.
+# secret only. No resources: the CA Secret has no owner.
 jq -e '
   .outputs.result.value |
-  (.resources | length) == 1 and
+  (has("resources") | not) and
   (.values | keys) == ["database", "endpoint"] and
   (.secrets | keys) == ["connectionString"]
 ' <<<"$TEMPLATE" >/dev/null ||
@@ -163,11 +163,16 @@ for password in "''" "'Passw0r'" "'Passw0rd@123'"; do
 done
 
 # The Amazon RDS CA Secret for the Environment's Region, in the app's
-# namespace. Radius deletes it with the app, and creates it after the
-# instance, so a deploy that fails earlier leaves no Secret. Its base name is
-# the credentials Secret default's.
+# namespace. It is created after the instance, so a deploy that fails earlier
+# leaves no Secret. No resource owns it: the result doesn't list it. Its base
+# name is the credentials Secret default's.
 rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-mongodb-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
-rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" ns-a db-mongodb-rds-ca || fail "unexpected result"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" db-mongodb-rds-ca || fail "unexpected result"
+# Two resources named db in different resource groups share the namespace and
+# the Secret, with the same content, so deleting one leaves the other's mount.
+team_a="$(aws_resources cluster-a ns-a /planes/radius/local/resourceGroups/team-a/providers/Radius.Data/mongoDatabases/db)" || fail "team-a failed"
+team_b="$(aws_resources cluster-a ns-a /planes/radius/local/resourceGroups/team-b/providers/Radius.Data/mongoDatabases/db)" || fail "team-b failed"
+rtc_check_rds_ca_shared "$(jq -c '."core/Secret"' <<<"$team_a")" "$(jq -c '."core/Secret"' <<<"$team_b")" || fail "same-name resources must share the CA Secret"
 jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the instance"
 region_resources="$(REGION=me-west-1 aws_resources cluster-a ns-a "$ID")" || fail "me-west-1 must have a CA bundle"
 rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$region_resources")" db-mongodb-rds-ca ns-a me-west-1 || fail "the CA Secret must follow the Region"

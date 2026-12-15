@@ -50,11 +50,11 @@ jq --argjson result "$(jq '.outputs.result.value' <<<"$TEMPLATE")" '
 ' <<<"$TEMPLATE" >"$WORK_DIR/recipe.json"
 
 # Same connection values as the Kubernetes and Azure Recipes, and no
-# credentials or SQL. The only resource is the CA Secret.
+# credentials or SQL. No resources: the CA Secret has no owner.
 jq -e '
   .outputs.result.value |
   (has("secrets") | not) and
-  (.resources | length) == 1 and
+  (has("resources") | not) and
   (.values | keys | sort) == ["database", "host", "port"] and
   ([.. | objects | keys[]] | index("username") == null) and
   ([.. | objects | keys[]] | index("password") == null) and
@@ -162,10 +162,17 @@ jq -e '
 ' <<<"$out" >/dev/null || fail "the result must report the RDS endpoint, port 5432, and the database: $(jq -c .result <<<"$out")"
 
 # The Amazon RDS CA Secret for the Environment's Region, in the app's
-# namespace. Radius deletes it with the app, and creates it after the DB
-# instance, so a deploy that fails earlier leaves no Secret.
+# namespace. It is created after the DB instance, so a deploy that fails
+# earlier leaves no Secret. No resource owns it: the result doesn't list it.
 rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$out")" db-postgresql-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
-rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" ns-a db-postgresql-rds-ca || fail "unexpected result"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" db-postgresql-rds-ca || fail "unexpected result"
+# Two resources named db in different resource groups share the namespace and
+# the Secret, with the same content, so deleting one leaves the other's mount.
+team_a="$(snapshot cluster-a ns-a /planes/radius/local/resourceGroups/team-a/providers/Radius.Data/postgreSqlDatabases/db "$VALID")" || fail "team-a failed"
+team_b="$(snapshot cluster-a ns-a /planes/radius/local/resourceGroups/team-b/providers/Radius.Data/postgreSqlDatabases/db "$VALID")" || fail "team-b failed"
+[[ "$(jq -r '."AWS.RDS/DBInstance".properties.DBInstanceIdentifier' <<<"$team_a")" != "$(jq -r '."AWS.RDS/DBInstance".properties.DBInstanceIdentifier' <<<"$team_b")" ]] ||
+    fail "resources in different resource groups must get different DB instances"
+rtc_check_rds_ca_shared "$(jq -c '."core/Secret"' <<<"$team_a")" "$(jq -c '."core/Secret"' <<<"$team_b")" || fail "same-name resources must share the CA Secret"
 jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the DB instance"
 out="$(REGION=eu-west-1 resources "$VALID")"
 rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$out")" db-postgresql-rds-ca ns-a eu-west-1 || fail "the CA Secret must follow the Region"

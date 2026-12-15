@@ -48,12 +48,12 @@ jq --argjson result "$(jq '.outputs.result.value' <<<"$AWS_TEMPLATE")" '
   .resources.resultProbe = (.resources.instance | .properties = {alias: "result", properties: $result} | del(.dependsOn))
 ' <<<"$AWS_TEMPLATE" >"$WORK_DIR/recipe.json"
 
-# Same connection values as the Kubernetes Recipe, and no credentials. The
-# only resource is the CA Secret.
+# Same connection values as the Kubernetes Recipe, and no credentials. No
+# resources: the CA Secret has no owner.
 jq -e '
   .outputs.result.value |
   (has("secrets") | not) and
-  (.resources | length) == 1 and
+  (has("resources") | not) and
   (.values | keys | sort) == ["database", "host", "port"] and
   ([.. | objects | keys[]] | index("username") == null) and
   ([.. | objects | keys[]] | index("password") == null)
@@ -175,11 +175,16 @@ name_80="$(aws_name cluster-a ns-a "$ID" 8.0)"
     { echo "AWS MySQL Recipe DB instance names must not depend on the version" >&2; exit 1; }
 
 # The Amazon RDS CA Secret for the Environment's Region, in the app's
-# namespace. Radius deletes it with the app, and creates it after the DB
-# instance, so a deploy that fails earlier leaves no Secret.
+# namespace. It is created after the DB instance, so a deploy that fails
+# earlier leaves no Secret. No resource owns it: the result doesn't list it.
 resources="$(aws_resources cluster-a ns-a "$ID" 8.4)" || exit 1
 rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-mysql-rds-ca ns-a us-east-2 || exit 1
-rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" ns-a db-mysql-rds-ca || exit 1
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" db-mysql-rds-ca || exit 1
+# Two resources named db in different resource groups share the namespace and
+# the Secret, with the same content, so deleting one leaves the other's mount.
+team_a="$(aws_resources cluster-a ns-a /planes/radius/local/resourceGroups/team-a/providers/Radius.Data/mySqlDatabases/db 8.4)" || exit 1
+team_b="$(aws_resources cluster-a ns-a /planes/radius/local/resourceGroups/team-b/providers/Radius.Data/mySqlDatabases/db 8.4)" || exit 1
+rtc_check_rds_ca_shared "$(jq -c '."core/Secret"' <<<"$team_a")" "$(jq -c '."core/Secret"' <<<"$team_b")" || exit 1
 jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$AWS_TEMPLATE" >/dev/null ||
     { echo "AWS MySQL Recipe CA Secret must depend on the DB instance" >&2; exit 1; }
 resources="$(REGION=ap-southeast-6 aws_resources cluster-a ns-a "$ID" 8.4)" || exit 1
