@@ -321,6 +321,9 @@ jobs:
       - name: Validate MySQL Recipe result contract
         run: Data/mySqlDatabases/test/assert-recipe-result.sh
 
+      - name: Test Amazon RDS CA bundle checks
+        run: make test-rds-ca-checks
+
       - name: Test PostgreSQL settings
         run: make test-postgresql-settings
 

@@ -10,7 +10,7 @@ set -euo pipefail
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/../../.." && pwd)"
 BICEP="$HOME/.rad/bin/bicep"
-RECIPE_PATH="$TEST_DIR/../recipes/aws/bicep/aws-rds-postgresql.bicep"
+RECIPE=Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep
 PACK_PATH="$REPO_ROOT/recipe-packs/aws-eks/aws-eks.bicep"
 CHECK_FAILED="Invalid Radius.Data/postgreSqlDatabases properties for Amazon RDS for PostgreSQL"
 
@@ -24,11 +24,14 @@ bicep_string() {
     jq -rn --arg value "$1" --arg q "'" '$q + ($value | gsub("\\\\"; "\\\\") | gsub($q; "\\" + $q) | gsub("\\$\\{"; "\\${")) + $q'
 }
 
-# `extension aws` resolves through a bicepconfig.json next to the file, so
-# compile a copy in a scratch directory.
+# shellcheck source=.github/scripts/lib-rds-ca-test.sh
+source "$REPO_ROOT/.github/scripts/lib-rds-ca-test.sh"
+
+# `extension aws` resolves through a bicepconfig.json next to the file or in a
+# parent directory, so compile a copy in a scratch directory.
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/postgresql-aws-recipe-XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
-cp "$RECIPE_PATH" "$WORK_DIR/recipe.bicep"
+RECIPE_COPY="$(rtc_stage_data_recipe "$REPO_ROOT" "$RECIPE" "$WORK_DIR")"
 cp "$PACK_PATH" "$WORK_DIR/pack.bicep"
 cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
 {
@@ -39,7 +42,7 @@ cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
   }
 }
 EOF
-TEMPLATE=$("$BICEP" build --stdout "$WORK_DIR/recipe.bicep")
+TEMPLATE=$("$BICEP" build --stdout "$RECIPE_COPY")
 # bicep snapshot evaluates resources, not outputs, so evaluate the compiled
 # template with one more resource whose properties are the Recipe result.
 jq --argjson result "$(jq '.outputs.result.value' <<<"$TEMPLATE")" '
@@ -47,10 +50,11 @@ jq --argjson result "$(jq '.outputs.result.value' <<<"$TEMPLATE")" '
 ' <<<"$TEMPLATE" >"$WORK_DIR/recipe.json"
 
 # Same connection values as the Kubernetes and Azure Recipes, and no
-# credentials or SQL.
+# credentials or SQL. No resources: the CA Secret has no owner.
 jq -e '
   .outputs.result.value |
   (has("secrets") | not) and
+  (has("resources") | not) and
   (.values | keys | sort) == ["database", "host", "port"] and
   ([.. | objects | keys[]] | index("username") == null) and
   ([.. | objects | keys[]] | index("password") == null) and
@@ -58,6 +62,11 @@ jq -e '
 ' <<<"$TEMPLATE" >/dev/null || fail "the result must have only host, port, and database values"
 
 ID=/planes/radius/local/resourceGroups/test/providers/Radius.Data/postgreSqlDatabases/db
+
+# The Environment's AWS Region and the resource name. Set them before a call
+# to test other values.
+REGION=us-east-2
+RESOURCE_NAME=db
 
 # Evaluates the Recipe and prints the AWS resources that a deploy would send,
 # keyed by resource type, or the error when the Recipe fails. Arguments: the
@@ -70,11 +79,12 @@ snapshot() {
 using './recipe.json'
 param context = {
   application: null
-  environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test' }
+  environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test', name: 'test' }
   runtime: { kubernetes: { namespace: '$namespace' } }
+  aws: { region: '$REGION' }
   resource: {
     id: '$resource_id'
-    name: 'db'
+    name: '$RESOURCE_NAME'
     properties: $properties
   }
 }
@@ -150,6 +160,48 @@ jq -e '
   .result.properties.values | .port == 5432 and .database == "postgres_db" and
   .host == "[reference(\u0027instance\u0027).properties.Endpoint.Address]"
 ' <<<"$out" >/dev/null || fail "the result must report the RDS endpoint, port 5432, and the database: $(jq -c .result <<<"$out")"
+
+# The Amazon RDS CA Secret for the Environment's Region, in the app's
+# namespace. It is created after the DB instance, so a deploy that fails
+# earlier leaves no Secret. No resource owns it: the result doesn't list it.
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$out")" db-postgresql-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" db-postgresql-rds-ca || fail "unexpected result"
+# Two resources named db in different resource groups share the namespace and
+# the Secret, with the same content, so deleting one leaves the other's mount.
+team_a="$(snapshot cluster-a ns-a /planes/radius/local/resourceGroups/team-a/providers/Radius.Data/postgreSqlDatabases/db "$VALID")" || fail "team-a failed"
+team_b="$(snapshot cluster-a ns-a /planes/radius/local/resourceGroups/team-b/providers/Radius.Data/postgreSqlDatabases/db "$VALID")" || fail "team-b failed"
+[[ "$(jq -r '."AWS.RDS/DBInstance".properties.DBInstanceIdentifier' <<<"$team_a")" != "$(jq -r '."AWS.RDS/DBInstance".properties.DBInstanceIdentifier' <<<"$team_b")" ]] ||
+    fail "resources in different resource groups must get different DB instances"
+rtc_check_rds_ca_shared "$(jq -c '."core/Secret"' <<<"$team_a")" "$(jq -c '."core/Secret"' <<<"$team_b")" || fail "same-name resources must share the CA Secret"
+jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the DB instance"
+out="$(REGION=eu-west-1 resources "$VALID")"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$out")" db-postgresql-rds-ca ns-a eu-west-1 || fail "the CA Secret must follow the Region"
+
+# The name is <base>-postgresql-rds-ca. Names that aren't lowercase or are
+# longer than 43 characters get the DocumentDB credentials Secret's base: the
+# first 29 characters in lowercase and a hash.
+out="$(RESOURCE_NAME=MyDb resources "$VALID")"
+jq -re '."core/Secret".metadata.name | test("^mydb-[a-z0-9]{13}-postgresql-rds-ca$")' <<<"$out" >/dev/null || fail "a mixed-case name must be lowercased and hashed"
+long="$(printf 'a%.0s' {1..44})"
+out="$(RESOURCE_NAME="$long" resources "$VALID")"
+jq -re --arg prefix "${long:0:29}-" '."core/Secret".metadata.name | startswith($prefix) and endswith("-postgresql-rds-ca") and length == 61' <<<"$out" >/dev/null ||
+    fail "a name longer than 43 characters must be shortened and hashed"
+out="$(RESOURCE_NAME="${long:0:43}" resources "$VALID")"
+jq -e --arg name "${long:0:43}-postgresql-rds-ca" '."core/Secret".metadata.name == $name' <<<"$out" >/dev/null || fail "a lowercase name of 43 characters must be kept"
+# That is the longest CA Secret name of the four Recipes, because postgresql
+# is the longest engine. A Secret name allows 253 characters, and at 61 it
+# also fits a 63-character DNS label.
+jq -e '."core/Secret".metadata.name | length == 61 and test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")' <<<"$out" >/dev/null ||
+    fail "the longest CA Secret name must be a valid Kubernetes name of at most 63 characters"
+
+# A Region without a bundle fails before any AWS resource. Without a Region,
+# the Recipe leaves the error to the AWS resources.
+if output="$(REGION=xx-unknown-1 snapshot cluster-a ns-a "$ID" "$VALID")"; then
+    fail "a Region without a CA bundle must fail"
+fi
+grep -qF "This Recipe has no Amazon RDS CA bundle for AWS Region 'xx-unknown-1'" <<<"$output" || fail "unexpected error for an unknown Region: $output"
+grep -qF "This deploy didn't create or change any AWS resources" <<<"$output" || fail "the Region error must say nothing changed: $output"
+REGION='' resources "$VALID" | jq -e '."AWS.RDS/DBInstance" != null' >/dev/null || fail "without a Region, the Recipe must still send the AWS resources"
 
 for size in S M L; do
     expected=db.m5.large

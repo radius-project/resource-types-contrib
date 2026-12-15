@@ -29,3 +29,5 @@ urandom
 vnet
 westus
 ededed
+sslmode
+sslrootcert
