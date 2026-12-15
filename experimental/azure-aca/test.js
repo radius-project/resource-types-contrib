@@ -19,38 +19,52 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'radius-aca-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const run = (...args) => execFileSync(bicep, args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
-  // The base extension doesn't include Radius.Dapr. Generate a local archive only.
-  execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension',
-    '-f', path.resolve(__dirname, '../../Dapr/secretStores/secretStores.yaml'),
-    '--target', path.join(dir, 'secretStores.tgz')], { cwd: dir, stdio: 'pipe' });
-  fs.copyFileSync(path.join(__dirname, 'dapr-client.js'), path.join(dir, 'dapr-client.js'));
+  // The base extension doesn't include Radius.Dapr. Generate local archives only.
+  const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge' };
+  for (const type of ['secretStores', 'stateStores']) {
+    execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension',
+      '-f', path.resolve(__dirname, `../../Dapr/${type}/${type}.yaml`),
+      '--target', path.join(dir, `${type}.tgz`)], { cwd: dir, stdio: 'pipe' });
+    extensions[type] = `./${type}.tgz`;
+  }
+  for (const file of ['dapr-client.js', 'dapr-state-client.js']) {
+    fs.copyFileSync(path.join(__dirname, file), path.join(dir, file));
+  }
   fs.copyFileSync(path.join(__dirname, 'modules/dapr.bicep'), path.join(dir, 'dapr.bicep'));
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
-    experimentalFeaturesEnabled: { ociEnabled: true },
-    extensions: { radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge', secretStores: './secretStores.tgz' },
+    experimentalFeaturesEnabled: { ociEnabled: true }, extensions,
   }));
-  for (const file of ['app', 'route', 'azure-aca', 'dapr-app', 'modules/containers', 'modules/persistentvolumes',
-    'modules/secrets', 'modules/routes', 'modules/secretstores']) {
+  const daprApps = { 'dapr-app': 'secretStores', 'dapr-state-app': 'stateStores' };
+  for (const file of ['app', 'route', 'azure-aca', ...Object.keys(daprApps), 'modules/containers', 'modules/persistentvolumes',
+    'modules/secrets', 'modules/routes', 'modules/secretstores', 'modules/statestores']) {
     const name = path.basename(file);
     const source = fs.readFileSync(path.join(__dirname, `${file}.bicep`), 'utf8');
     const copy = path.join(dir, `${name}.bicep`);
     fs.writeFileSync(copy, source);
-    if (name === 'dapr-app') run('restore', copy);
+    if (daprApps[name]) run('restore', copy);
     const template = JSON.parse(run('build', copy, '--no-restore', '--stdout'));
     if (name === 'app') assert.equal(template.parameters.token.type, 'securestring');
-    if (name === 'dapr-app') assert.equal(template.resources.store.import, 'secretStores');
-    if (name === 'containers' || name === 'secrets' || name === 'secretstores') {
+    if (daprApps[name]) assert.equal(template.resources.store.import, daprApps[name]);
+    if (['containers', 'secrets', 'secretstores', 'statestores'].includes(name)) {
       assert.equal(template.parameters.context.type, 'secureObject');
       // Snapshots leave secure inputs unevaluated. Use synthetic data only in this temporary copy.
       let synthetic = source.replace(/^@secure\(\)\r?\n/m, '');
       if (name === 'secrets') {
         assert.match(template.outputs.result.value.values, /\.vaultUri/);
         synthetic = synthetic.replaceAll('vault.properties.vaultUri', "'https://${vault.name}.vault.azure.net/'");
-      } else if (name === 'secretstores') {
+      } else if (name === 'secretstores' || name === 'statestores') {
         const { reader, environment, component } = template.resources;
         assert.ok(reader.existing && environment.existing);
         assert.equal(component.properties.metadata.find(m => m.name === 'azureClientId').value, "[reference('reader').clientId]");
         synthetic = synthetic.replace('reader.properties.clientId', `'${clientId}'`);
+        if (name === 'statestores') {
+          assert.ok(template.resources.redis.existing && template.resources.database.existing);
+          const metadata = component.properties.metadata;
+          assert.match(metadata.find(m => m.name === 'redisHost').value, /reference\('redis'\).hostName/);
+          assert.match(metadata.find(m => m.name === 'redisType').value, /reference\('database'\).clusteringPolicy/);
+          synthetic = synthetic.replace('var host = redis.properties.hostName', 'param host string')
+            .replace('var db = database.properties', 'param db object');
+        }
       } else {
         assert.match(JSON.stringify(template.outputs.result), /reference\(.*\.configuration\.ingress\.fqdn/);
         synthetic = synthetic.replace('app.properties.configuration.ingress.fqdn', "'${app.name}.internal.example.invalid'");
@@ -95,6 +109,115 @@ test('render the sample through the ACA pack without publishing or deploying', a
       environment: { id: resource.properties.environment }, application: { id: resource.properties.application } };
     return snapshot(name, { ...parameters, context });
   };
+
+  await t.test('use only an approved single-endpoint Managed Redis over verified TLS and Entra ID', () => {
+    const type = 'Radius.Dapr/stateStores';
+    assert.equal(recipes[type], undefined);
+    assert.equal(recipes[web.type].parameters.daprStateStore, undefined);
+    const environment = `${prefix}/Radius.Core/environments/demo`;
+    const [demo, state, client] = snapshot('dapr-state-app', { environment }).predictedResources.map(r => ({
+      ...r.properties, type: r.type.split('@')[0], id: `${prefix}/${r.type.split('@')[0]}/${r.properties.name}`,
+    }));
+    assert.equal(state.type, type);
+    assert.equal(client.properties.connections.state.source, "[reference('store').id]");
+    state.properties.application = client.properties.application = demo.id;
+    client.properties.connections.state.source = state.id;
+    const binding = {
+      environmentId: environment, applicationId: demo.id, storeId: state.id, consumers: { 'demo-state-client': client.id },
+      redisName: 'amr-demo', identityName: 'state-writer',
+    };
+    const entries = pack({ ...options, daprStateStore: binding });
+    assert.equal(Object.keys(entries).length, 5);
+    assert.equal(entries['Radius.Dapr/secretStores'], undefined);
+    const db = { port: 10000, clientProtocol: 'Encrypted', clusteringPolicy: 'EnterpriseCluster' };
+    const host = 'amr-demo.eastus.redis.azure.net';
+    const render = (props = {}, reads = {}) => recipe({ ...state, properties: { ...state.properties, ...props } }, {
+      ...entries, [type]: { ...entries[type], parameters: { ...entries[type].parameters, host, db, ...reads } },
+    });
+    const result = render();
+    const [component] = result.predictedResources;
+    const { values, resources } = result.outputs.result;
+    const identity = `${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/${binding.identityName}`;
+    assert.equal(result.predictedResources.length, 1);
+    assert.deepEqual(resources, [`${acaEnvironmentId}/daprComponents/${values.componentName}`]);
+    assert.equal(component.id, resources[0]);
+    assert.equal(values.userAssignedIdentityId, identity);
+    assert.deepEqual(component.properties, {
+      componentType: 'state.redis', version: 'v1', ignoreErrors: false, scopes: ['demo-state-client'],
+      metadata: [
+        { name: 'redisHost', value: `${host}:10000` }, { name: 'redisType', value: 'node' },
+        { name: 'enableTLS', value: 'true' }, { name: 'insecureSkipTLSVerify', value: 'false' },
+        { name: 'useEntraID', value: 'true' }, { name: 'azureClientId', value: clientId },
+      ],
+    });
+    assert.deepEqual(render({}, { db: { ...db, clusteringPolicy: 'NoCluster' } }).outputs, result.outputs);
+    for (const [reads, error] of [
+      [{ db: { ...db, clusteringPolicy: 'OSSCluster' } }, /EnterpriseCluster or NoCluster/],
+      [{ db: { ...db, port: 6379 } }, /TLS on port/],
+      [{ db: { ...db, clientProtocol: 'Plaintext' } }, /TLS on port/],
+      [{ host: 'amr-demo.eastus.redis.azure.net.example.invalid' }, /regional redis/],
+    ]) assert.throws(() => render({}, reads), error);
+    for (const props of [{ componentType: 'state.other' }, { metadata: { enableTLS: { value: 'false' } } },
+      { auth: { secretStore: 'untrusted' } }, { recipe: { parameters: { daprStateStore: {} } } }]) {
+      assert.throws(() => render(props), /platform-managed/);
+    }
+    assert.throws(() => render({ scopes: [] }), /distinct Dapr scopes/);
+    assert.throws(() => render({ environment: 'other' }), /platform binding/);
+    assert.throws(() => render({}, { daprStateStore: { ...binding, storeId: `${state.id}-other` } }), /platform binding/);
+
+    const connected = structuredClone(state);
+    connected.properties.componentName = values.componentName;
+    connected.properties.status = { computedValues: values };
+    client.connections = { state: connected };
+    const consumer = (pack = entries) => recipe(client, pack).predictedResources[0];
+    const app = consumer();
+    const name = 'CONNECTION_STATE_COMPONENTNAME';
+    assert.deepEqual(app.identity.userAssignedIdentities, { [identity]: {} });
+    assert.equal(app.properties.configuration.ingress.external, false);
+    assert.deepEqual(app.properties.template.containers[0].env, [{ name, value: values.componentName }]);
+    client.properties.connections.state.disableDefaultEnvVars = true;
+    assert.deepEqual(consumer().properties.template.containers[0].env, []);
+    client.properties.connections.state.disableDefaultEnvVars = false;
+    client.properties.containers.client.env = { [name]: { value: 'explicit' } };
+    assert.deepEqual(consumer().properties.template.containers[0].env, [{ name, value: 'explicit' }]);
+    delete client.properties.containers.client.env;
+    for (const [object, field, value, error] of [
+      [client.properties, 'extensions', {}, /enabled sidecar/],
+      [client, 'id', `${client.id}-other`, /platform-approved/],
+      [client.properties, 'recipe', { parameters: { daprStateStore: {} } }, /cannot override/],
+      [values, 'userAssignedIdentityId', `${identity}-other`, /identity/],
+      [values, 'redisName', 'another-cache', /backing service/],
+      [values, 'componentName', 'another-store', /component name/],
+      [values, 'scopes', ['not-approved'], /deployed Dapr scopes/],
+    ]) {
+      const original = object[field];
+      object[field] = value;
+      assert.throws(consumer, error);
+      if (original === undefined) delete object[field];
+      else object[field] = original;
+    }
+
+    const vault = { ...binding, storeId: `${prefix}/Radius.Dapr/secretStores/second`, vaultName: 'kv-demo' };
+    delete vault.redisName;
+    const both = pack({ ...options, daprStateStore: binding, daprStore: vault });
+    assert.equal(Object.keys(both).length, 6);
+    const other = { ...structuredClone(state), id: vault.storeId, type: 'Radius.Dapr/secretStores', name: 'second' };
+    const output = recipe(other, both).outputs.result.values;
+    other.properties.status = { computedValues: output };
+    other.properties.componentName = output.componentName;
+    client.properties.connections.secrets = { source: other.id };
+    client.connections.secrets = other;
+    const combined = consumer(both);
+    assert.deepEqual(combined.identity, app.identity);
+    assert.deepEqual(combined.properties.template.containers[0].env, [
+      { name: 'CONNECTION_SECRETS_COMPONENTNAME', value: output.componentName }, { name, value: values.componentName },
+    ]);
+    vault.identityName = 'vault-reader';
+    const separate = pack({ ...options, daprStateStore: binding, daprStore: vault });
+    other.properties.status.computedValues = recipe(other, separate).outputs.result.values;
+    assert.deepEqual(Object.keys(consumer(separate).identity.userAssignedIdentities).sort(),
+      [identity, other.properties.status.computedValues.userAssignedIdentityId].sort());
+  });
 
   await t.test('opt in to one owned Key Vault component and bind only the approved Dapr workload', () => {
     const type = 'Radius.Dapr/secretStores';
@@ -787,6 +910,52 @@ test('render the sample through the ACA pack without publishing or deploying', a
     change(invalid.properties);
     assert.throws(() => recipe(invalid), message);
   }
+});
+
+test('Dapr state client verifies an exact round trip, expires the unique key and never reports payloads', async () => {
+  let handler, scenario, saved;
+  const calls = [];
+  const logs = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'dapr-state-client.js'), 'utf8'), {
+    process: { env: { CONNECTION_STATE_COMPONENTNAME: 'st-test' } },
+    require: name => name === 'node:crypto' ? { randomUUID } : { createServer(fn) { handler = fn; return { listen() {} }; } },
+    fetch: async (url, options) => {
+      calls.push([options.method, url]);
+      if (options.method === 'POST') {
+        [saved] = JSON.parse(options.body);
+        if (scenario === 'offline') throw new Error(saved.value);
+        return { status: scenario === 'write' ? 500 : 204 };
+      }
+      if (options.method === 'GET') {
+        return { status: scenario === 'read' ? 204 : 200, json: async () => scenario === 'mismatch' ? `${saved.value}x` : saved.value };
+      }
+      return { status: scenario === 'cleanup' ? 500 : 204 };
+    },
+    console: { log: line => logs.push(line), error: line => logs.push(line) },
+    AbortSignal,
+  });
+  const keys = new Set();
+  for (const mode of ['success', 'write', 'read', 'mismatch', 'cleanup', 'offline']) {
+    scenario = mode;
+    calls.length = 0;
+    let status = 200, body;
+    await handler({ method: 'POST', url: '/check' }, {
+      setHeader() {}, writeHead(code) { status = code; return this; }, end(text) { body = text; },
+    });
+    assert.equal(saved.metadata.ttlInSeconds, '60');
+    assert.ok(saved.key && saved.value && !keys.has(saved.key));
+    keys.add(saved.key);
+    assert.ok(!body.includes(saved.value) && !body.includes(saved.key));
+    assert.equal(status, mode === 'success' ? 200 : 503);
+    if (mode === 'success') {
+      const base = 'http://127.0.0.1:3500/v1.0/state/st-test';
+      assert.equal(body, 'state=verified\n');
+      assert.deepEqual(calls, [['POST', base], ['GET', `${base}/${saved.key}`], ['DELETE', `${base}/${saved.key}`]]);
+    } else {
+      assert.ok(body.includes(mode === 'offline' ? 'unavailable' : mode));
+    }
+  }
+  assert.deepEqual(logs, []);
 });
 
 test('Dapr client reports only status and requires a positive read and a provider RBAC denial', async () => {

@@ -37,6 +37,19 @@ type StoreBinding = {
 @description('Optional platform binding for one store. Map each Dapr app ID to its authorized Radius container resource ID.')
 param daprStore StoreBinding?
 
+@sealed()
+type StateBinding = {
+  environmentId: string
+  applicationId: string
+  storeId: string
+  consumers: { *: string }
+  redisName: string
+  identityName: string
+}
+
+@description('Optional state store binding to an existing Azure Managed Redis instance and its authorized consumers.')
+param daprStateStore StateBinding?
+
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
   properties: {
@@ -48,6 +61,7 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           acaEnvironmentId: acaEnvironmentId
           acaLocation: acaLocation
           ...(daprStore != null ? { daprStore: daprStore } : {})
+          ...(daprStateStore != null ? { daprStateStore: daprStateStore } : {})
           acrLoginServer: empty(acrLoginServer) == empty(acrPullIdentityId)
             ? acrLoginServer
             : fail('Supply acrLoginServer and acrPullIdentityId together.')
@@ -87,6 +101,16 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           parameters: {
             acaEnvironmentId: acaEnvironmentId
             daprStore: daprStore
+          }
+        }
+      } : {})
+      ...(daprStateStore != null ? {
+        'Radius.Dapr/stateStores': {
+          kind: 'bicep'
+          source: '${recipeRepository}/statestores:${recipeTag}'
+          parameters: {
+            acaEnvironmentId: acaEnvironmentId
+            daprStateStore: daprStateStore
           }
         }
       } : {})
