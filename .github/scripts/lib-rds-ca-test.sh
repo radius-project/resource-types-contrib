@@ -20,6 +20,9 @@
 # <name>-<engine>-rds-ca Secret with the Amazon RDS CA bundle (Data/shared/aws-rds-ca).
 # Requires jq and openssl.
 
+# shellcheck source=.github/scripts/lib-rds-ca.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-rds-ca.sh"
+
 # Copies a Recipe, given by its path from the repository root, and
 # Data/shared, which it imports, to a directory with the same layout. Prints
 # the path of the copy. Arguments: the repository root, the Recipe path, and
@@ -39,7 +42,7 @@ rtc_stage_data_recipe() {
 rtc_check_rds_ca_secret() {
     local root="$1" secret="$2" name="$3" namespace="$4" region="$5"
     local bundle="${root}/Data/shared/aws-rds-ca/bundles/${region}-bundle.pem"
-    local dir subject count=0
+    local count pem
 
     [[ -f "${bundle}" ]] || { echo "no bundle for ${region}" >&2; return 1; }
     jq -e --arg name "${name}" --arg namespace "${namespace}" --rawfile pem "${bundle}" '
@@ -51,23 +54,11 @@ rtc_check_rds_ca_secret() {
         return 1
     }
 
-    # Each certificate must verify against the bundle by itself, which holds
-    # only for a self-signed root that the bundle trusts.
-    dir="$(mktemp -d "${TMPDIR:-/tmp}/rds-ca-XXXXXX")"
-    jq -r '.stringData["ca.pem"]' <<<"${secret}" >"${dir}/ca.pem"
-    awk -v dir="${dir}" '/BEGIN CERTIFICATE/ { n++ } n { print > (dir "/cert-" n ".pem") }' "${dir}/ca.pem"
-    for cert in "${dir}"/cert-*.pem; do
-        subject="$(openssl x509 -in "${cert}" -noout -subject -nameopt RFC2253)"
-        if [[ "${subject}" != *"CN=Amazon RDS ${region} Root CA "* ]] ||
-            ! openssl verify -x509_strict -no_check_time -CAfile "${cert}" "${cert}" >/dev/null; then
-            echo "ca.pem has a certificate that isn't a self-signed ${region} root CA: ${subject}" >&2
-            rm -rf "${dir}"
-            return 1
-        fi
-        count=$((count + 1))
-    done
-    rm -rf "${dir}"
-    (( count > 0 )) || { echo "ca.pem has no certificates" >&2; return 1; }
+    pem="$(mktemp "${TMPDIR:-/tmp}/rds-ca-XXXXXX")"
+    jq -r '.stringData["ca.pem"]' <<<"${secret}" >"${pem}"
+    count="$(rtc_check_rds_root_cas "${region}" "${pem}")" || count=0
+    rm -f "${pem}"
+    (( count > 0 )) || { echo "ca.pem must hold only the ${region} root CAs, and at least one" >&2; return 1; }
 }
 
 # Fails unless the Recipe result lists the CA Secret in resources, so that

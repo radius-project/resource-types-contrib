@@ -219,6 +219,10 @@ test-bicepconfig: ## Run offline Bicep extension configuration tests
 update-rds-ca-bundles: ## Download the Amazon RDS regional CA bundles that the AWS database Recipes use into Data/shared/aws-rds-ca (requires curl and openssl)
 	@bash ./.github/scripts/update-rds-ca-bundles.sh
 
+.PHONY: test-rds-ca-checks
+test-rds-ca-checks: ## Test the checks that the Amazon RDS CA bundles hold only self-signed root CAs, offline (requires openssl)
+	@bash ./.github/scripts/tests/test-rds-ca-checks.sh
+
 .PHONY: check-rds-ca-bundles
 check-rds-ca-bundles: ## Fail if the Amazon RDS CA bundles in Data/shared/aws-rds-ca differ from AWS (requires curl and openssl)
 	@bash ./.github/scripts/update-rds-ca-bundles.sh --check

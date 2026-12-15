@@ -37,6 +37,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 readonly REPO_ROOT
 readonly TARGET_DIR="${REPO_ROOT}/Data/shared/aws-rds-ca"
 readonly TRUSTSTORE_URL="${TRUSTSTORE_URL:-https://truststore.pki.rds.amazonaws.com}"
+# shellcheck source=.github/scripts/lib-rds-ca.sh
+source "${REPO_ROOT}/.github/scripts/lib-rds-ca.sh"
 # Bicep's loadTextContent limit.
 readonly MAX_BUNDLE_CHARACTERS=131072
 
@@ -65,20 +67,18 @@ subjects() {
         sed -n 's/^subject=//p'
 }
 
-# Prints "<subject>|<issuer>" for each certificate in a PEM file.
-subjects_and_issuers() {
-    openssl crl2pkcs7 -nocrl -certfile "$1" |
-        openssl pkcs7 -print_certs -noout |
-        sed -n 's/^subject=//p; s/^issuer=//p' |
-        paste -d '|' - -
-}
-
 region_pattern='[a-z]{2}(-[a-z]+)+-[0-9]+'
 
 download "${TRUSTSTORE_URL}/global/global-bundle.pem" "${WORK_DIR}/global.pem"
-mapfile -t regions < <(subjects "${WORK_DIR}/global.pem" |
+# A command substitution, unlike a process substitution, fails the script
+# when the parser fails.
+region_list="$(subjects "${WORK_DIR}/global.pem" |
     sed -nE "s/.*CN ?= ?Amazon RDS (${region_pattern}) Root CA .*/\1/p" |
-    sort -u)
+    sort -u)"
+regions=()
+while IFS= read -r region; do
+    [[ -n "${region}" ]] && regions+=("${region}")
+done <<<"${region_list}"
 if (( ${#regions[@]} == 0 )); then
     echo "Error: no Region root CAs in ${TRUSTSTORE_URL}/global/global-bundle.pem" >&2
     exit 1
@@ -96,14 +96,7 @@ for region in "${regions[@]}"; do
     fi
     # Apps must trust only the Region's self-signed root CAs. A bundle with
     # anything else isn't what the Recipe documents.
-    count=0
-    while IFS='|' read -r subject issuer; do
-        if [[ ! "${subject}" =~ CN\ ?=\ ?Amazon\ RDS\ ${region}\ Root\ CA\  || "${subject}" != "${issuer}" ]]; then
-            echo "Error: the ${region} bundle has a certificate that isn't a ${region} root CA: ${subject}" >&2
-            exit 1
-        fi
-        count=$((count + 1))
-    done < <(subjects_and_issuers "${file}")
+    count="$(rtc_check_rds_root_cas "${region}" "${file}")"
     if (( count == 0 )); then
         echo "Error: the ${region} bundle has no certificates" >&2
         exit 1
