@@ -197,6 +197,7 @@ run_contract_test() {
     rm -rf "$dir"
     mkdir -p "$dir/Data" "$dir/recipe-packs" "$dir/.github"
     cp -R "$REPO_ROOT/Data/mySqlDatabases" "$dir/Data/"
+    cp -R "$REPO_ROOT/Data/shared" "$dir/Data/"
     cp -R "$REPO_ROOT/recipe-packs/aws-eks" "$dir/recipe-packs/"
     cp -R "$REPO_ROOT/.github/scripts" "$dir/.github/"
     input="$(cat)"

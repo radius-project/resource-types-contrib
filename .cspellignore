@@ -30,3 +30,5 @@ vnet
 westus
 ededed
 eksctl
+sslmode
+sslrootcert

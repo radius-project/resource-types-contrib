@@ -11,7 +11,8 @@
 set -euo pipefail
 
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
-RECIPE_PATH="$TEST_DIR/../recipes/aws/bicep/aws-documentdb-mongo.bicep"
+REPO_ROOT="$(cd "$TEST_DIR/../../.." && pwd)"
+RECIPE=Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep
 REGISTRY="${RECIPE_REGISTRY:-localhost:5000}"
 CLUSTER_REGISTRY="${RECIPE_CLUSTER_REGISTRY:-reciperegistry:5000}"
 # A name unique to this run, so cleanup can't remove anything it didn't create.
@@ -68,9 +69,12 @@ cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
   }
 }
 EOF
-cp "$RECIPE_PATH" "$WORK_DIR/recipe.bicep"
+# The Recipe imports Data/shared, so copy both with the same layout.
+# shellcheck source=.github/scripts/lib-rds-ca-test.sh
+source "$REPO_ROOT/.github/scripts/lib-rds-ca-test.sh"
+recipe_copy="$(rtc_stage_data_recipe "$REPO_ROOT" "$RECIPE" "$WORK_DIR")"
 cp "$TEST_DIR/aws-input-checks.bicep" "$WORK_DIR/app.bicep"
-rad bicep publish --file "$WORK_DIR/recipe.bicep" --target "br:$REGISTRY/radius-recipes/$NAME:latest" --plain-http
+rad bicep publish --file "$recipe_copy" --target "br:$REGISTRY/radius-recipes/$NAME:latest" --plain-http
 
 cat >"$WORK_DIR/pack.bicep" <<EOF
 extension radius

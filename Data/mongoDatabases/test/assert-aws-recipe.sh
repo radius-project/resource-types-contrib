@@ -10,14 +10,17 @@ set -euo pipefail
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/../../.." && pwd)"
 BICEP="$HOME/.rad/bin/bicep"
-RECIPE_PATH="$TEST_DIR/../recipes/aws/bicep/aws-documentdb-mongo.bicep"
+RECIPE=Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep
 PACK_PATH="$REPO_ROOT/recipe-packs/aws-eks/aws-eks.bicep"
 
-# `extension aws` resolves through a bicepconfig.json next to the file, so
-# compile a copy in a scratch directory.
+# shellcheck source=.github/scripts/lib-rds-ca-test.sh
+source "$REPO_ROOT/.github/scripts/lib-rds-ca-test.sh"
+
+# `extension aws` resolves through a bicepconfig.json next to the file or in a
+# parent directory, so compile a copy in a scratch directory.
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mongo-aws-recipe-XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
-cp "$RECIPE_PATH" "$WORK_DIR/recipe.bicep"
+RECIPE_COPY="$(rtc_stage_data_recipe "$REPO_ROOT" "$RECIPE" "$WORK_DIR")"
 cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
 {
   "experimentalFeaturesEnabled": {"ociEnabled": true},
@@ -27,7 +30,13 @@ cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
   }
 }
 EOF
-TEMPLATE=$("$BICEP" build --stdout "$WORK_DIR/recipe.bicep")
+TEMPLATE=$("$BICEP" build --stdout "$RECIPE_COPY")
+# bicep snapshot evaluates resources, not outputs, so evaluate the compiled
+# template with one more resource whose properties are the Recipe result.
+jq --argjson result "$(jq '.outputs.result.value' <<<"$TEMPLATE")" '
+  .resources.resultProbe = (.resources.instance | .properties = {alias: "result", properties: $result} | del(.dependsOn)) |
+  .resources.credentialsProbe = (.resources.instance | .properties = {alias: "credentialsName", properties: "[parameters(\u0027mongoCredentialsSecretName\u0027)]"} | del(.dependsOn))
+' <<<"$TEMPLATE" >"$WORK_DIR/recipe.json"
 
 fail() {
     echo "AWS MongoDB Recipe: $1" >&2
@@ -35,7 +44,7 @@ fail() {
 }
 
 # The same values and secret as the Kubernetes Recipe. The password is a
-# secret only.
+# secret only. No resources: the CA Secret has no owner.
 jq -e '
   .outputs.result.value |
   (has("resources") | not) and
@@ -56,21 +65,28 @@ jq -e '
 ' <<<"$TEMPLATE" >/dev/null ||
     fail "endpoint or connectionString changed: check the format, URI encoding, and DocumentDB options"
 
-# Prints the AWS resources a deploy would send for the sample inputs, keyed by
-# resource type. The optional fourth argument is the resource's properties, as
-# a Bicep object. A failed input check leaves no snapshot, so it returns 1.
+# The Environment's AWS Region and the resource name. Set them before a call
+# to test other values.
+REGION=us-east-2
+RESOURCE_NAME=db
+
+# Prints the resources a deploy would send for the sample inputs, keyed by
+# resource type, and the Recipe result as "result". The optional fourth
+# argument is the resource's properties, as a Bicep object. A failed input
+# check leaves no snapshot, so it returns 1.
 aws_resources() {
     local cluster="$1" namespace="$2" resource_id="$3" properties="${4:-}"
     [[ -n "$properties" ]] || properties="{}"
     cat >"$WORK_DIR/recipe.bicepparam" <<EOF
-using './recipe.bicep'
+using './recipe.json'
 param context = {
   application: null
-  environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test' }
+  environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test', name: 'test' }
   runtime: { kubernetes: { namespace: '$namespace' } }
+  aws: { region: '$REGION' }
   resource: {
     id: '$resource_id'
-    name: 'db'
+    name: '$RESOURCE_NAME'
     type: 'Radius.Data/mongoDatabases'
     properties: $properties
   }
@@ -80,7 +96,7 @@ param subnetIds = ' subnet-0abc, subnet-0def,'
 EOF
     rm -f "$WORK_DIR/recipe.snapshot.json"
     "$BICEP" snapshot "$WORK_DIR/recipe.bicepparam" --mode Overwrite >/dev/null || return 1
-    jq -c '.predictedResources | map({key: (.type | sub("@.*$"; "")), value: .properties}) | from_entries' \
+    jq -c '.predictedResources | map({key: (if .properties.alias == "result" or .properties.alias == "credentialsName" then .properties.alias else .type | sub("@.*$"; "") end), value: .properties}) | from_entries' \
         "$WORK_DIR/recipe.snapshot.json"
 }
 
@@ -127,7 +143,7 @@ jq -e --arg id "$ID" '
     .StorageEncrypted == true and .DeletionProtection == false and .CopyTagsToSnapshot == true and
     .BackupRetentionPeriod == 1 and .VpcSecurityGroupIds == ["[reference(\u0027eksCluster\u0027).properties.ClusterSecurityGroupId]"]) and
   (."AWS.DocDB/DBInstance".properties.DBInstanceClass == "db.t3.medium") and
-  ([.[].properties.Tags[] | select(.Key == "radapp.io/resource") | .Value] == [$id, $id, $id])
+  ([."AWS.DocDB/DBSubnetGroup", ."AWS.DocDB/DBCluster", ."AWS.DocDB/DBInstance" | .properties.Tags[] | select(.Key == "radapp.io/resource") | .Value] == [$id, $id, $id])
 ' <<<"$resources" >/dev/null ||
     fail "the subnet group, cluster, or instance settings changed"
 
@@ -145,6 +161,41 @@ for password in "''" "'Passw0r'" "'Passw0rd@123'"; do
         fail "the input check must reject the password property $password"
     fi
 done
+
+# The Amazon RDS CA Secret for the Environment's Region, in the app's
+# namespace. It is created after the instance, so a deploy that fails earlier
+# leaves no Secret. No resource owns it: the result doesn't list it. Its base
+# name is the credentials Secret default's.
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-mongodb-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" db-mongodb-rds-ca || fail "unexpected result"
+# Two resources named db in different resource groups share the namespace and
+# the Secret, with the same content, so deleting one leaves the other's mount.
+team_a="$(aws_resources cluster-a ns-a /planes/radius/local/resourceGroups/team-a/providers/Radius.Data/mongoDatabases/db)" || fail "team-a failed"
+team_b="$(aws_resources cluster-a ns-a /planes/radius/local/resourceGroups/team-b/providers/Radius.Data/mongoDatabases/db)" || fail "team-b failed"
+rtc_check_rds_ca_shared "$(jq -c '."core/Secret"' <<<"$team_a")" "$(jq -c '."core/Secret"' <<<"$team_b")" || fail "same-name resources must share the CA Secret"
+jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the instance"
+region_resources="$(REGION=me-west-1 aws_resources cluster-a ns-a "$ID")" || fail "me-west-1 must have a CA bundle"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$region_resources")" db-mongodb-rds-ca ns-a me-west-1 || fail "the CA Secret must follow the Region"
+
+# Names that aren't lowercase or are longer than 43 characters get a shortened
+# name with a hash, the same base as the credentials Secret default.
+for RESOURCE_NAME in MyMongoDatabase "$(printf 'a%.0s' {1..43})" "$(printf 'a%.0s' {1..44})"; do
+    names="$(aws_resources cluster-a ns-a "$ID")" || fail "$RESOURCE_NAME failed"
+    jq -e '
+      (.credentialsName.properties | sub("-mongodb-credentials$"; "")) as $base |
+      ."core/Secret".metadata.name == $base + "-mongodb-rds-ca" and ($base | length) <= 43 and $base == ($base | ascii_downcase)
+    ' <<<"$names" >/dev/null || fail "the CA Secret for $RESOURCE_NAME must have the credentials Secret's base name: $(jq -c '[.credentialsName.properties, ."core/Secret".metadata.name]' <<<"$names")"
+done
+RESOURCE_NAME=db
+
+# A Region without a bundle fails before any AWS resource. Without a Region,
+# the Recipe leaves the error to the AWS resources.
+# The input checks can read the password only from the property here.
+if output="$(REGION=xx-unknown-1 aws_resources cluster-a ns-a "$ID" "{ password: 'Passw0rd!123' }" 2>&1)"; then
+    fail "a Region without a CA bundle must fail"
+fi
+grep -qF "This Recipe has no Amazon RDS CA bundle for AWS Region 'xx-unknown-1'" <<<"$output" || fail "unexpected error for an unknown Region: $output"
+REGION='' aws_resources cluster-a ns-a "$ID" | jq -e '."AWS.DocDB/DBCluster" != null' >/dev/null || fail "without a Region, the Recipe must still send the AWS resources"
 
 # The aws-eks pack must pass every required Recipe parameter and nothing the
 # Recipe does not declare.
