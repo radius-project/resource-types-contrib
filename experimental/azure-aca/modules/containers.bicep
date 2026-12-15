@@ -1,4 +1,4 @@
-import { storeIdentities, validDaprAppId, validLabelCharacters } from './dapr.bicep'
+import { componentIdentities, validDaprAppId, validLabelCharacters } from './dapr.bicep'
 
 @description('Radius container context and resolved connections.')
 @secure()
@@ -24,6 +24,9 @@ param daprStore object = {}
 
 @description('Optional platform binding for the ACA Dapr Azure Managed Redis state store.')
 param daprStateStore object = {}
+
+@description('Optional platform binding for the ACA Dapr Service Bus Topics broker.')
+param daprPubSub object = {}
 
 var props = context.resource.properties
 var appName = 'ca-${context.azure.resourceNameHash}'
@@ -185,17 +188,19 @@ var disks = filter(links, link => link.resource.type =~ 'Radius.Compute/persiste
 var peers = filter(links, link => link.resource.type =~ 'Radius.Compute/containers')
 var secretStores = filter(links, link => link.resource.type =~ 'Radius.Dapr/secretStores')
 var stateStores = filter(links, link => link.resource.type =~ 'Radius.Dapr/stateStores')
-var stores = concat(secretStores, stateStores)
+var brokers = filter(links, link => link.resource.type =~ 'Radius.Dapr/pubSubBrokers')
+var components = concat(secretStores, stateStores, brokers)
 var overrides = items(props.?recipe.?parameters ?? {})
-var platformKeys = ['daprstore', 'daprstatestore', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver']
+var platformKeys = ['daprstore', 'daprstatestore', 'daprpubsub', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver']
 var enabledAppId = daprSidecar == null ? '' : daprAppId
 var daprIdentities = !empty(filter(overrides, entry => contains(platformKeys, toLower(entry.key))))
-  ? fail('The resource cannot override platform identity, registry or Dapr store parameters.')
+  ? fail('The resource cannot override platform identity, registry or Dapr component parameters.')
   : concat(
-      storeIdentities(daprStore, secretStores, enabledAppId, context, acaEnvironmentId),
-      storeIdentities(daprStateStore, stateStores, enabledAppId, context, acaEnvironmentId)
+      componentIdentities(daprStore, secretStores, enabledAppId, context, acaEnvironmentId),
+      componentIdentities(daprStateStore, stateStores, enabledAppId, context, acaEnvironmentId),
+      componentIdentities(daprPubSub, brokers, enabledAppId, context, acaEnvironmentId)
     )
-var storeEnv = map(filter(stores, link => link.defaults), link => {
+var componentEnv = map(filter(components, link => link.defaults), link => {
   name: toUpper('CONNECTION_${link.alias}_COMPONENTNAME')
   value: link.resource.properties.?componentName ?? fail('Missing or mismatched Dapr component name.')
 })
@@ -243,9 +248,9 @@ var peerDefaults = map(filter(peers, peer => peer.defaults), peer => {
   name: toUpper('CONNECTION_${peer.alias}_HOSTS')
   hosts: peer.resource.properties.?hosts ?? peer.resource.properties.?status.?computedValues.?hosts ?? {}
 })
-var defaults = length(links) == length(secrets) + length(disks) + length(peers) + length(stores)
-  ? concat(secretEnv, diskEnv, peerDefaults, storeEnv)
-  : fail('ACA supports only container, secret, persistent volume and Dapr secret store connections.')
+var defaults = length(links) == length(secrets) + length(disks) + length(peers) + length(components)
+  ? concat(secretEnv, diskEnv, peerDefaults, componentEnv)
+  : fail('ACA supports only containers, secrets, persistent volumes and configured Dapr components.')
 
 func inheritedEnv(defaults array, names array) array => map(filter(defaults, e => !contains(names, e.name)), e =>
   e.?hosts == null ? e : {

@@ -1,4 +1,4 @@
-import { approvedComponent, matchesScopes, storeScopes, validLabelCharacters } from './dapr.bicep'
+import { approvedComponent, componentScopes, matchesScopes, validLabelCharacters } from './dapr.bicep'
 
 @description('Radius Dapr secret store context.')
 @secure()
@@ -12,7 +12,7 @@ param daprStore object
 
 var props = context.resource.properties
 var binding = daprStore
-var scopes = storeScopes(binding)
+var scopes = componentScopes(binding)
 var vaultName = binding.vaultName
 var validVault = length(vaultName) >= 3 && length(vaultName) <= 24 && validLabelCharacters(toLower(vaultName))
 

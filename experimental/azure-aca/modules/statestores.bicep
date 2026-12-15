@@ -1,4 +1,4 @@
-import { approvedComponent, matchesScopes, storeScopes, validLabelCharacters } from './dapr.bicep'
+import { approvedComponent, componentScopes, matchesScopes, validLabelCharacters } from './dapr.bicep'
 
 @description('Radius Dapr state store context.')
 @secure()
@@ -11,7 +11,7 @@ param acaEnvironmentId string
 param daprStateStore object
 
 var binding = daprStateStore
-var scopes = storeScopes(binding)
+var scopes = componentScopes(binding)
 
 resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: acaEnvironmentId =~ resourceId('Microsoft.App/managedEnvironments', last(split(acaEnvironmentId, '/')))

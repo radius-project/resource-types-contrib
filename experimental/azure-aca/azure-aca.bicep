@@ -50,6 +50,20 @@ type StateBinding = {
 @description('Optional state store binding to an existing Azure Managed Redis instance and its authorized consumers.')
 param daprStateStore StateBinding?
 
+@sealed()
+type BrokerBinding = {
+  environmentId: string
+  applicationId: string
+  brokerId: string
+  consumers: { *: string }
+  namespaceName: string
+  topicName: string
+  identityName: string
+}
+
+@description('Optional pub/sub binding to a dedicated existing Service Bus topic and its authorized consumers.')
+param daprPubSub BrokerBinding?
+
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
   properties: {
@@ -62,6 +76,7 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           acaLocation: acaLocation
           ...(daprStore != null ? { daprStore: daprStore } : {})
           ...(daprStateStore != null ? { daprStateStore: daprStateStore } : {})
+          ...(daprPubSub != null ? { daprPubSub: daprPubSub } : {})
           acrLoginServer: empty(acrLoginServer) == empty(acrPullIdentityId)
             ? acrLoginServer
             : fail('Supply acrLoginServer and acrPullIdentityId together.')
@@ -111,6 +126,16 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           parameters: {
             acaEnvironmentId: acaEnvironmentId
             daprStateStore: daprStateStore
+          }
+        }
+      } : {})
+      ...(daprPubSub != null ? {
+        'Radius.Dapr/pubSubBrokers': {
+          kind: 'bicep'
+          source: '${recipeRepository}/pubsubbrokers:${recipeTag}'
+          parameters: {
+            acaEnvironmentId: acaEnvironmentId
+            daprPubSub: daprPubSub
           }
         }
       } : {})
