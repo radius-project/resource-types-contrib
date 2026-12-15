@@ -5,8 +5,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const vm = require('node:vm');
-const smoke = require('./smoke');
 
 const bicep = process.env.BICEP_CLI || path.join(os.homedir(), '.rad', 'bin', process.platform === 'win32' ? 'bicep.exe' : 'bicep');
 const subscription = '00000000-0000-0000-0000-000000000000';
@@ -15,40 +13,34 @@ const acaEnvironmentId = `${scope}/Microsoft.App/managedEnvironments/shared`;
 const options = { acaEnvironmentId, acaLocation: 'eastus', recipeRepository: 'example.invalid/demo', recipeTag: 'v1' };
 const clientId = '11111111-1111-4111-8111-111111111111';
 
-test('render the sample through the ACA pack without publishing or deploying', async t => {
+test('render the ACA pack, recipes and two samples without publishing or deploying', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'radius-aca-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const run = (...args) => execFileSync(bicep, args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
-  // The base extension doesn't include Radius.Dapr. Generate local archives only.
-  const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge' };
-  const daprApps = {
-    'dapr-app': 'secretStores', 'dapr-state-app': 'stateStores',
-    'dapr-pubsub-app': 'pubSubBrokers', 'dapr-config-app': 'configurationStores',
-  };
-  for (const type of Object.values(daprApps)) {
-    execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension',
-      '-f', path.resolve(__dirname, `../../Dapr/${type}/${type}.yaml`),
-      '--target', path.join(dir, `${type}.tgz`)], { cwd: dir, stdio: 'pipe' });
-    extensions[type] = `./${type}.tgz`;
-  }
-  for (const file of ['dapr-client.js', 'dapr-state-client.js', 'dapr-pubsub-client.js', 'dapr-config-client.js']) {
-    fs.copyFileSync(path.join(__dirname, file), path.join(dir, file));
-  }
+  // The base Radius extension doesn't include Radius.Dapr/stateStores.
+  execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension',
+    '-f', path.resolve(__dirname, '../../Dapr/stateStores/stateStores.yaml'),
+    '--target', path.join(dir, 'stateStores.tgz')], { cwd: dir, stdio: 'pipe' });
+  const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge', stateStores: './stateStores.tgz' };
   fs.copyFileSync(path.join(__dirname, 'modules/dapr.bicep'), path.join(dir, 'dapr.bicep'));
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
     experimentalFeaturesEnabled: { ociEnabled: true }, extensions,
   }));
   const components = ['secretstores', 'statestores', 'pubsubbrokers'];
-  for (const file of ['app', 'route', 'azure-aca', ...Object.keys(daprApps), 'modules/containers', 'modules/persistentvolumes',
+  for (const file of ['samples/voting', 'samples/radius-dapr', 'frontend-route', 'azure-aca', 'modules/containers', 'modules/persistentvolumes',
     'modules/secrets', 'modules/routes', ...components.map(name => `modules/${name}`)]) {
     const name = path.basename(file);
     const source = fs.readFileSync(path.join(__dirname, `${file}.bicep`), 'utf8');
     const copy = path.join(dir, `${name}.bicep`);
     fs.writeFileSync(copy, source);
-    if (daprApps[name]) run('restore', copy);
+    if (name === 'radius-dapr') run('restore', copy);
     const template = JSON.parse(run('build', copy, '--no-restore', '--stdout'));
-    if (name === 'app') assert.equal(template.parameters.token.type, 'securestring');
-    if (daprApps[name]) assert.equal((template.resources.store ?? template.resources.broker).import, daprApps[name]);
+    if (name === 'voting') assert.equal(template.parameters.postgresPassword.type, 'securestring');
+    if (name === 'radius-dapr') assert.equal(template.resources.orders.import, 'stateStores');
+    if (name === 'frontend-route') {
+      assert.ok(template.resources.app.existing && template.resources.frontend.existing);
+      assert.match(template.resources.frontend.properties.name, /\{0\}-frontend/);
+    }
     if (name === 'containers' || name === 'secrets' || components.includes(name)) {
       assert.equal(template.parameters.context.type, 'secureObject');
       // Snapshots leave secure inputs unevaluated. Use synthetic data only in this temporary copy.
@@ -111,11 +103,41 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const pack = params => snapshot('azure-aca', params).predictedResources[0].properties.properties.recipes;
   const recipes = pack(options);
   const token = randomUUID();
-  const sample = snapshot('app', { environment: 'test', token }).predictedResources;
-  const [app, secret, disk, web, frontend] = sample.map(r => ({ ...r.properties, type: r.type.split('@')[0] }));
   const prefix = '/planes/radius/local/resourceGroups/test/providers';
+  const environment = `${prefix}/Radius.Core/environments/test`;
+  const applicationId = `${prefix}/Radius.Core/applications/fixture`;
   const configType = 'Radius.Dapr/configurationStores';
-  for (const resource of [app, secret, disk, web, frontend]) resource.id = `${prefix}/${resource.type}/${resource.name}`;
+  const resource = (type, name, properties) => ({ type, name, id: `${prefix}/${type}/${name}`, properties });
+  const workload = (name, properties) => resource('Radius.Compute/containers', name, { environment, application: applicationId, ...properties });
+  const http = { image: 'example.invalid/web:v1', ports: { http: { containerPort: 8080 } } };
+  const secret = resource('Radius.Security/secrets', 'credentials', { kind: 'generic', data: { token: { value: token } } });
+  const disk = resource('Radius.Compute/persistentVolumes', 'disk', { sizeInGib: 1, allowedAccessModes: 'ReadWriteMany' });
+  const web = workload('web', {
+    connections: {
+      credentials: { source: secret.id, disableDefaultEnvVars: true },
+      files: { source: disk.id, disableDefaultEnvVars: true },
+    },
+    volumes: { data: { persistentVolume: { resourceId: disk.id, accessMode: 'ReadWriteMany' } } },
+    containers: { web: {
+      ...structuredClone(http), resources: { requests: { cpu: '0.25', memoryInMib: 512 } },
+      readinessProbe: { httpGet: { path: '/', port: 8080 }, periodSeconds: 5 },
+      livenessProbe: { tcpSocket: { port: 8080 }, initialDelaySeconds: 10 },
+      env: { RELEASE: { value: 'v1' }, TOKEN: { valueFrom: { secretKeyRef: { secretName: secret.name, key: 'token' } } } },
+      volumeMounts: [{ volumeName: 'data', mountPath: '/data' }],
+    } },
+  });
+  const frontend = workload('fixture-frontend', {
+    connections: { backend: { source: web.id } },
+    containers: { frontend: { ...http, env: { FRONTEND_RELEASE: { value: 'v1' } } } },
+  });
+  function componentPair(type, alias, appId, appPort = 8080) {
+    const component = resource(type, alias, { environment, application: applicationId, scopes: [appId] });
+    return [component, workload('client', {
+      extensions: { daprSidecar: { appId, appPort } },
+      connections: { [alias]: { source: component.id } },
+      containers: { client: structuredClone(http) },
+    })];
+  }
   const recipe = (resource, entries = recipes, hash = resource === frontend ? 'fedcba9876543210' : '0123456789abcdef') => {
     const { source, parameters } = entries[resource.type];
     const name = resource.type === configType ? 'statestores' : resource.type.split('/')[1].toLowerCase();
@@ -125,7 +147,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     return snapshot(name, { ...parameters, context });
   };
 
-  const serviceBus = { sku: 'Standard', topicStatus: 'Active', subscriptions: { 'demo-pubsub-client': { status: 'Active', requiresSession: false } } };
+  const serviceBus = { sku: 'Standard', topicStatus: 'Active', subscriptions: { subscriber: { status: 'Active', requiresSession: false } } };
   const brokerType = 'Radius.Dapr/pubSubBrokers';
   const withBus = (entries, reads = serviceBus) => ({
     ...entries, [brokerType]: { ...entries[brokerType], parameters: { ...entries[brokerType].parameters, serviceBus: reads } },
@@ -133,17 +155,10 @@ test('render the sample through the ACA pack without publishing or deploying', a
   await t.test('scope an opt-in Service Bus component to one topic, existing subscriptions and approved clients', () => {
     assert.equal(recipes[brokerType], undefined);
     assert.equal(recipes[web.type].parameters.daprPubSub, undefined);
-    const environment = `${prefix}/Radius.Core/environments/demo`;
-    const [demo, broker, client] = snapshot('dapr-pubsub-app', { environment }).predictedResources.map(r => ({
-      ...r.properties, type: r.type.split('@')[0], id: `${prefix}/${r.type.split('@')[0]}/${r.properties.name}`,
-    }));
-    assert.equal(broker.type, brokerType);
-    assert.equal(client.properties.connections.broker.source, "[reference('broker').id]");
-    broker.properties.application = client.properties.application = demo.id;
-    client.properties.connections.broker.source = broker.id;
+    const [broker, client] = componentPair(brokerType, 'broker', 'subscriber', 8081);
     const binding = {
-      environmentId: environment, applicationId: demo.id, brokerId: broker.id, consumers: { 'demo-pubsub-client': client.id },
-      namespaceName: 'demo-bus', topicName: 'radius-test', identityName: 'bus-client',
+      environmentId: environment, applicationId, brokerId: broker.id, consumers: { subscriber: client.id },
+      namespaceName: 'fixture-bus', topicName: 'radius-test', identityName: 'bus-client',
     };
     const entries = pack({ ...options, daprPubSub: binding });
     assert.equal(Object.keys(entries).length, 5);
@@ -155,9 +170,9 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.deepEqual(resources, [`${acaEnvironmentId}/daprComponents/${values.componentName}`]);
     assert.equal(component.id, resources[0]);
     assert.deepEqual(component.properties, {
-      componentType: 'pubsub.azure.servicebus.topics', version: 'v1', ignoreErrors: false, scopes: ['demo-pubsub-client'],
+      componentType: 'pubsub.azure.servicebus.topics', version: 'v1', ignoreErrors: false, scopes: ['subscriber'],
       metadata: [
-        { name: 'namespaceName', value: 'demo-bus.servicebus.windows.net' },
+        { name: 'namespaceName', value: 'fixture-bus.servicebus.windows.net' },
         { name: 'azureClientId', value: clientId }, { name: 'disableEntityManagement', value: 'true' },
         { name: 'allowedTopics', value: binding.topicName },
       ],
@@ -165,21 +180,21 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.deepEqual(render({}, { ...serviceBus, sku: 'Premium' }).outputs, result.outputs);
     const two = pack({ ...options, daprPubSub: { ...binding, consumers: { ...binding.consumers, worker: web.id } } });
     const subscriptions = { ...serviceBus.subscriptions, worker: { status: 'Active', requiresSession: false } };
-    const multiple = () => recipe({ ...broker, properties: { ...broker.properties, scopes: ['worker', 'demo-pubsub-client'] } },
+    const multiple = () => recipe({ ...broker, properties: { ...broker.properties, scopes: ['worker', 'subscriber'] } },
       withBus(two, { ...serviceBus, subscriptions }));
-    assert.deepEqual(multiple().predictedResources[0].properties.scopes, ['demo-pubsub-client', 'worker']);
+    assert.deepEqual(multiple().predictedResources[0].properties.scopes, ['subscriber', 'worker']);
     subscriptions.worker.status = 'Disabled';
     assert.throws(multiple, /active, non-session subscription/);
     for (const [changes, error] of [
       [{ sku: 'Basic' }, /Standard or Premium/],
       [{ topicStatus: 'Disabled' }, /topic must be active/],
-      [{ subscriptions: { 'demo-pubsub-client': { status: 'Active', requiresSession: true } } }, /non-session/],
-      [{ subscriptions: { 'demo-pubsub-client': { status: 'Active', forwardTo: 'other' } } }, /without forwarding/],
+      [{ subscriptions: { subscriber: { status: 'Active', requiresSession: true } } }, /non-session/],
+      [{ subscriptions: { subscriber: { status: 'Active', forwardTo: 'other' } } }, /without forwarding/],
     ]) assert.throws(() => render({}, { ...serviceBus, ...changes }), error);
     for (const [changes, error] of [
       [{ topicName: 'demo,other' }, /single Service Bus topic/],
       [{ topicName: '*' }, /single Service Bus topic/],
-      [{ namespaceName: 'sb://demo-bus' }, /namespace name/],
+      [{ namespaceName: 'sb://fixture-bus' }, /namespace name/],
       [{ brokerId: `${broker.id}-other` }, /platform binding/],
     ]) {
       const invalid = withBus(entries);
@@ -232,19 +247,107 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const withRedis = (entries, type, reads = {}) => ({
     ...entries, [type]: { ...entries[type], parameters: { ...entries[type].parameters, host, db, ...reads } },
   });
+
+  function sample(name, params = {}) {
+    const [app, ...resources] = snapshot(name, { environment, ...params }).predictedResources.map(r =>
+      resource(r.type.split('@')[0], r.properties.name, r.properties.properties));
+    assert.equal(app.type, 'Radius.Core/applications');
+    assert.equal(app.properties.environment, environment);
+    for (const r of resources) {
+      assert.equal(r.properties.application, "[reference('app').id]");
+      r.properties.application = app.id;
+      assert.equal(r.properties.environment, environment);
+      assert.notEqual(r.type, 'Radius.Compute/routes');
+    }
+    return [app, ...resources];
+  }
+
+  function checkFrontend(app, target, entries) {
+    assert.equal(target.name, `${app.name}-frontend`);
+    const result = recipe(target, entries, 'fedcba9876543210');
+    const [deployed] = result.predictedResources;
+    assert.equal(deployed.properties.configuration.ingress.external, false);
+    assert.equal(deployed.properties.configuration.ingress.targetPort, 8080);
+    assert.deepEqual(result.outputs.result.values.hosts, { frontend: `${deployed.name}.internal.example.invalid` });
+    return deployed;
+  }
+
+  await t.test('Voting uses one replica and one HTTP entry point, with database credentials limited to three containers', () => {
+    const [app, dbSecret, target] = sample('voting', { postgresPassword: token });
+    assert.equal(dbSecret.properties.data.password.value, "[parameters('postgresPassword')]");
+    dbSecret.properties.data.password.value = token;
+    const { values } = recipe(dbSecret).outputs.result;
+    assert.equal(target.properties.connections.credentials.source, "[reference('credentials').id]");
+    target.properties.connections.credentials.source = dbSecret.id;
+    target.connections = { credentials: { ...dbSecret, properties: { status: { computedValues: values } } } };
+    const deployed = checkFrontend(app, target, recipes);
+    const { configuration, template } = deployed.properties;
+    assert.deepEqual(template.scale, { minReplicas: 1, maxReplicas: 1 });
+    assert.equal(configuration.secrets.length, 1);
+    assert.equal(configuration.secrets[0].keyVaultUrl, values.keyVaultUrls.password);
+    assert.ok(!JSON.stringify(deployed).includes(token));
+    const services = Object.fromEntries(template.containers.map(c => [c.name, c]));
+    assert.deepEqual(Object.keys(services).sort(), ['db', 'frontend', 'redis', 'result', 'vote', 'worker']);
+    for (const c of template.containers) {
+      const refs = c.env.filter(e => e.secretRef);
+      assert.deepEqual(refs, ['db', 'result', 'worker'].includes(c.name)
+        ? [{ name: 'POSTGRES_PASSWORD', secretRef: configuration.secrets[0].name }] : []);
+    }
+    const env = (service, key) => services[service].env.find(e => e.name === key)?.value;
+    for (const service of ['vote', 'worker']) assert.ok(['localhost', '127.0.0.1'].includes(env(service, 'REDIS_HOST')));
+    for (const service of ['worker', 'result']) assert.equal(env(service, 'POSTGRES_HOST'), '127.0.0.1');
+    assert.ok(services.db.args.includes('listen_addresses=127.0.0.1'));
+    assert.deepEqual(services.redis.args.slice(-2), ['--bind', '127.0.0.1']);
+    const [proxy] = services.frontend.args;
+    assert.match(proxy, /@vote path \/ \/static\/\*[\s\S]+reverse_proxy 127\.0\.0\.1:80\b/);
+    assert.match(proxy, /@results path \/results \/results\/\s+rewrite @results \/index\.html/);
+    assert.ok(proxy.includes(`reverse_proxy 127.0.0.1:${env('result', 'PORT')}`));
+  });
+
+  await t.test('Radius Dapr invokes the backend by app ID and grants only the backend access to orders', () => {
+    const [app, orders, backend, ui] = sample('radius-dapr');
+    const entries = pack({ ...options, daprStateStore: {
+      environmentId: environment, applicationId: app.id, storeId: orders.id, consumers: { 'dapr-backend': backend.id },
+      redisName: 'amr-demo', identityName: 'state-writer',
+    } });
+    const { values } = recipe(orders, withRedis(entries, orders.type)).outputs.result;
+    assert.deepEqual(values.scopes, ['dapr-backend']);
+    assert.equal(backend.properties.connections.orders.source, "[reference('orders').id]");
+    backend.properties.connections.orders.source = orders.id;
+    orders.properties.status = { computedValues: values };
+    orders.properties.componentName = values.componentName;
+    backend.connections = { orders };
+    const result = recipe(backend, entries);
+    const [service] = result.predictedResources;
+    const { configuration, template } = service.properties;
+    assert.deepEqual(configuration.dapr, { enabled: true, appId: 'dapr-backend', appPort: 3000, appProtocol: 'http' });
+    assert.equal(configuration.ingress.external, false);
+    assert.equal(configuration.ingress.targetPort, 3000);
+    assert.deepEqual(template.containers[0].env, [
+      { name: 'DAPR_HTTP_PORT', value: '3500' }, { name: 'CONNECTION_ORDERS_COMPONENTNAME', value: values.componentName },
+    ]);
+    assert.deepEqual(Object.keys(service.identity.userAssignedIdentities), [values.userAssignedIdentityId]);
+    assert.equal(ui.properties.connections.backend.source, "[reference('backend').id]");
+    ui.properties.connections.backend.source = backend.id;
+    backend.properties.hosts = result.outputs.result.values.hosts;
+    ui.connections = { backend };
+    const front = checkFrontend(app, ui, entries);
+    assert.equal(front.identity.type, 'None');
+    assert.deepEqual(front.properties.configuration.dapr, { enabled: true, appId: 'dapr-frontend', appPort: 8080, appProtocol: 'http' });
+    assert.deepEqual(front.properties.template.containers[0].env, [
+      { name: 'ASPNETCORE_URLS', value: 'http://*:8080' }, { name: 'CONNECTION_BACKEND_APPID', value: configuration.dapr.appId },
+    ]);
+    ui.properties.connections.orders = { source: orders.id };
+    ui.connections.orders = orders;
+    assert.throws(() => recipe(ui, entries), /platform-approved/);
+  });
+
   await t.test('bind a scoped, private configuration reader without enabling state or exposing Redis settings', () => {
     assert.equal(recipes[configType], undefined);
     assert.equal(recipes[web.type].parameters.daprConfigurationStore, undefined);
-    const environment = `${prefix}/Radius.Core/environments/demo`;
-    const [demo, store, client] = snapshot('dapr-config-app', { environment }).predictedResources.map(r => ({
-      ...r.properties, type: r.type.split('@')[0], id: `${prefix}/${r.type.split('@')[0]}/${r.properties.name}`,
-    }));
-    assert.equal(store.type, configType);
-    assert.equal(client.properties.connections.config.source, "[reference('store').id]");
-    store.properties.application = client.properties.application = demo.id;
-    client.properties.connections.config.source = store.id;
+    const [store, client] = componentPair(configType, 'config', 'config-reader');
     const binding = {
-      environmentId: environment, applicationId: demo.id, storeId: store.id, consumers: { 'demo-config-client': client.id },
+      environmentId: environment, applicationId, storeId: store.id, consumers: { 'config-reader': client.id },
       redisName: 'amr-demo', identityName: 'config-reader',
     };
     const entries = pack({ ...options, daprConfigurationStore: binding });
@@ -260,7 +363,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.equal(component.id, resources[0]);
     assert.match(values.componentName, /^cfg-/);
     assert.deepEqual(component.properties, {
-      componentType: 'configuration.redis', version: 'v1', ignoreErrors: false, scopes: ['demo-config-client'],
+      componentType: 'configuration.redis', version: 'v1', ignoreErrors: false, scopes: ['config-reader'],
       metadata: [
         { name: 'redisHost', value: `${host}:10000` }, { name: 'redisType', value: 'node' },
         { name: 'enableTLS', value: 'true' }, { name: 'insecureSkipTLSVerify', value: 'false' },
@@ -271,7 +374,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.throws(() => render({}, { db: { ...db, clusteringPolicy: 'OSSCluster' } }), /EnterpriseCluster or NoCluster/);
     assert.throws(() => render({}, { db: { ...db, clientProtocol: 'Plaintext' } }), /TLS on port/);
     assert.throws(() => render({}, { daprStateStore: binding }), /exactly the platform binding/);
-    assert.throws(() => render({}, { daprConfigurationStore: { ...binding, storeId: `${prefix}/Radius.Dapr/stateStores/demo-config` } }), /configurationStores/);
+    assert.throws(() => render({}, { daprConfigurationStore: { ...binding, storeId: `${prefix}/Radius.Dapr/stateStores/config` } }), /configurationStores/);
     assert.throws(() => render({ componentType: 'state.redis' }), /platform-managed/);
     assert.throws(() => render({ metadata: { enableTLS: { value: 'false' } } }), /platform-managed/);
     assert.throws(() => render({ scopes: [] }), /distinct Dapr scopes/);
@@ -312,16 +415,9 @@ test('render the sample through the ACA pack without publishing or deploying', a
     const type = 'Radius.Dapr/stateStores';
     assert.equal(recipes[type], undefined);
     assert.equal(recipes[web.type].parameters.daprStateStore, undefined);
-    const environment = `${prefix}/Radius.Core/environments/demo`;
-    const [demo, state, client] = snapshot('dapr-state-app', { environment }).predictedResources.map(r => ({
-      ...r.properties, type: r.type.split('@')[0], id: `${prefix}/${r.type.split('@')[0]}/${r.properties.name}`,
-    }));
-    assert.equal(state.type, type);
-    assert.equal(client.properties.connections.state.source, "[reference('store').id]");
-    state.properties.application = client.properties.application = demo.id;
-    client.properties.connections.state.source = state.id;
+    const [state, client] = componentPair(type, 'state', 'state-writer');
     const binding = {
-      environmentId: environment, applicationId: demo.id, storeId: state.id, consumers: { 'demo-state-client': client.id },
+      environmentId: environment, applicationId, storeId: state.id, consumers: { 'state-writer': client.id },
       redisName: 'amr-demo', identityName: 'state-writer',
     };
     const entries = pack({ ...options, daprStateStore: binding });
@@ -338,7 +434,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.equal(component.id, resources[0]);
     assert.equal(values.userAssignedIdentityId, identity);
     assert.deepEqual(component.properties, {
-      componentType: 'state.redis', version: 'v1', ignoreErrors: false, scopes: ['demo-state-client'],
+      componentType: 'state.redis', version: 'v1', ignoreErrors: false, scopes: ['state-writer'],
       metadata: [
         { name: 'redisHost', value: `${host}:10000` }, { name: 'redisType', value: 'node' },
         { name: 'enableTLS', value: 'true' }, { name: 'insecureSkipTLSVerify', value: 'false' },
@@ -415,12 +511,12 @@ test('render the sample through the ACA pack without publishing or deploying', a
       [identity, other.properties.status.computedValues.userAssignedIdentityId].sort());
 
     const brokerId = `${prefix}/${brokerType}/events`;
-    const daprPubSub = { environmentId: environment, applicationId: demo.id, brokerId, consumers: binding.consumers,
-      namespaceName: 'demo-bus', topicName: 'radius-test', identityName: binding.identityName };
+    const daprPubSub = { environmentId: environment, applicationId, brokerId, consumers: binding.consumers,
+      namespaceName: 'fixture-bus', topicName: 'radius-test', identityName: binding.identityName };
     const all = pack({ ...options, daprStore: vault, daprStateStore: binding, daprPubSub });
     assert.equal(Object.keys(all).length, 7);
     const broker = { ...structuredClone(state), id: brokerId, name: 'events', type: brokerType };
-    const bus = withBus(all, { ...serviceBus, subscriptions: { 'demo-state-client': { status: 'Active' } } });
+    const bus = withBus(all, { ...serviceBus, subscriptions: { 'state-writer': { status: 'Active' } } });
     const brokerValues = recipe(broker, bus).outputs.result.values;
     broker.properties.componentName = brokerValues.componentName;
     broker.properties.status = { computedValues: brokerValues };
@@ -464,17 +560,10 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.equal(Object.keys(recipes).length, 4);
     assert.equal(recipes[type], undefined);
     assert.equal(recipes[web.type].parameters.daprStore, undefined);
-    const environment = `${prefix}/Radius.Core/environments/demo`;
-    const [demo, store, client] = snapshot('dapr-app', { environment }).predictedResources.map(r => ({
-      ...r.properties, type: r.type.split('@')[0], id: `${prefix}/${r.type.split('@')[0]}/${r.properties.name}`,
-    }));
-    assert.equal(store.type, type);
-    assert.equal(client.properties.connections.store.source, "[reference('store').id]");
-    store.properties.application = client.properties.application = demo.id;
-    client.properties.connections.store.source = store.id;
+    const [store, client] = componentPair(type, 'store', 'vault-reader');
     const binding = {
-      environmentId: environment, applicationId: demo.id, storeId: store.id, consumers: { 'demo-reader': client.id },
-      vaultName: 'kv-dapr-demo', identityName: 'dapr-reader',
+      environmentId: environment, applicationId, storeId: store.id, consumers: { 'vault-reader': client.id },
+      vaultName: 'kv-test', identityName: 'dapr-reader',
     };
     const entries = pack({ ...options, daprStore: binding });
     assert.equal(Object.keys(entries).length, 5);
@@ -485,7 +574,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.deepEqual(resources, [`${acaEnvironmentId}/daprComponents/${values.componentName}`]);
     assert.equal(component.id, resources[0]);
     assert.deepEqual(component.properties, {
-      componentType: 'secretstores.azure.keyvault', version: 'v1', ignoreErrors: false, scopes: ['demo-reader'],
+      componentType: 'secretstores.azure.keyvault', version: 'v1', ignoreErrors: false, scopes: ['vault-reader'],
       metadata: [{ name: 'vaultName', value: binding.vaultName }, { name: 'azureClientId', value: clientId }],
     });
     const identity = `${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/${binding.identityName}`;
@@ -497,7 +586,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     const render = () => recipe(client, entries).predictedResources[0];
     const consumer = render();
     assert.deepEqual(consumer.identity.userAssignedIdentities, { [identity]: {} });
-    assert.equal(consumer.properties.configuration.dapr.appId, 'demo-reader');
+    assert.equal(consumer.properties.configuration.dapr.appId, 'vault-reader');
     const name = 'CONNECTION_STORE_COMPONENTNAME';
     assert.deepEqual(consumer.properties.template.containers[0].env, [{ name, value: values.componentName }]);
     assert.deepEqual(consumer.properties.configuration.secrets, []);
@@ -531,7 +620,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     }
     assert.throws(() => recipe(client), /platform-approved/);
     const invalid = changes => recipe({ ...store, properties: { ...store.properties, ...changes } }, entries);
-    for (const scopes of [undefined, [], ['demo-reader', 'demo-reader'], ['unapproved']]) {
+    for (const scopes of [undefined, [], ['vault-reader', 'vault-reader'], ['unapproved']]) {
       assert.throws(() => invalid({ scopes }), /distinct Dapr scopes/);
     }
     for (const input of [{ componentType: 'secretstores.kubernetes' }, { version: 'v2' },
@@ -563,12 +652,10 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.deepEqual(shared.identity.userAssignedIdentities, { [identity]: {} });
     assert.deepEqual(shared.properties.configuration.registries, [{ server: 'example.azurecr.io', identity }]);
     assert.deepEqual(shared.properties.template.containers[0].env, []);
-    extra.properties.extensions.daprSidecar.appId = 'demo-reader';
+    extra.properties.extensions.daprSidecar.appId = 'vault-reader';
     assert.throws(() => recipe(extra, combined), /platform-approved/);
   });
 
-  assert.equal(secret.properties.data.token.value, "[parameters('token')]");
-  secret.properties.data.token.value = token;
   const vault = recipe(secret);
   const [store, value, reader, role] = vault.predictedResources;
   assert.ok(value.properties.value === token);
@@ -592,12 +679,6 @@ test('render the sample through the ACA pack without publishing or deploying', a
     credentials: { ...secret, properties: { status: { computedValues: credentials } } },
     files: { ...disk, properties: { ...disk.properties, status: { computedValues: volume.outputs.result.values } } },
   };
-  const props = web.properties;
-  assert.equal(props.connections.credentials.source, "[reference('credentials').id]");
-  assert.equal(props.connections.files.source, "[reference('disk').id]");
-  assert.equal(props.volumes.data.persistentVolume.resourceId, props.connections.files.source);
-  props.connections.credentials.source = secret.id;
-  props.connections.files.source = props.volumes.data.persistentVolume.resourceId = disk.id;
   const deployment = recipe(web);
   const [aca] = deployment.predictedResources;
   const { configuration, template } = aca.properties;
@@ -1006,8 +1087,6 @@ test('render the sample through the ACA pack without publishing or deploying', a
     }
   });
 
-  assert.equal(frontend.properties.connections.backend.source, "[reference('backend').id]");
-  frontend.properties.connections.backend.source = web.id;
   const hosts = { web: `${aca.name}.internal.example.invalid` };
   frontend.connections = { backend: { ...web, properties: { ...web.properties, hosts, status: { sensitive: token } } } };
   const front = recipe(frontend, direct).predictedResources[0];
@@ -1019,21 +1098,6 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.deepEqual(client.env, [
     { name: 'FRONTEND_RELEASE', value: 'v1' }, { name: hostVar, value: JSON.stringify(hosts) },
   ]);
-  let request, url, body, status;
-  vm.runInNewContext(client.args[0], {
-    process: { env: Object.fromEntries(client.env.map(e => [e.name, e.value])) },
-    require: () => ({ createServer(handler) { request = handler; return { listen() {} }; } }),
-    fetch: async address => { url = address; return { ok: true, text: () => status }; },
-    AbortSignal,
-  });
-  const response = { end(value) { body = value; }, writeHead(code) { assert.equal(code, 502); return this; } };
-  status = 'secret=present current=v2 first=v1\n';
-  await request({}, response);
-  assert.equal(url, `https://${hosts.web}/`);
-  assert.equal(body, `frontend=v1 ${status}`);
-  status = token;
-  await request({}, response);
-  assert.equal(body, 'Backend unavailable');
   const variables = () => recipe(frontend).predictedResources[0].properties.template.containers[0].env;
   frontend.properties.connections.backend.disableDefaultEnvVars = true;
   assert.deepEqual(variables(), [client.env[0]]);
@@ -1054,18 +1118,20 @@ test('render the sample through the ACA pack without publishing or deploying', a
   delete frontend.properties.connections.BACKEND;
   delete frontend.connections.BACKEND;
 
-  const [example] = snapshot('route', { environment: 'test' }).predictedResources.filter(r => r.type.startsWith('Radius.Compute/routes'));
+  const [example] = snapshot('frontend-route', { environment, applicationName: 'fixture' }).predictedResources;
   const route = { ...example.properties, type: 'Radius.Compute/routes' };
   const [rule] = route.properties.rules;
+  assert.equal(route.name, 'fixture-route');
+  assert.deepEqual(rule.matches, [{ httpPath: '/' }]);
   assert.equal(rule.destinationContainer.resourceId, "[reference('frontend').id]");
   rule.destinationContainer.resourceId = frontend.id;
-  route.properties.application = app.id;
+  route.properties.application = applicationId;
   const second = { ...frontend, name: 'second', id: `${prefix}/Radius.Compute/containers/second` };
   const fixtures = Object.fromEntries([frontend, second].map((r, i) => [r.name, {
     id: r.id,
-    properties: { ...r.properties, application: app.id, hosts: { frontend: `${i ? 'ca-2222222222222222' : front.name}.internal.example.invalid` } },
+    properties: { ...r.properties, hosts: { frontend: `${i ? 'ca-2222222222222222' : front.name}.internal.example.invalid` } },
   }]));
-  const context = { resource: route, application: { id: app.id }, environment: { id: 'test' }, azure: { resourceNameHash: '3333333333333333' } };
+  const context = { resource: route, application: { id: applicationId }, environment: { id: environment }, azure: { resourceNameHash: '3333333333333333' } };
   const routed = pack({ ...options, allowHttpRoutes: true });
   const render = (pack = routed) => snapshot('routes', { ...pack[route.type].parameters, context, fixtures });
   assert.equal(routed[route.type].source, `${options.recipeRepository}/routes:v1`);
@@ -1077,7 +1143,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.equal(config.properties.rules[0].targets[0].containerApp, front.name);
   assert.match(first.outputs.result, /'listener', createObject\('hostname', reference\(.*\.fqdn, 'port', 443, 'protocol', 'HTTPS'/);
   assert.ok(first.outputs.result.includes(`createArray('${config.id}')`));
-  rule.matches.push({ httpPath: '/' });
+  rule.matches.push({ httpPath: '/demo' });
   route.properties.rules.push({
     matches: [{ httpPath: '/demo/items/ ' }, { httpPath: '/help' }],
     destinationContainer: { ...rule.destinationContainer, resourceId: second.id },
@@ -1150,423 +1216,4 @@ test('render the sample through the ACA pack without publishing or deploying', a
     change(invalid.properties);
     assert.throws(() => recipe(invalid), message);
   }
-});
-
-test('Dapr configuration reads one exact key and releases only a status', async () => {
-  const key = 'radius-test-key';
-  const marker = 'dapr-config-ok';
-  const unexpected = randomUUID();
-  const logs = [];
-  const calls = [];
-  let handler, reply;
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'dapr-config-client.js'), 'utf8'), {
-    process: { env: { CONNECTION_CONFIG_COMPONENTNAME: 'cfg-test' } },
-    require: () => ({ createServer(fn) { handler = fn; return { listen() {} }; } }),
-    fetch: async (url, options) => {
-      calls.push({ url, method: options.method, redirect: options.redirect });
-      if (reply instanceof Error) throw reply;
-      return reply;
-    },
-    console: { log: line => logs.push(line), error: line => logs.push(line) },
-    AbortSignal,
-  });
-  async function check(response, url = '/check') {
-    reply = response;
-    let status = 200, body;
-    await handler({ method: 'GET', url }, {
-      setHeader() {}, writeHead(code) { status = code; return this; }, end(text) { body = text; },
-    });
-    return [status, body];
-  }
-  const json = items => ({ status: 200, json: async () => items });
-  const good = { [key]: { value: marker, version: '1' } };
-  assert.equal((await check(json(good), '/check?key=other'))[0], 404);
-  assert.equal(calls.length, 0);
-  const cases = [
-    [json(good), 200, 'configuration=verified'],
-    [{ status: 204 }, 503, 'configuration missing'],
-    [json({}), 503, 'configuration missing'],
-    [json({ other: { value: marker } }), 503, 'configuration missing'],
-    [json({ [key]: { value: unexpected } }), 503, 'configuration mismatch'],
-    [json({ ...good, other: { value: unexpected } }), 502, 'invalid response'],
-    [json({ [key]: { value: 1 } }), 502, 'invalid response'],
-    [{ status: 200, json: async () => { throw new SyntaxError(unexpected); } }, 502, 'invalid response'],
-    [{ status: 500 }, 503, 'configuration read failed'],
-    [Object.assign(new Error(unexpected), { name: 'TimeoutError' }), 504, 'configuration timed out'],
-    [new Error(unexpected), 503, 'configuration unavailable'],
-  ];
-  for (const [response, status, text] of cases) assert.deepEqual(await check(response), [status, `${text}\n`]);
-  assert.equal(calls.length, cases.length);
-  for (const call of calls) assert.deepEqual(call, {
-    method: 'GET', url: `http://127.0.0.1:3500/v1.0/configuration/cfg-test?key=${key}`, redirect: 'error',
-  });
-  assert.deepEqual(logs, []);
-});
-
-test('Dapr pub/sub requires both a successful publish and the matching callback, in either order', async () => {
-  const handlers = {};
-  const logs = [];
-  const pubsubname = 'ps-demo';
-  const topic = 'radius-test';
-  let publish, event, expire;
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'dapr-pubsub-client.js'), 'utf8'), {
-    process: { env: { CONNECTION_BROKER_COMPONENTNAME: pubsubname } },
-    require: name => name === 'node:crypto' ? { randomUUID } : {
-      createServer: handler => ({ listen(port, address) { handlers[port] = { handler, address }; } }),
-    },
-    fetch: (url, options) => {
-      publish = Promise.withResolvers();
-      publish.url = url;
-      publish.options = options;
-      event = { specversion: '1.0', id: randomUUID(), pubsubname, topic, data: JSON.parse(options.body) };
-      return publish.promise;
-    },
-    setTimeout(fn, ms) { assert.equal(ms, 15000); expire = fn; return 1; },
-    clearTimeout() { expire = undefined; },
-    console: { log: value => logs.push(value), error: value => logs.push(value) },
-    AbortSignal,
-  });
-  async function request(port, method, url, payload) {
-    let status = 200, body;
-    const req = { method, url, setEncoding() { return [JSON.stringify(payload)]; } };
-    await handlers[port].handler(req, {
-      setHeader() {}, writeHead(code) { status = code; return this; }, end(value) { body = value; },
-    });
-    return { status, body };
-  }
-  const check = () => request(8080, 'POST', '/check');
-  const deliver = data => request(8081, 'POST', '/messages', data);
-  assert.equal(handlers[8081].address, '127.0.0.1');
-  const discovery = await request(8081, 'GET', '/dapr/subscribe');
-  assert.deepEqual(JSON.parse(discovery.body), [{ pubsubname, topic, routes: { default: '/messages' } }]);
-  assert.equal((await request(8080, 'POST', '/messages', {})).status, 404);
-
-  const first = check();
-  assert.equal(publish.url, `http://127.0.0.1:3500/v1.0/publish/${pubsubname}/${topic}?metadata.ttlInSeconds=60`);
-  assert.equal(publish.options.method, 'POST');
-  assert.ok(event.data.id);
-  const previous = event;
-  assert.equal((await check()).status, 409);
-  assert.equal((await deliver(event)).status, 204);
-  assert.equal((await deliver(event)).status, 204);
-  publish.resolve({ status: 204 });
-  const success = { status: 200, body: 'published=ok received=ok\n' };
-  assert.deepEqual(await first, success);
-  assert.equal(expire, undefined);
-
-  const missed = check();
-  assert.notEqual(event.data.id, previous.data.id);
-  publish.resolve({ status: 204 });
-  await deliver(previous);
-  await deliver({ ...event, topic: 'other' });
-  await deliver({ ...event, pubsubname: 'other' });
-  await deliver({ data: event.data });
-  expire();
-  assert.deepEqual(await missed, { status: 504, body: 'delivery timed out\n' });
-  await deliver(event);
-
-  const failed = check();
-  await deliver(event);
-  publish.resolve({ status: 500 });
-  assert.deepEqual(await failed, { status: 503, body: 'publish failed\n' });
-  const offline = check();
-  publish.reject(new Error(event.data.id));
-  assert.deepEqual(await offline, { status: 503, body: 'publish unavailable\n' });
-  const last = check();
-  publish.resolve({ status: 204 });
-  await deliver(event);
-  assert.deepEqual(await last, success);
-  assert.deepEqual(logs, []);
-});
-
-test('Dapr state client verifies an exact round trip, expires the unique key and never reports payloads', async () => {
-  let handler, scenario, saved;
-  const calls = [];
-  const logs = [];
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'dapr-state-client.js'), 'utf8'), {
-    process: { env: { CONNECTION_STATE_COMPONENTNAME: 'st-test' } },
-    require: name => name === 'node:crypto' ? { randomUUID } : { createServer(fn) { handler = fn; return { listen() {} }; } },
-    fetch: async (url, options) => {
-      calls.push([options.method, url]);
-      if (options.method === 'POST') {
-        [saved] = JSON.parse(options.body);
-        if (scenario === 'offline') throw new Error(saved.value);
-        return { status: scenario === 'write' ? 500 : 204 };
-      }
-      if (options.method === 'GET') {
-        return { status: scenario === 'read' ? 204 : 200, json: async () => scenario === 'mismatch' ? `${saved.value}x` : saved.value };
-      }
-      return { status: scenario === 'cleanup' ? 500 : 204 };
-    },
-    console: { log: line => logs.push(line), error: line => logs.push(line) },
-    AbortSignal,
-  });
-  const keys = new Set();
-  for (const mode of ['success', 'write', 'read', 'mismatch', 'cleanup', 'offline']) {
-    scenario = mode;
-    calls.length = 0;
-    let status = 200, body;
-    await handler({ method: 'POST', url: '/check' }, {
-      setHeader() {}, writeHead(code) { status = code; return this; }, end(text) { body = text; },
-    });
-    assert.equal(saved.metadata.ttlInSeconds, '60');
-    assert.ok(saved.key && saved.value && !keys.has(saved.key));
-    keys.add(saved.key);
-    assert.ok(!body.includes(saved.value) && !body.includes(saved.key));
-    assert.equal(status, mode === 'success' ? 200 : 503);
-    if (mode === 'success') {
-      const base = 'http://127.0.0.1:3500/v1.0/state/st-test';
-      assert.equal(body, 'state=verified\n');
-      assert.deepEqual(calls, [['POST', base], ['GET', `${base}/${saved.key}`], ['DELETE', `${base}/${saved.key}`]]);
-    } else {
-      assert.ok(body.includes(mode === 'offline' ? 'unavailable' : mode));
-    }
-  }
-  assert.deepEqual(logs, []);
-});
-
-test('Dapr client reports only status and requires a positive read and a provider RBAC denial', async () => {
-  const secret = randomUUID();
-  const ok = { status: 200, json: async () => ({ 'demo-allowed': secret }) };
-  const failure = (message, errorCode = 'ERR_SECRET_GET') => ({ status: 500, json: async () => ({ errorCode, message }) });
-  const denied = failure(`RESPONSE 403: Forbidden\n{"innererror":{"code":"ForbiddenByRbac"}} ${secret}`);
-  let handler, replies;
-  const calls = [];
-  const logs = [];
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'dapr-client.js'), 'utf8'), {
-    process: { env: { CONNECTION_STORE_COMPONENTNAME: 'ss-test' } },
-    require: () => ({ createServer(fn) { handler = fn; return { listen() {} }; } }),
-    fetch: async url => {
-      calls.push(url);
-      const reply = replies.shift();
-      if (reply instanceof Error) throw reply;
-      return reply;
-    },
-    console: { log: line => logs.push(line), error: line => logs.push(line) },
-    AbortSignal,
-  });
-  async function check(allowed, blocked) {
-    replies = [allowed, blocked];
-    let status = 200, body;
-    await handler({ method: 'GET', url: '/check' }, {
-      setHeader() {}, writeHead(code) { status = code; return this; }, end(text) { body = text; },
-    });
-    assert.ok(!body.includes(secret));
-    return { status, body };
-  }
-  assert.deepEqual(await check(ok, denied), { status: 200, body: 'allowed=present denied=forbidden\n' });
-  assert.deepEqual(calls, ['http://127.0.0.1:3500/v1.0/secrets/ss-test/demo-allowed',
-    'http://127.0.0.1:3500/v1.0/secrets/ss-test/demo-denied']);
-  for (const wrong of [
-    { status: 200, json: async () => ({ 'demo-denied': secret }) }, { status: 204 }, { status: 403 },
-    failure('403 ForbiddenByFirewall'), failure('404 SecretNotFound'), failure('403 ForbiddenByRbac', 'ERR_SECRET_STORE_NOT_FOUND'),
-    new Error(`offline ${secret}`),
-  ]) assert.equal((await check(ok, wrong)).status, 503);
-  assert.equal((await check({ status: 200, json: async () => ({ token: secret }) }, denied)).status, 503);
-  assert.deepEqual(logs, []);
-});
-
-function lifecycle(scenario) {
-  const env = {
-    WORKSPACE: 'test', SUBSCRIPTION: subscription, AZURE_RG: 'test', ACA_ENV: 'shared',
-    REPO: options.recipeRepository, TAG: options.recipeTag, GROUP: 'existing', EXTERNAL: 'true',
-  };
-  const name = 'ca-1111111111111111';
-  const host = `${name}.internal.example.invalid`;
-  const id = `${scope}/Microsoft.App/containerApps/${name}`;
-  const frontend = 'ca-4444444444444444';
-  const frontendHost = `${frontend}.internal.example.invalid`;
-  const frontendId = `${scope}/Microsoft.App/containerApps/${frontend}`;
-  const routeName = 'route5555555555555555';
-  const routeHost = `${routeName}.example.invalid`;
-  const routeId = `${acaEnvironmentId}/httpRouteConfigs/${routeName}`;
-  const binding = 'files-2222222222222222';
-  const identity = `${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/id-3333333333333333`;
-  const resources = [id, frontendId, identity, `${scope}/Microsoft.Storage/storageAccounts/stp2222222222222222`,
-    `${scope}/Microsoft.KeyVault/vaults/kv-3333333333333333`];
-  const calls = [];
-  const logs = [];
-  const tokens = [];
-  let group, external, release, routePath, deleted = false, probes = 0;
-  const json = value => ({ status: 0, stdout: JSON.stringify(value) });
-  function spawn(command, args, { input, timeout }) {
-    assert.ok(timeout > 0);
-    if (command === 'bash') {
-      assert.equal(args[2], 'rad');
-      command = 'rad';
-      args = args.slice(3);
-    }
-    const op = [command, ...args.slice(0, 2)].join(' ');
-    calls.push([command, ...args].join(' '));
-    if (command === 'rad') {
-      assert.equal(args[args.indexOf('--workspace') + 1], env.WORKSPACE);
-      if (args[0] !== 'group') assert.equal(args[args.indexOf('-g') + 1], group);
-    }
-    if (op === 'rad group list') {
-      if (scenario === 'lookup failed') return { status: 1 };
-      if (scenario === 'invalid list') return json([{}]);
-      const present = scenario === 'collision' || (deleted && scenario === 'group left');
-      return json([{ name: 'existing' }, ...(present ? [{ name: group.toUpperCase() }] : [])]);
-    }
-    if (op === 'rad group create') {
-      assert.match(args[2], /^aca-smoke-[0-9a-f-]{36}$/);
-      assert.equal(args[2], group);
-      if (scenario === 'create failed') return { status: 1 };
-    }
-    if (op === 'rad deploy azure-aca.bicep') {
-      assert.ok(args.includes('allowHttpRoutes=@/dev/stdin'));
-      external = JSON.parse(input);
-      assert.equal(external, scenario?.startsWith('external') ?? false);
-      assert.ok(!args.some(a => a.startsWith('externalIngress')));
-      assert.ok(args.includes(`recipeRepository=${env.REPO}`) && args.includes(`recipeTag=${env.TAG}`));
-    }
-    if (op === 'rad deploy app.bicep') {
-      assert.ok(args.includes('token=@/dev/stdin'));
-      tokens.push(JSON.parse(input));
-      release = args.find(a => a.startsWith('release=')).slice(8);
-      if (scenario === 'deploy failed') {
-        return { status: 1, stderr: `Code: DeploymentFailed Correlation ID: ${subscription} token=${input}` };
-      }
-    }
-    if (op === 'rad deploy route.bicep') {
-      assert.ok(external && release);
-      routePath = args.find(a => a.startsWith('path=')).slice(5);
-      assert.equal(routePath, release === 'v1' ? '/demo' : '/updated');
-    }
-    if (op === 'rad resource show') {
-      if (args[3] === 'demo-route') return json({ properties: { listener: { hostname: routeHost, protocol: 'HTTPS', port: 443 } } });
-      const hosts = args[3] === 'demo-frontend' ? { frontend: frontendHost } : { web: host };
-      return json({ properties: { hosts } });
-    }
-    if (op === 'az containerapp show') {
-      if (args[args.indexOf('--name') + 1] === frontend) {
-        return json({ id: frontendId, env: acaEnvironmentId, host: frontendHost, external: false, identities: [] });
-      }
-      const storage = scenario === 'changed binding' && release === 'v2' ? 'files-4444444444444444' : binding;
-      return json({ id, env: acaEnvironmentId, host, external: scenario === 'public backend', binding: storage, identities: [identity] });
-    }
-    if (op === 'az containerapp env' && args[2] === 'show') {
-      return json({ id: deleted && scenario === 'changed environment' ? 'other' : acaEnvironmentId, location: 'eastus', domain: 'example.invalid' });
-    }
-    if (op === 'az containerapp env' && args[2] === 'http-route-config') {
-      assert.equal(args[3], 'list');
-      const rules = [{
-        targets: [{ containerApp: scenario === 'external wrong target' ? name : frontend }],
-        routes: [{ match: { pathSeparatedPrefix: routePath } }],
-      }];
-      const configs = [{ id: `${acaEnvironmentId}/httpRouteConfigs/unrelated` }];
-      if (routePath || scenario === 'external existing route') configs.push({ id: routeId, host: routeHost, rules });
-      return json(configs);
-    }
-    if (op === 'az resource list') return json([acaEnvironmentId, ...(release && !deleted ? resources : [])]);
-    if (op === 'az containerapp env' && args[2] === 'storage') {
-      const present = scenario === 'existing binding' || (release && (!deleted || scenario === 'binding left'));
-      return json(['unrelated', ...(present ? [binding] : [])]);
-    }
-    if (command === 'curl') {
-      assert.equal(args.at(-1), external ? `https://${routeHost}${routePath}` : `https://${frontendHost}/demo`);
-      if (++probes === 1) return { status: 7 };
-      const first = scenario === 'lost marker' ? release : 'v1';
-      return { status: 0, stdout: `frontend=v1 secret=present current=${release} first=${first}\n200` };
-    }
-    if (op === 'rad resource delete') {
-      if (args[2] === 'Radius.Compute/routes') {
-        assert.equal(args[3], 'demo-route');
-        if (scenario !== 'external route left') routePath = undefined;
-      } else {
-        assert.ok(!routePath);
-      }
-    }
-    if (op === 'az resource wait') {
-      assert.equal(args[args.indexOf('--ids') + 1], calls.at(-2).includes('demo-frontend') ? frontendId : id);
-      assert.ok(args.includes('--deleted') && args.includes('--timeout'));
-      if (scenario === 'wait failed') return { status: 1 };
-    }
-    if (op === 'rad app delete') deleted = true;
-    if (op === 'rad group delete') assert.equal(args[2], group);
-    return { status: 0 };
-  }
-  const log = message => {
-    logs.push(message);
-    if (message.startsWith('Radius group:')) group = message.split(/[ ;]/)[2];
-  };
-  const run = (args = ['--live']) => smoke(args, env, { spawn, pause: async () => {}, log });
-  return { run, calls, logs, tokens };
-}
-
-test('smoke deploys both releases privately, retries HTTPS and deletes the workload before dependencies', async () => {
-  const { run, calls, logs, tokens } = lifecycle();
-  await run();
-  assert.deepEqual(logs.filter(s => s.startsWith('HTTPS')), [
-    'HTTPS 200: frontend=v1 secret=present current=v1 first=v1', 'HTTPS 200: frontend=v1 secret=present current=v2 first=v1',
-  ]);
-  assert.equal(new Set(tokens).size, 2);
-  for (const token of tokens) assert.ok(token && ![...calls, ...logs].some(line => line.includes(token)));
-  assert.equal(calls.filter(c => c.startsWith('curl ')).length, 3);
-  const cleanup = calls.filter(c => c.includes(' delete ') || c.startsWith('az resource wait'));
-  assert.deepEqual(cleanup.map(c => c.split(' ').slice(0, 3).join(' ')),
-    ['rad resource delete', 'az resource wait', 'rad resource delete', 'az resource wait', 'rad app delete',
-      'rad env delete', 'rad recipe-pack delete', 'rad group delete']);
-  assert.ok(!calls.some(c => /--force|publish|^az .* delete /.test(c)));
-  assert.ok(!calls.some(c => c.includes('route.bicep') || c.includes('http-route-config')));
-});
-
-test('smoke routes only to the frontend, updates the path and waits for deletion before either app', async () => {
-  const args = ['--live', '--external'];
-  const routed = lifecycle('external');
-  await routed.run(args);
-  assert.equal(routed.calls.filter(c => c.startsWith('rad deploy route.bicep')).length, 2);
-  assert.deepEqual(routed.calls.filter(c => c.startsWith('rad resource delete')).map(c => c.split(' ')[4]),
-    ['demo-route', 'demo-frontend', 'demo-web']);
-  const stuck = lifecycle('external route left');
-  await assert.rejects(stuck.run(args), /ACA route deletion/);
-  assert.ok(!stuck.calls.some(c => c.includes('delete Radius.Compute/containers') || c.includes('group delete')));
-  for (const scenario of ['external wrong target', 'external existing route']) {
-    const unsafe = lifecycle(scenario);
-    await assert.rejects(unsafe.run(args), /manual cleanup/);
-    assert.ok(!unsafe.calls.some(c => c.startsWith('curl') || c.includes(' delete ')));
-  }
-});
-
-test('smoke requires opt-in and never arms cleanup on failed lookup, collision or failed group creation', async () => {
-  const offline = lifecycle();
-  await assert.rejects(offline.run([]), /--live/);
-  assert.deepEqual(offline.calls, []);
-  for (const scenario of ['lookup failed', 'invalid list', 'collision', 'create failed']) {
-    const { run, calls } = lifecycle(scenario);
-    await assert.rejects(run(), /group/);
-    assert.deepEqual(calls.filter(c => c.startsWith('rad ')).map(c => c.split(' ')[2]),
-      scenario === 'create failed' ? ['list', 'create'] : ['list']);
-  }
-});
-
-test('smoke rejects a reset persistence marker but still cleans up', async () => {
-  const { run, logs, calls } = lifecycle('lost marker');
-  await assert.rejects(run(), /cleanup completed/);
-  assert.match(logs.join('\n'), /Timed out.*current=v2 first=v1.*unexpected response body/);
-  assert.ok(calls.some(c => c.startsWith('rad group delete')));
-});
-
-test('smoke preserves uncertain deployments and reports only safe diagnostics', async () => {
-  const { run, logs, tokens, calls } = lifecycle('deploy failed');
-  await assert.rejects(run(), /manual cleanup/);
-  assert.match(logs.join('\n'), new RegExp(`DeploymentFailed correlationId=${subscription}`));
-  assert.ok(!logs.join('\n').includes(tokens[0]));
-  assert.ok(!calls.some(c => c.includes(' delete ')));
-  for (const scenario of ['existing binding', 'changed binding', 'public backend']) {
-    const unsafe = lifecycle(scenario);
-    await assert.rejects(unsafe.run(), /manual cleanup/);
-    assert.ok(!unsafe.calls.some(c => c.includes(' delete ')));
-  }
-});
-
-test('smoke stops on unsafe cleanup and checks the shared environment', async () => {
-  const wait = lifecycle('wait failed');
-  await assert.rejects(wait.run(), /az resource wait/);
-  assert.ok(!wait.calls.some(c => /^rad (app|env|recipe-pack|group) delete/.test(c)));
-  const binding = lifecycle('binding left');
-  await assert.rejects(binding.run(), /storage binding/);
-  assert.ok(!binding.calls.some(c => c.startsWith('rad group delete')));
-  await assert.rejects(lifecycle('group left').run(), /Radius group deletion/);
-  await assert.rejects(lifecycle('changed environment').run(), /existing ACA environment/);
 });

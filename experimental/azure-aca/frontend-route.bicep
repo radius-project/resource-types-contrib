@@ -3,26 +3,26 @@ extension radius
 @description('Radius environment ID supplied by rad deploy.')
 param environment string
 
-@description('Path segment prefix exposed on the route listener.')
-param path string = '/demo'
+@description('Existing application with a frontend listening on port 8080.')
+param applicationName string
 
 resource app 'Radius.Core/applications@2025-08-01-preview' existing = {
-  name: 'files-demo'
+  name: applicationName
 }
 
 resource frontend 'Radius.Compute/containers@2025-08-01-preview' existing = {
-  name: 'demo-frontend'
+  name: '${applicationName}-frontend'
 }
 
 resource route 'Radius.Compute/routes@2025-08-01-preview' = {
-  name: 'demo-route'
+  name: '${applicationName}-route'
   properties: {
     application: app.id
     environment: environment
     kind: 'HTTP'
     rules: [
       {
-        matches: [{ httpPath: path }]
+        matches: [{ httpPath: '/' }]
         destinationContainer: {
           resourceId: frontend.id
           containerName: 'frontend'
