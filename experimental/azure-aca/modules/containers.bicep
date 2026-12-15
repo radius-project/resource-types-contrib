@@ -1,3 +1,5 @@
+import { matchesScopes, storeComponentName, storeScopes, validDaprAppId, validLabelCharacters } from './dapr.bicep'
+
 @description('Radius container context and resolved connections.')
 @secure()
 param context object
@@ -16,6 +18,9 @@ param acrLoginServer string = ''
 
 @description('Full ARM ID of an existing user-assigned identity with pull access to the workload registry.')
 param acrPullIdentityId string = ''
+
+@description('Optional platform binding for the ACA Dapr Key Vault secret store.')
+param daprStore object = {}
 
 var props = context.resource.properties
 var appName = 'ca-${context.azure.resourceNameHash}'
@@ -40,9 +45,6 @@ var port = length(ports) == 1 && (ports[?0].?value.?protocol ?? 'TCP') == 'TCP'
   ? ports[0].value.containerPort
   : fail('ACA requires one HTTP port using TCP.')
 
-func validLabelCharacters(value string) bool =>
-  empty(filter(range(0, length(value)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789-', substring(value, i, 1))))
-
 var extensions = props.?extensions ?? {}
 var daprSidecar = empty(filter(items(extensions), entry => entry.key != 'daprSidecar'))
   ? extensions.?daprSidecar
@@ -50,9 +52,6 @@ var daprSidecar = empty(filter(items(extensions), entry => entry.key != 'daprSid
 var unsupportedSettings = filter(items(daprSidecar ?? {}), setting => !contains(['appId', 'appPort'], setting.key))
 var daprAppId = daprSidecar.?appId ?? appName
 var daprAppPort = daprSidecar.?appPort ?? port
-var validAppId = length(daprAppId) >= 1 && length(daprAppId) <= 32 && contains('abcdefghijklmnopqrstuvwxyz', take(daprAppId, 1))
-  ? validLabelCharacters(daprAppId) && !endsWith(daprAppId, '-') && !contains(daprAppId, '--')
-  : false
 var reservedPorts = [3500, 50001]
 
 // Send an explicit disable on redeploy when the extension is removed.
@@ -60,7 +59,7 @@ var dapr = daprSidecar == null ? { enabled: false }
   : !empty(unsupportedSettings) ? fail('ACA daprSidecar supports only appId and appPort, not a named Dapr config or other settings.')
   : {
       enabled: true
-      appId: validAppId
+      appId: validDaprAppId(daprAppId)
         ? daprAppId
         : fail('Dapr appId must be 1-32 lowercase letters, digits or single hyphens, starting with a letter and ending with a letter or digit.')
       appPort: contains(reservedPorts, port) || contains(reservedPorts, daprAppPort)
@@ -181,6 +180,40 @@ var links = map(items(props.?connections ?? {}), link => {
 var secrets = filter(links, link => link.resource.type =~ 'Radius.Security/secrets')
 var disks = filter(links, link => link.resource.type =~ 'Radius.Compute/persistentVolumes')
 var peers = filter(links, link => link.resource.type =~ 'Radius.Compute/containers')
+var stores = filter(links, link => link.resource.type =~ 'Radius.Dapr/secretStores')
+
+// App IDs alone are chosen by the workload author. Pin the consumer's Radius ID as well.
+var overrides = items(props.?recipe.?parameters ?? {})
+var platformKeys = ['daprstore', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver']
+var approved = !empty(filter(overrides, entry => contains(platformKeys, toLower(entry.key))))
+  ? fail('The resource cannot override platform identity, registry or Dapr store parameters.')
+  : empty(daprStore) ? [] : storeScopes(daprStore)
+var reservedAppId = daprSidecar != null && contains(approved, daprAppId)
+var store = stores[?0].?resource
+var storeProps = store.?properties ?? {}
+var storeValues = storeProps.?status.?computedValues ?? {}
+var componentName = storeValues.?componentName ?? ''
+var readerId = empty(daprStore) ? '' : resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', daprStore.identityName)
+var storeAccess = empty(stores) && !reservedAppId ? false
+  : !reservedAppId || (daprStore.?consumers[?daprAppId] ?? '') !~ context.resource.id
+    ? fail('A Dapr store requires an enabled sidecar and a platform-approved app and container ID.')
+  : length(stores) != 1 || (store.?id ?? '') !~ daprStore.storeId
+    ? fail('Connect exactly one approved Dapr secret store.')
+  : context.application.id !~ daprStore.applicationId || context.environment.id !~ daprStore.environmentId
+    ? fail('The consumer must belong to the approved Radius application and environment.')
+  : (storeProps.?application ?? '') !~ daprStore.applicationId || (storeProps.?environment ?? '') !~ daprStore.environmentId
+    ? fail('The store must belong to the approved Radius application and environment.')
+  : (storeValues.?acaEnvironmentId ?? '') !~ acaEnvironmentId || (storeValues.?userAssignedIdentityId ?? '') !~ readerId || storeValues.?vaultName != daprStore.vaultName
+    ? fail('The deployed Dapr store must match the ACA environment, identity and vault.')
+  : storeProps.?componentName != componentName || componentName != storeComponentName(daprStore, acaEnvironmentId)
+    ? fail('Missing or mismatched Dapr component name.')
+  : !matchesScopes(storeValues.?scopes ?? [], approved) || !matchesScopes(storeProps.?scopes ?? [], approved)
+    ? fail('The declared and deployed Dapr scopes must match the approved consumers.')
+  : true
+var storeEnv = map(filter(stores, link => link.defaults), link => {
+  name: toUpper('CONNECTION_${link.alias}_COMPONENTNAME')
+  value: componentName
+})
 
 func secretUrls(outputs object) object =>
   !empty(outputs.?keyVaultUrls ?? {}) ? outputs.keyVaultUrls
@@ -225,9 +258,9 @@ var peerDefaults = map(filter(peers, peer => peer.defaults), peer => {
   name: toUpper('CONNECTION_${peer.alias}_HOSTS')
   hosts: peer.resource.properties.?hosts ?? peer.resource.properties.?status.?computedValues.?hosts ?? {}
 })
-var defaults = length(links) == length(secrets) + length(disks) + length(peers)
-  ? concat(secretEnv, diskEnv, peerDefaults)
-  : fail('ACA supports only container, secret and persistent volume connections.')
+var defaults = length(links) == length(secrets) + length(disks) + length(peers) + length(stores)
+  ? concat(secretEnv, diskEnv, peerDefaults, storeEnv)
+  : fail('ACA supports only container, secret, persistent volume and Dapr secret store connections.')
 
 func inheritedEnv(defaults array, names array) array => map(filter(defaults, e => !contains(names, e.name)), e =>
   e.?hosts == null ? e : {
@@ -269,8 +302,10 @@ var pullFromAcr = empty(server) && empty(acrPullIdentityId) ? false
   : validServer && validIdentity ? !empty(matchingImages)
   : fail('Provide an ACR login server and the full ARM ID of its user-assigned pull identity together.')
 var vaultIdentities = union(map(appSecrets, secret => secret.identity), [])
-var pullIdentity = filter(vaultIdentities, id => id =~ acrPullIdentityId)[?0] ?? acrPullIdentityId
-var identities = union(vaultIdentities, pullFromAcr ? [pullIdentity] : [])
+var storeIdentity = filter(vaultIdentities, id => id =~ readerId)[?0] ?? readerId
+var appIdentities = union(vaultIdentities, storeAccess ? [storeIdentity] : [])
+var pullIdentity = filter(appIdentities, id => id =~ acrPullIdentityId)[?0] ?? acrPullIdentityId
+var identities = union(appIdentities, pullFromAcr ? [pullIdentity] : [])
 
 var volumes = items(props.?volumes ?? {})
 var mounts = map(workloads, item => item.value.?volumeMounts ?? [])

@@ -10,6 +10,7 @@ This prototype implements a subset of [radius-project/radius#13377](https://gith
 - [Routes](modules/routes.bicep): one `Microsoft.App/managedEnvironments/httpRouteConfigs` per `Radius.Compute/routes` resource, with an HTTPS listener on port 443. The route owns only this child resource. Different rules can target different Container Apps.
 - [Secrets](modules/secrets.bicep): each generic Radius secret holds one or more nonempty string keys in its own vault. Its user-assigned identity has **Key Vault Secrets User** on that vault, not individual keys. ACA resolves versionless URLs. No base64, secret volumes or registry credentials.
 - [Persistent volumes](modules/persistentvolumes.bicep): each positive `sizeInGib` provisions one `ReadWriteMany` SMB share. A container can mount multiple shares. The storage account key goes directly to the environment storage binding. Other workloads in the same environment can reference that binding; use a trusted test environment.
+- [Dapr secret stores](modules/secretstores.bicep) (opt-in): a scoped `secretstores.azure.keyvault` v1 component backed by an existing Azure Key Vault and user-assigned identity. Without `daprStore`, the pack still registers only the four base recipes.
 
 Declare dependencies in `connections`. A peer container supplies only `CONNECTION_<ALIAS>_HOSTS`, a JSON map of container names to provider-returned hosts. The frontend reads `web` from `CONNECTION_BACKEND_HOSTS`; it receives no backend environment, identity, token or mount. Match `secretKeyRef` by secret resource name and key, and `persistentVolume.resourceId` by connection source, not alias. `CONNECTION_<ALIAS>_<KEY>` references the secret and volume defaults expose the declared size and access mode.
 
@@ -54,7 +55,7 @@ ACA manages [one Dapr sidecar per replica](https://learn.microsoft.com/azure/con
 
 To override either default, use `daprSidecar: { appId: 'orders-api', appPort: 9090 }`. The application must listen for HTTP on the chosen port. This setting does not change ingress or routes. Use an ID unique in the ACA environment. This prototype accepts 1–32 lowercase letters, digits and single hyphens, starting with a letter and ending with a letter or digit. Ports must be 1–65535. When Dapr is enabled, neither the ingress target nor `appPort` can use the sidecar's ports 3500 and 50001.
 
-Only `appId` and `appPort` are supported. The recipe rejects named Dapr configurations (`config`) and other extensions. It does not install a Dapr runtime or provision Dapr components.
+Only `appId` and `appPort` are supported. The recipe rejects named Dapr configurations (`config`) and other extensions. Enabling the sidecar alone neither installs a runtime nor grants access to a secret store.
 
 ### Replicas and autoscaling
 
@@ -157,13 +158,13 @@ Only HTTP rules with path matches are supported. Omitted `kind` means HTTP; omit
 
 ## Prerequisites
 
-Use Bash on Linux with `jq`, OpenSSL, curl, Azure CLI with `containerapp`, and a configured `rad` workspace with the Azure provider credential. Use a matching Radius CLI and control plane with Recipe Packs, `context.azure.resourceNameHash` and the four `2025-08-01-preview` types above. Check `rad resource-type list` and [register any missing types](../../docs/contributing/testing-resource-types-recipes.md) before continuing.
+Use Bash on Linux with `jq`, OpenSSL, curl, Azure CLI with `containerapp`, and a configured `rad` workspace with the Azure provider credential. Use a matching Radius CLI and control plane with Recipe Packs, `context.azure.resourceNameHash` and the four base `2025-08-01-preview` types above. Check `rad resource-type list` and [register any missing types](../../docs/contributing/testing-resource-types-recipes.md) before continuing.
 
 Use an existing Consumption-capable environment in the **same subscription and Azure resource group** as the provider. Allow public image pulls, Key Vault access and SMB to Azure Files (TCP 445). The Radius provisioning identity needs rights to create and delete the resources, write secrets and environment storage, list storage keys, assign the identity and manage the vault's role assignment. Shared key access must be permitted. Use disposable data; Azure charges apply.
 
 For the optional route, the recipe deployment needs read access to the Radius containers and managed environment, plus permission to create, update and delete `httpRouteConfigs` on that environment. Use an Azure CLI with `az containerapp env http-route-config list`.
 
-From the repository root, prepare the ignored Bicep configuration. With Node.js 24 and cached Radius types, `node --test test.js` compiles all seven templates, substitutes synthetic provider reads for snapshots, exercises the frontend with a stubbed backend and runs the lifecycle against local stubs. This does not verify live extension lookups, DNS, ingress, persistence or deletion.
+From the repository root, prepare the ignored Bicep configuration. With Node.js 24, `rad` and cached Radius types, `node --test test.js` builds a temporary local Dapr extension from the checkout, compiles the templates, substitutes synthetic provider reads for snapshots and tests the clients and lifecycle against local stubs. It does not publish to a registry. Offline tests do not establish live Dapr component loading, managed identity access or Key Vault denial. The base smoke test does not cover Dapr.
 
 ```bash
 cd experimental/azure-aca
@@ -217,6 +218,47 @@ rad deploy azure-aca.bicep -g "$group" -e demo \
   -p allowHttpRoutes=@/dev/stdin <<<"${ALLOW_HTTP_ROUTES:-false}"
 rad env update demo -g "$group" --recipe-packs azure-aca
 ```
+
+## Optional Dapr Key Vault example
+
+The [separate example](dapr-app.bicep) connects a private Dapr-enabled client to `Radius.Dapr/secretStores@2025-08-01-preview`. It declares only the dependency and intended Dapr app ID. The platform supplies the backing service through the existing ACA pack. The default app and smoke test do not use this example.
+
+**Platform prerequisites:** use a trusted, isolated ACA environment with [managed Dapr and Key Vault support](https://learn.microsoft.com/azure/container-apps/dapr-component-connect-services). Prepare a dedicated Azure public cloud vault reachable from ACA with Azure RBAC enabled and two disposable, nonempty test secrets called `demo-allowed` and `demo-denied`. Supply an existing user-assigned identity in the ACA provider resource group. Pre-grant **Key Vault Secrets User** only at the `demo-allowed` secret scope, with no inherited access to `demo-denied`. The Radius provisioning identity must be able to read and assign the identity and manage the environment's Dapr components. The recipe looks up the identity's client ID for component metadata and attaches its ARM ID to the approved app. It creates no vault, identity, secret or grant.
+
+Use a fresh Radius group and `demo` environment from [Publish and register](#publish-and-register), with routing and external ingress off. Confirm the `Radius.Dapr/secretStores` type is registered; if missing, [register it from this checkout](../../docs/contributing/testing-resource-types-recipes.md#2-build-your-resource-type) using `Dapr/secretStores`. Generate its local Bicep extension in `experimental/azure-aca` and publish the **additional** module at the same tag as the four base recipes:
+
+```bash
+rad bicep publish-extension -f ../../Dapr/secretStores/secretStores.yaml --target ./secretStores-extension.tgz
+bash ../../.github/scripts/update-bicepconfig.sh
+rad bicep publish --file modules/secretstores.bicep --target "br:$REPO/secretstores:$TAG"
+```
+
+Set `VAULT_NAME` and `READER_NAME` to the existing resource names. Use this pack deployment **instead of** the four-module deployment, keeping the same shell and variables. The `consumers` map binds each approved Dapr app ID to a full Radius container resource ID.
+
+```bash
+prefix="/planes/radius/local/resourceGroups/$group/providers"
+radius_env=$(rad env show demo -g "$group" -o json | jq -er .id)
+jq -n --arg prefix "$prefix" --arg env "$radius_env" --arg vault "$VAULT_NAME" --arg reader "$READER_NAME" '{
+  environmentId: $env,
+  applicationId: ($prefix + "/Radius.Core/applications/dapr-demo"),
+  storeId: ($prefix + "/Radius.Dapr/secretStores/demo-store"),
+  consumers: {"demo-reader": ($prefix + "/Radius.Compute/containers/demo-client")},
+  vaultName: $vault,
+  identityName: $reader
+}' | rad deploy azure-aca.bicep -g "$group" -e demo \
+  -p recipeRepository="$REPO" -p recipeTag="$TAG" \
+  -p acaEnvironmentId="$env_id" -p acaLocation="$location" -p daprStore=@/dev/stdin
+rad env update demo -g "$group" --recipe-packs azure-aca
+rad deploy dapr-app.bicep -g "$group" -e demo
+host=$(rad resource show Radius.Compute/containers demo-client -g "$group" -o json | jq -er '.properties.hosts.client')
+printf 'https://%s/check\n' "$host"
+```
+
+From inside the same ACA environment, request `curl -fsS "https://$host/check"` after the sidecar starts. The [client](dapr-client.js) calls the local [Dapr secrets API](https://docs.dapr.io/reference/api/secrets_api/). It returns HTTP 200 and `allowed=present denied=forbidden` only for a nonempty `demo-allowed` value followed by Dapr `ERR_SECRET_GET` with an underlying Key Vault 403 `ForbiddenByRbac` on `demo-denied`. Missing secrets, unavailable components, generic errors and unexpected access fail the check. The client never returns or logs secret values or provider responses. If the runtime hides the RBAC detail, the check fails rather than inferring denial.
+
+**Access and ownership:** one store per configured pack. Declare exactly the approved, nonempty `scopes` on the store. Each consumer needs the matching Radius group, application, environment, container ID, Dapr app ID and store connection. Do not supply `metadata`, recipe parameters or a different type/version. The only generated variable is `CONNECTION_<ALIAS>_COMPONENTNAME`. Explicit overrides and `disableDefaultEnvVars` affect injection, not authorization. Reserve the app IDs and generated `ss-` component names across the ACA environment. Restrict writes to the pack, environment, approved workloads and identities. Scopes select which sidecars load a component; they are not a tenant boundary. All code in the app shares access to the sidecar and may have access to the identity. Use a dedicated identity and enforce access with vault RBAC.
+
+Redeploying the same binding updates the same component under the existing environment. Remove `demo-client` and wait for its ACA deletion before removing `demo-store` and `dapr-demo`. Follow the remaining [cleanup steps](#clean-up) for the dedicated Radius environment, pack and group. Only the generated component belongs to the store. The vault, both secrets, identity and permissions remain platform-owned. Do not adopt a pre-existing component or change the binding while a consumer still depends on it.
 
 ## Deploy, verify and update
 

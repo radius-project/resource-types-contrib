@@ -1,9 +1,9 @@
 extension radius
 
-@description('OCI registry and repository prefix containing the four published modules, without br: or a trailing slash.')
+@description('OCI registry and repository prefix containing the published modules, without br: or a trailing slash.')
 param recipeRepository string
 
-@description('Tag published for all four modules.')
+@description('Tag published for all enabled modules.')
 param recipeTag string
 
 @description('Full ARM ID of an existing Container Apps environment in the Azure provider resource group.')
@@ -24,6 +24,19 @@ param acrLoginServer string = ''
 @description('Full ARM ID of an existing user-assigned identity with pull access to the workload registry.')
 param acrPullIdentityId string = ''
 
+@sealed()
+type StoreBinding = {
+  environmentId: string
+  applicationId: string
+  storeId: string
+  consumers: { *: string }
+  vaultName: string
+  identityName: string
+}
+
+@description('Optional platform binding for one store. Map each Dapr app ID to its authorized Radius container resource ID.')
+param daprStore StoreBinding?
+
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
   properties: {
@@ -34,6 +47,7 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         parameters: {
           acaEnvironmentId: acaEnvironmentId
           acaLocation: acaLocation
+          ...(daprStore != null ? { daprStore: daprStore } : {})
           acrLoginServer: empty(acrLoginServer) == empty(acrPullIdentityId)
             ? acrLoginServer
             : fail('Supply acrLoginServer and acrPullIdentityId together.')
@@ -66,6 +80,16 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           acaLocation: acaLocation
         }
       }
+      ...(daprStore != null ? {
+        'Radius.Dapr/secretStores': {
+          kind: 'bicep'
+          source: '${recipeRepository}/secretstores:${recipeTag}'
+          parameters: {
+            acaEnvironmentId: acaEnvironmentId
+            daprStore: daprStore
+          }
+        }
+      } : {})
     }
   }
 }
