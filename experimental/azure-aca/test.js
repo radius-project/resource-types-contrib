@@ -145,6 +145,94 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.deepEqual(updated.properties.template.volumes, []);
   assert.equal(updated.properties.template.containers[0].probes, undefined);
 
+  await t.test('pin replicas or scale on CPU, memory and HTTP concurrency without changing ingress', () => {
+    const render = settings => recipe({ ...bare, properties: { ...bare.properties, ...settings } }).predictedResources[0].properties;
+    assert.deepEqual(updated.properties.template.scale, { minReplicas: 1, maxReplicas: 1 });
+    assert.deepEqual(render({ replicas: 3 }).template.scale, { minReplicas: 3, maxReplicas: 3 });
+    const cpu = { kind: 'cpu', target: { averageUtilization: 65 } };
+    const memory = { kind: 'memory', target: { averageValue: 268435456 } };
+    const http = { kind: 'custom', customMetric: 'httpConcurrency', target: { averageValue: 20 } };
+    const running = render({ replicas: 2, autoScaling: { maxReplicas: 8, metrics: [cpu, memory] } });
+    assert.deepEqual(running.template.scale, {
+      minReplicas: 2, maxReplicas: 8,
+      rules: [
+        { name: 'cpu', custom: { type: 'cpu', metadata: { type: 'Utilization', value: '65' } } },
+        { name: 'memory', custom: { type: 'memory', metadata: { type: 'AverageValue', value: '268435456' } } },
+      ],
+    });
+    const idle = render({ replicas: 0, autoScaling: { metrics: [http] } });
+    assert.deepEqual(idle.template.scale, {
+      minReplicas: 0, maxReplicas: 10,
+      rules: [{ name: 'http', http: { metadata: { concurrentRequests: '20' } } }],
+    });
+    assert.equal(idle.configuration.ingress.external, false);
+    assert.equal(idle.configuration.ingress.targetPort, 3000);
+    assert.equal(render({ autoScaling: { metrics: [cpu] } }).template.scale.minReplicas, 1);
+    for (const [replicas, autoScaling, message] of [
+      [0, undefined, /maxReplicas/],
+      [-1, { metrics: [http] }, /maxReplicas/],
+      [3, { maxReplicas: 2, metrics: [cpu] }, /maxReplicas/],
+      [1, { maxReplicas: 1001, metrics: [cpu] }, /maxReplicas/],
+      [0, { metrics: [cpu] }, /at least one replica/],
+      [0, { metrics: [http, memory] }, /at least one replica/],
+      [1, { metrics: [] }, /at least one scaling metric/],
+      [1, { metrics: [cpu, cpu] }, /at most one/],
+      [1, { metrics: [{ ...cpu, target: { averageUtilization: 101 } }] }, /averageUtilization/],
+      [1, { metrics: [{ ...memory, target: { value: 42 } }] }, /averageValue/],
+      [1, { metrics: [{ ...cpu, target: { averageValue: 1, averageUtilization: 50 } }] }, /exactly one/],
+      [0, { metrics: [{ ...http, target: { averageValue: 0 } }] }, /positive averageValue/],
+      [0, { metrics: [{ ...http, target: { value: 20 } }] }, /positive averageValue/],
+      [0, { metrics: [{ ...http, customMetric: 'queue' }] }, /httpConcurrency/],
+    ]) {
+      assert.throws(() => render({ replicas, autoScaling }), message);
+    }
+  });
+
+  await t.test('select the exact ACR host, isolate pull access and preserve Key Vault references and ownership', () => {
+    const server = 'example-abc123.azurecr.io';
+    const identity = `${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/pull`;
+    const registry = { acrLoginServer: server.toUpperCase(), acrPullIdentityId: identity };
+    const entries = pack({ ...options, ...registry });
+    const image = `${server}/team/web@sha256:${'1'.repeat(64)}`;
+    const privateWeb = structuredClone(web);
+    privateWeb.properties.containers.web.image = image;
+    const result = recipe(privateWeb, entries);
+    const [app] = result.predictedResources;
+    assert.equal(result.predictedResources.length, 1);
+    assert.deepEqual(result.outputs.result.resources, [aca.id]);
+    assert.deepEqual(app.properties.configuration.registries, [{ server, identity }]);
+    assert.deepEqual(app.properties.configuration.identitySettings, [{ identity, lifecycle: 'None' }]);
+    assert.deepEqual(app.properties.configuration.secrets, configuration.secrets);
+    assert.equal(app.properties.template.containers[0].image, image);
+    assert.deepEqual(Object.keys(app.identity.userAssignedIdentities).sort(), [reader.id, identity].sort());
+
+    const shared = pack({ ...options, ...registry, acrPullIdentityId: reader.id.toUpperCase() });
+    const same = recipe(privateWeb, shared).predictedResources[0];
+    assert.deepEqual(same.identity, aca.identity);
+    assert.deepEqual(same.properties.configuration.identitySettings, [{ identity: reader.id, lifecycle: 'None' }]);
+    const publicWeb = recipe(web, entries).predictedResources[0];
+    assert.deepEqual(publicWeb.identity, aca.identity);
+    assert.deepEqual(publicWeb.properties.configuration.registries, []);
+    const plain = structuredClone(bare);
+    plain.properties.containers.api.image = `${server}/team/api:v1`;
+    const pulled = recipe(plain, entries).predictedResources[0];
+    assert.deepEqual(Object.keys(pulled.identity.userAssignedIdentities), [identity]);
+    assert.deepEqual(pulled.properties.configuration.secrets, []);
+    for (const publicImage of [container.image, `${server}.example.invalid/api:v1`, `ghcr.io/${server}/api:v1`]) {
+      plain.properties.containers.api.image = publicImage;
+      const publicApp = recipe(plain, entries).predictedResources[0];
+      assert.deepEqual(publicApp.identity, { type: 'None' });
+      assert.deepEqual(publicApp.properties.configuration.registries, []);
+      assert.deepEqual(publicApp.properties.configuration.identitySettings, []);
+    }
+    assert.throws(() => pack({ ...options, acrLoginServer: server }), /together/);
+    assert.throws(() => pack({ ...options, acrPullIdentityId: identity }), /together/);
+    for (const invalid of [{ acrLoginServer: `https://${server}` }, { acrPullIdentityId: 'system' }]) {
+      const bad = pack({ ...options, ...registry, ...invalid });
+      assert.throws(() => recipe(privateWeb, bad), /ACR login server/);
+    }
+  });
+
   await t.test('grow a legacy vault without reassigning value, then rotate and reject key removal', () => {
     const data = { 'api.key': { value: randomUUID() }, token: { value: token } };
     const grow = computedValues => recipe({ ...secret, properties: { data, status: { computedValues } } });
@@ -391,7 +479,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.throws(() => recipe({ ...secret, properties: { ...secret.properties, kind: 'basicAuthentication' } }), /generic secret/);
   assert.throws(() => recipe({ ...disk, properties: { sizeInGib: 1, allowedAccessModes: 'ReadOnlyMany' } }), /only ReadWriteMany/);
   for (const [change, message] of [
-    [p => p.replicas = 2, /one always-running container/],
+    [p => p.restartPolicy = 'Never', /restartPolicy Always/],
     [p => p.containers.web.ports.http.protocol = 'UDP', /one HTTP port/],
     [p => p.containers.web.resources.requests.memoryInMib = 128, /matching CPU/],
     [p => p.containers.web.env.TOKEN.valueFrom.secretKeyRef.key = 'other', /matching connected secretKeyRef/],

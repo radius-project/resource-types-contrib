@@ -6,12 +6,62 @@ This Phase 1A prototype implements a subset of [radius-project/radius#13377](htt
 
 ## Scope
 
-- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource becomes a separate Container App with one public Linux image, one HTTP listener on a TCP port, one replica, optional command, arguments, environment variables and readiness and liveness probes. Use an ACA-compatible container name. Omit requests for 0.25 CPU and 512 MiB, or request matching multiples through 2 CPU and 4096 MiB (`'0.25'`, `'0.5'`, `'0.75'`, `'1'`, etc.). No limits, working directory, init containers, autoscaling, platform options or Dapr.
+- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource becomes a separate Container App with one Linux image, one HTTP listener on a TCP port, fixed or autoscaled replicas, optional command, arguments, environment variables and readiness and liveness probes. Use an ACA-compatible container name. Omit requests for 0.25 CPU and 512 MiB, or request matching multiples through 2 CPU and 4096 MiB (`'0.25'`, `'0.5'`, `'0.75'`, `'1'`, etc.). No limits, working directory, init containers, platform options or Dapr.
 - [Routes](modules/routes.bicep): one `Microsoft.App/managedEnvironments/httpRouteConfigs` per `Radius.Compute/routes` resource, with an HTTPS listener on port 443. The route owns only this child resource. Different rules can target different Container Apps.
 - [Secrets](modules/secrets.bicep): each generic Radius secret holds one or more nonempty string keys in its own vault. Its user-assigned identity has **Key Vault Secrets User** on that vault, not individual keys. ACA resolves versionless URLs. No base64, secret volumes or registry credentials.
 - [Persistent volumes](modules/persistentvolumes.bicep): each positive `sizeInGib` provisions one `ReadWriteMany` SMB share. A container can mount multiple shares. The storage account key goes directly to the environment storage binding. Other workloads in the same environment can reference that binding; use a trusted test environment.
 
 Declare dependencies in `connections`. A peer container supplies only `CONNECTION_<ALIAS>_HOSTS`, a JSON map of container names to provider-returned hosts. The frontend reads `web` from `CONNECTION_BACKEND_HOSTS`; it receives no backend environment, identity, token or mount. Match `secretKeyRef` by secret resource name and key, and `persistentVolume.resourceId` by connection source, not alias. `CONNECTION_<ALIAS>_<KEY>` references the secret and volume defaults expose the declared size and access mode. Explicit variables take precedence. Set `disableDefaultEnvVars: true` per connection to suppress generated variables.
+
+### Replicas and autoscaling
+
+The demo keeps one replica of each app. Without `autoScaling`, `replicas: 3` sets both the minimum and maximum to three. Fixed counts must be 1 to 1,000. With `autoScaling`, `replicas` is the floor (default 1) and `maxReplicas` is the ceiling (default 10, range 1 to 1,000). The floor cannot exceed the ceiling. Capacity and quotas still apply.
+
+For example, add these fields to the frontend's `properties` to [scale on CPU or memory](https://learn.microsoft.com/azure/container-apps/scale-app). The CPU target is 65% of the requested CPU. The memory target is 256 MiB expressed in bytes.
+
+```bicep
+replicas: 2
+autoScaling: {
+  maxReplicas: 8
+  metrics: [
+    { kind: 'cpu', target: { averageUtilization: 65 } }
+    { kind: 'memory', target: { averageValue: 268435456 } }
+  ]
+}
+```
+
+CPU and memory require at least one replica. Each accepts either `averageUtilization` (1 to 100 percent) or a positive integer `averageValue` (whole CPU cores or bytes of memory per replica). Use percentages for fractional CPU allocations. The recipe passes these to KEDA as `Utilization` or `AverageValue`.
+
+To let an idle frontend scale to zero and wake on an HTTP request, use this configuration **instead**. `httpConcurrency` maps a positive per-replica `averageValue` to ACA's native `concurrentRequests` setting. It does not change ingress visibility. The first request after idle can take longer.
+
+```bicep
+replicas: 0
+autoScaling: {
+  maxReplicas: 5
+  metrics: [
+    { kind: 'custom', customMetric: 'httpConcurrency', target: { averageValue: 20 } }
+  ]
+}
+```
+
+Provide at least one metric, at most one per kind, and exactly one target per metric. Only the HTTP rule alone permits zero replicas. Absolute `target.value`, other custom metrics and arbitrary KEDA configuration are not supported.
+
+### Private workload images
+
+The optional [managed identity pull](https://learn.microsoft.com/azure/container-apps/managed-identity-image-pull) uses one existing Azure Container Registry (ACR) and one existing user-assigned managed identity. This is separate from `recipeRepository`, which Radius uses to fetch the Bicep modules. The sample images remain public.
+
+Allow the ACA environment to reach ACR and enable ARM audience tokens on the registry. Grant the identity [pull access](https://learn.microsoft.com/azure/container-registry/container-registry-rbac-built-in-roles-overview): `AcrPull` for RBAC-only registries or `Container Registry Repository Reader` for ABAC-enabled registries, scoped to the needed repositories where possible. The Radius provisioning identity needs permission to assign the user-assigned identity to the Container App.
+
+Add both parameters to the **pack** deployment in [Publish and register](#publish-and-register). Use the registry's actual login server (including any DNS hash) and the identity's full ARM resource ID, not its client ID:
+
+```bash
+-p acrLoginServer=example-abc123.azurecr.io \
+-p acrPullIdentityId="/subscriptions/$SUBSCRIPTION/resourceGroups/identities/providers/Microsoft.ManagedIdentity/userAssignedIdentities/aca-pull"
+```
+
+Set the workload's `image` to a fully qualified reference such as `example-abc123.azurecr.io/team/frontend:v1`. Only an exact, case-insensitive match of the registry host selects the identity. This prototype accepts public Azure `*.azurecr.io` login servers without a scheme, port or path. Other hosts use anonymous pulls. Do not put credentials in the image, application or pack.
+
+The recipe combines the pull identity with any Key Vault identities and sets its [identity lifecycle](https://learn.microsoft.com/azure/container-apps/managed-identity#control-managed-identity-availability) to `None`. ACA can use it for pulls and Key Vault references, but container code cannot request its tokens. The recipe does not create, grant access to or delete the supplied registry or identity. Use a dedicated pull identity and grant only the access appropriate for all workloads using this pack.
 
 ### Multiple secrets and Azure Files mounts
 

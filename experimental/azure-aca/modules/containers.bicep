@@ -11,12 +11,17 @@ param acaLocation string
 @description('Full Radius Container ID selected for direct external ingress. Empty keeps every app internal.')
 param externalIngressContainerId string = ''
 
+@description('Optional ACR login server for workload images, without a scheme or repository path.')
+param acrLoginServer string = ''
+
+@description('Full ARM ID of an existing user-assigned identity with pull access to the workload registry.')
+param acrPullIdentityId string = ''
+
 var props = context.resource.properties
 var workloads = items(props.containers)
-var singleReplica = (props.?replicas ?? 1) == 1 && (props.?restartPolicy ?? 'Always') == 'Always' && props.?autoScaling == null
-var workload = length(workloads) == 1 && singleReplica && empty(props.?extensions ?? {}) && empty(props.?platformOptions ?? {})
+var workload = length(workloads) == 1 && (props.?restartPolicy ?? 'Always') == 'Always' && empty(props.?extensions ?? {}) && empty(props.?platformOptions ?? {})
   ? workloads[0]
-  : fail('ACA supports one always-running container and replica without scaling, extensions or platform options.')
+  : fail('ACA supports one container with restartPolicy Always and no extensions or platform options.')
 var container = workload.value
 var spec = container.?initContainer != true && container.?workingDir == null
   ? container
@@ -25,6 +30,45 @@ var ports = items(spec.?ports ?? {})
 var port = length(ports) == 1 && (ports[?0].?value.?protocol ?? 'TCP') == 'TCP'
   ? ports[0].value.containerPort
   : fail('ACA requires one HTTP port using TCP.')
+
+func resourceTarget(target object) object =>
+  (target.?averageUtilization ?? 0) >= 1 && (target.?averageUtilization ?? 0) <= 100
+    ? { type: 'Utilization', value: string(target.averageUtilization) }
+    : (target.?averageValue ?? 0) > 0
+      ? { type: 'AverageValue', value: string(target.averageValue) }
+      : fail('CPU and memory require averageUtilization from 1 to 100 or a positive averageValue.')
+
+func scaleRule(metric object) object =>
+  length(items(metric.?target ?? {})) != 1
+    ? fail('Specify exactly one scaling target per metric.')
+    : contains(['cpu', 'memory'], metric.kind) && metric.?customMetric == null ? {
+        name: metric.kind
+        custom: { type: metric.kind, metadata: resourceTarget(metric.target) }
+      }
+      : metric.kind == 'custom' && metric.?customMetric == 'httpConcurrency' && (metric.target.?averageValue ?? 0) > 0 ? {
+          name: 'http'
+          http: { metadata: { concurrentRequests: string(metric.target.averageValue) } }
+        }
+        : fail('Use cpu, memory or custom httpConcurrency with a positive averageValue.')
+
+var autoscaling = props.?autoScaling
+var replicas = props.?replicas ?? 1
+var ceiling = autoscaling == null ? replicas : (autoscaling.?maxReplicas ?? 10)
+var metrics = autoscaling.?metrics ?? []
+var kinds = map(metrics, metric => metric.kind)
+var rules = autoscaling == null ? []
+  : empty(metrics) || length(union(kinds, [])) != length(kinds)
+  ? fail('Specify at least one scaling metric and at most one of each kind.')
+  : replicas == 0 && kinds != ['custom']
+    ? fail('Only HTTP concurrency can scale to zero. CPU and memory need at least one replica.')
+    : map(metrics, metric => scaleRule(metric))
+var scale = replicas < 0 || ceiling < 1 || ceiling > 1000 || replicas > ceiling
+  ? fail('ACA requires 0 <= replicas <= maxReplicas and a maximum of 1 to 1000.')
+  : {
+      minReplicas: replicas
+      maxReplicas: ceiling
+      ...(autoscaling != null ? { rules: rules } : {})
+    }
 
 func bounded(field string, value int, low int, high int) int =>
   value >= low && value <= high ? value : fail('ACA probe ${field} must be between ${low} and ${high}.')
@@ -138,7 +182,23 @@ var appSecrets = map(filter(indices, i => contains(usedRefs, refs[i])), i => {
     : fail('A referenced key requires its Key Vault URL and managed identity.')
   identity: bindings[i].identity
 })
-var identities = union(map(appSecrets, secret => secret.identity), [])
+
+// Compare the registry component only. A repository path or lookalike DNS suffix must not select this identity.
+var server = toLower(acrLoginServer)
+var label = first(split(server, '.'))
+var invalidCharacters = filter(range(0, length(label)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789-', substring(label, i, 1)))
+var validLabel = length(label) >= 5 && length(label) <= 63 && !startsWith(label, '-') && !endsWith(label, '-') && empty(invalidCharacters)
+var validServer = validLabel && server == '${label}.azurecr.io'
+var identityParts = split(acrPullIdentityId, '/')
+var validIdentity = length(identityParts) == 9 && !empty(identityParts[?2] ?? '') && !empty(identityParts[?4] ?? '') && !empty(last(identityParts))
+  ? acrPullIdentityId =~ '/subscriptions/${identityParts[2]}/resourceGroups/${identityParts[4]}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${identityParts[8]}'
+  : false
+var pullFromAcr = empty(server) && empty(acrPullIdentityId) ? false
+  : validServer && validIdentity ? contains(spec.image, '/') && first(split(spec.image, '/')) =~ server
+  : fail('Provide an ACR login server and the full ARM ID of its user-assigned pull identity together.')
+var vaultIdentities = union(map(appSecrets, secret => secret.identity), [])
+var pullIdentity = filter(vaultIdentities, id => id =~ acrPullIdentityId)[?0] ?? acrPullIdentityId
+var identities = union(vaultIdentities, pullFromAcr ? [pullIdentity] : [])
 
 var diskEnv = flatten(map(filter(disks, disk => disk.defaults), disk => map(filter(items(disk.resource.properties), p =>
   contains(['sizeInGib', 'allowedAccessModes'], p.key) && p.value != null && !contains(envNames, toUpper('CONNECTION_${disk.alias}_${p.key}'))
@@ -213,6 +273,8 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       : fail('acaEnvironmentId must identify a managed environment in the Azure provider resource group.')
     configuration: {
       activeRevisionsMode: 'Single'
+      registries: pullFromAcr ? [{ server: server, identity: pullIdentity }] : []
+      identitySettings: contains(identities, pullIdentity) ? [{ identity: pullIdentity, lifecycle: 'None' }] : []
       ingress: {
         external: !empty(externalIngressContainerId) && externalIngressContainerId =~ context.resource.id
         allowInsecure: false
@@ -224,7 +286,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
         : fail('Ambiguous secret names or references.')
     }
     template: {
-      scale: { minReplicas: 1, maxReplicas: 1 }
+      scale: scale
       containers: [
         {
           name: toLower(workload.key)

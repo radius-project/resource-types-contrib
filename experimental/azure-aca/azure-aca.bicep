@@ -18,6 +18,12 @@ param allowHttpRoutes bool = false
 @description('For a standalone workload only, the full Radius Container ID to expose directly instead of using routes.')
 param externalIngressContainerId string = ''
 
+@description('Optional ACR login server for workload images, without a scheme or repository path.')
+param acrLoginServer string = ''
+
+@description('Full ARM ID of an existing user-assigned identity with pull access to the workload registry.')
+param acrPullIdentityId string = ''
+
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
   properties: {
@@ -28,6 +34,10 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         parameters: {
           acaEnvironmentId: acaEnvironmentId
           acaLocation: acaLocation
+          acrLoginServer: empty(acrLoginServer) == empty(acrPullIdentityId)
+            ? acrLoginServer
+            : fail('Supply acrLoginServer and acrPullIdentityId together.')
+          acrPullIdentityId: acrPullIdentityId
           externalIngressContainerId: allowHttpRoutes && !empty(externalIngressContainerId)
             ? fail('Choose HTTP routes or direct ingress, not both.')
             : externalIngressContainerId
