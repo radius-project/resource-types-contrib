@@ -90,10 +90,6 @@ skipped=0
 empty_packs=0
 
 skip_reason() {
-    if [[ "${RTC_MANAGED_CLUSTER_TESTS:-0}" == 1 && "$1" == Data/sqlServerDatabases ]]; then
-        echo "requires a separate operator-approved SQL Server license test"
-        return 0
-    fi
     case "$1" in
         Compute/containerImages)
             echo "requires a registry-backed test application; tracked by #398"

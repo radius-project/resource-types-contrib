@@ -6,7 +6,9 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/lib-recipe-packs.sh
 source "$script_dir/lib-recipe-packs.sh"
-export RTC_TEST_PLATFORM=kubernetes RTC_MANAGED_CLUSTER_TESTS=1
+# shellcheck source=.github/scripts/lib-sqlserver-eula.sh
+source "$script_dir/lib-sqlserver-eula.sh"
+export RTC_TEST_PLATFORM=kubernetes
 export RTC_RECIPE_REGISTRY=reciperegistry.radius-recipe-registry.svc.cluster.local:5000
 
 types="$(bash "$script_dir/managed-kubernetes-preflight.sh")"
@@ -35,6 +37,48 @@ cleanup() {
 }
 trap cleanup EXIT
 
+sqlserver_eula="$(rtc_read_sqlserver_eula)"
+if [[ "$sqlserver_eula" == Y ]] && grep -Fxq Data/sqlServerDatabases <<<"$types"; then
+    # This is the disposable, run-owned Environment, not a shared landing zone.
+    rad env show default --output json >"$tmp/environment.json"
+    jq -e '
+        select(.properties | type == "object") |
+        {location, tags, properties: (.properties | del(.provisioningState, .status))} |
+        .properties.recipeParameters["Radius.Data/sqlServerDatabases"].sqlServerAcceptEula = "Y" |
+        with_entries(select(.value != null))
+    ' "$tmp/environment.json" >"$tmp/consented-environment.json"
+    rad resource create Radius.Core/environments default -f "$tmp/consented-environment.json"
+fi
+
+# Register only selected missing types; all test apps need local extensions.
+registered="$(rad resource-type list)"
+while IFS= read -r type; do
+    [[ -n "$type" ]] || continue
+    if ! awk -v type="Radius.$type" '{for (i=1;i<=NF;i++) if ($i==type) found=1}
+        END {exit !found}' <<<"$registered"; then
+        bash "$script_dir/build-resource-type.sh" "$RTC_REPO_ROOT/$type"
+    else
+        rad bicep publish-extension -f "$RTC_REPO_ROOT/$type/${type##*/}.yaml" \
+            --target "$RTC_REPO_ROOT/$type/${type##*/}.yaml-extension.tgz"
+    fi
+done <<<"$types"
+bash "$script_dir/update-bicepconfig.sh"
+
+if [[ "${RTC_MANAGED_SOURCE_MODE:-checkout}" == published ]]; then
+    # Only extension schemas are built locally. Keep released Recipe sources.
+    failures=0
+    while IFS= read -r pack; do
+        template="$(rtc_recipe_pack_template "$pack")"
+        if ! { rad deploy "$template" --group default --environment default &&
+            bash "$script_dir/test-all-recipe-pack-entries.sh" kubernetes default default "$template"; }; then
+            echo "Error: released Kubernetes pack '$pack' failed." >&2
+            failures=$((failures + 1))
+        fi
+    done <<<"$packs"
+    [[ "$failures" == 0 ]]
+    exit
+fi
+
 kubectl create namespace radius-recipe-registry
 kubectl apply -n radius-recipe-registry -f "$RTC_REPO_ROOT/.github/build/recipe-registry.yaml"
 kubectl rollout status deployment/reciperegistry -n radius-recipe-registry --timeout=180s
@@ -51,22 +95,6 @@ for ((attempt=0; attempt<30; attempt++)); do
     sleep 2
 done
 [[ "$ready" == true ]] || { echo "Error: recipe registry is not ready." >&2; exit 1; }
-
-# Register and publish only types present in the checked-in Kubernetes packs.
-# Do not pull implementations from open integration PRs or test cloud-resource packs.
-registered="$(rad resource-type list)"
-while IFS= read -r type; do
-    [[ -n "$type" ]] || continue
-    if ! awk -v type="Radius.$type" '{for (i=1;i<=NF;i++) if ($i==type) found=1}
-        END {exit !found}' <<<"$registered"; then
-        bash "$script_dir/build-resource-type.sh" "$RTC_REPO_ROOT/$type"
-    else
-        # A local Bicep extension is still needed for the checkout's test apps.
-        rad bicep publish-extension -f "$RTC_REPO_ROOT/$type/${type##*/}.yaml" \
-            --target "$RTC_REPO_ROOT/$type/${type##*/}.yaml-extension.tgz"
-    fi
-done <<<"$types"
-bash "$script_dir/update-bicepconfig.sh"
 
 # Build the module server before deploying any checked-in Terraform pack.
 while IFS= read -r type; do
@@ -91,9 +119,11 @@ while IFS= read -r pack; do
 done <<<"$packs"
 
 terraform_pack="$tmp/managedterraform.bicep"
-# The generator now excludes SQL Server unless the operator accepts its EULA.
-# This lane never grants consent; the checked-in entry tests report its skip.
-terraform_types="$(sed '/^Data\/sqlServerDatabases$/d' <<<"$types")"
+# The generator intentionally omits SQL Server when recorded consent is absent.
+terraform_types="$types"
+if [[ "$sqlserver_eula" != Y ]]; then
+    terraform_types="$(sed '/^Data\/sqlServerDatabases$/d' <<<"$types")"
+fi
 RTC_RECIPE_PACK_TYPES="$terraform_types" RECIPE_PLATFORM_FILTER=kubernetes \
     bash "$script_dir/generate-recipe-pack.sh" "$RTC_REPO_ROOT" managedterraform "$terraform_pack"
 if ! { rad deploy "$terraform_pack" --group default --environment default &&

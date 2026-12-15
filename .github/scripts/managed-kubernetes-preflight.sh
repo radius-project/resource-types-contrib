@@ -6,6 +6,13 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/lib-recipe-packs.sh
 source "$script_dir/lib-recipe-packs.sh"
+# shellcheck source=.github/scripts/lib-sqlserver-eula.sh
+source "$script_dir/lib-sqlserver-eula.sh"
+rtc_read_sqlserver_eula >/dev/null
+source_mode="${RTC_MANAGED_SOURCE_MODE:-checkout}"
+[[ "$source_mode" == checkout || "$source_mode" == published ]] || {
+    echo "Error: managed source mode must be checkout or published." >&2; exit 1;
+}
 
 packs="$(rtc_recipe_packs_for_platform_group kubernetes)"
 [[ -n "$packs" ]] || { echo "Error: no Kubernetes packs found." >&2; exit 1; }
@@ -24,11 +31,11 @@ while IFS= read -r type; do
     if [[ -d "$type_root/recipes/kubernetes/bicep" ]]; then
         bicep_files="$(find "$type_root/recipes/kubernetes/bicep" -maxdepth 1 -type f -name '*.bicep')"
     fi
-    if [[ -z "$bicep_files" || "$bicep_files" == *$'\n'* ]]; then
+    if [[ "$source_mode" == checkout && ( -z "$bicep_files" || "$bicep_files" == *$'\n'* ) ]]; then
         echo "Error: expected one Kubernetes Bicep recipe for $type." >&2
         failures=$((failures + 1))
     fi
-    if [[ ! -f "$type_root/recipes/kubernetes/terraform/main.tf" ]]; then
+    if [[ "$source_mode" == checkout && ! -f "$type_root/recipes/kubernetes/terraform/main.tf" ]]; then
         echo "Error: missing Kubernetes Terraform backend for $type." >&2
         failures=$((failures + 1))
     fi

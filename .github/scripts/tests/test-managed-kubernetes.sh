@@ -17,6 +17,7 @@ export AZURE_SUBSCRIPTION_ID=test-subscription AWS_ACCOUNT_ID=123456789012
 export PATH="$tmp/bin:$PATH"
 owner="$GITHUB_REPOSITORY/123/2"
 export MOCK_OWNER="$owner" MOCK_EXISTS=false MOCK_CLUSTER_MISSING=true
+export RTC_SQLSERVER_ACCEPT_EULA=""
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 reset_calls() { : >"$CALL_LOG"; : >"$GITHUB_OUTPUT"; : >"$GITHUB_ENV"; }
@@ -243,6 +244,11 @@ cat >"$tmp/bin/rad" <<'EOF'
 echo "rad $*" >>"$CALL_LOG"
 if [[ "$1 $2" == 'resource-type list' ]]; then
     echo 'Radius.Data/widgets'
+elif [[ "$1 $2" == 'env show' ]]; then
+    echo '{"location":"global","tags":{"keep":"tag"},"properties":{"providers":{"kubernetes":{"namespace":"radius-recipe-validation"}},"recipePacks":[{"name":"existing"}],"recipeParameters":{"Radius.Data/widgets":{"keep":"value"}}}}'
+elif [[ "$1 $2" == 'resource create' ]]; then
+    [[ "$3 $4 $5" == 'Radius.Core/environments default -f' ]] || exit 1
+    cp "$6" "$RUNNER_TEMP/consented-environment.json"
 elif [[ "$1" == deploy ]]; then
     cp "$2" "$RUNNER_TEMP/captured-$(basename "$2")"
 fi
@@ -273,6 +279,7 @@ reset_calls
 grep -q 'entry Data/widgets kind=bicep' "$CALL_LOG" || fail "checked-in Bicep pack was not tested"
 grep -q 'entry Data/widgets kind=terraform' "$CALL_LOG" || fail "Terraform equivalent was not tested"
 ! grep -q '^entry Data/sqlServerDatabases' "$CALL_LOG" || fail "SQL license terms were silently accepted"
+! grep -q '^rad resource create' "$CALL_LOG" || fail "Environment consent was written without approval"
 ! grep -q '^entry Compute/containerImages' "$CALL_LOG" || fail "containerImages exclusion was bypassed"
 ! grep -q 'build-resource-type.*Data/widgets' "$CALL_LOG" || fail "registered resource type was rebuilt"
 grep -q 'rad bicep publish-extension.*Data/widgets/widgets.yaml' "$CALL_LOG" ||
@@ -290,37 +297,161 @@ if (
 fi
 grep -q 'entry Data/widgets kind=terraform' "$CALL_LOG" || fail "Bicep failure prevented Terraform coverage"
 
+for consent in N invalid Y; do
+    reset_calls
+    if (
+        cd "$fixture"
+        RTC_REPO_ROOT="$fixture" RTC_SQLSERVER_ACCEPT_EULA="$consent" \
+            bash "$tmp/scripts/test-managed-kubernetes-packs.sh"
+    ) >"$tmp/pack-output" 2>&1; then
+        [[ "$consent" != invalid ]] || fail "invalid EULA value was accepted"
+    else
+        [[ "$consent" == invalid ]] || { cat "$tmp/pack-output"; fail "consent $consent failed"; }
+    fi
+    if [[ "$consent" == invalid ]]; then
+        [[ ! -s "$CALL_LOG" ]] || fail "invalid EULA value mutated the cluster"
+    elif [[ "$consent" == Y ]]; then
+        grep -q '^entry Data/sqlServerDatabases kind=bicep' "$CALL_LOG" || fail "consented Bicep SQL test was skipped"
+        grep -q '^entry Data/sqlServerDatabases kind=terraform' "$CALL_LOG" || fail "consented Terraform SQL test was skipped"
+        grep -q "sqlServerAcceptEula: 'Y'" "$tmp/captured-managedterraform.bicep" || fail "generated SQL pack lost consent"
+        jq -e '.location == "global" and .tags.keep == "tag" and (.properties |
+            .recipeParameters["Radius.Data/sqlServerDatabases"].sqlServerAcceptEula == "Y" and
+            .recipeParameters["Radius.Data/widgets"].keep == "value" and
+            .providers.kubernetes.namespace == "radius-recipe-validation" and
+            .recipePacks[0].name == "existing")' "$tmp/consented-environment.json" >/dev/null ||
+            fail "consent replaced unrelated Environment configuration"
+    else
+        ! grep -q '^entry Data/sqlServerDatabases' "$CALL_LOG" || fail "N supplied SQL consent"
+        ! grep -q '^rad resource create' "$CALL_LOG" || fail "N changed the Environment consent"
+    fi
+done
+
+reset_calls
+mv "$fixture/Data/widgets/recipes" "$tmp/released-recipes"
+(
+    cd "$fixture"
+    RTC_REPO_ROOT="$fixture" RTC_MANAGED_SOURCE_MODE=published RTC_SQLSERVER_ACCEPT_EULA=Y \
+        bash "$tmp/scripts/test-managed-kubernetes-packs.sh"
+) >"$tmp/pack-output" 2>&1 || { cat "$tmp/pack-output"; fail "released pack testing failed"; }
+! grep -Eq 'build-(bicep|terraform)-recipe|kubectl create namespace radius-recipe-registry|managedterraform' "$CALL_LOG" ||
+    fail "release validation rebuilt or replaced published recipes"
+grep -q 'entry Data/widgets kind=bicep' "$CALL_LOG" || fail "released pack entries were not exercised"
+grep -q 'ghcr.io/radius-project/kube-recipes/widgets:latest' "$tmp/captured-default.bicep" ||
+    fail "release validation changed the authored published source"
+
 python3 - "$root" <<'PY'
 from pathlib import Path
+import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
+import tempfile
 
 root = Path(sys.argv[1])
 workflow = (root / ".github/workflows/managed-kubernetes-recipe-pack-tests.yaml").read_text()
 reuse = (root / ".github/workflows/test-managed-kubernetes-recipes.yaml").read_text()
-assert "  workflow_dispatch:" in workflow
-assert "  schedule:" not in workflow and "  pull_request" not in workflow
+assert "  pull_request_target:" in workflow
+assert "  merge_group:" in workflow
 assert "matrix:" not in workflow + reuse
 assert "environment: ${{ inputs.provider == 'aks' && 'azure' || 'aws' }}" in reuse
 assert "needs: approval" in reuse
 assert "needs: preflight" in reuse
-preflight = reuse.split("  preflight:", 1)[1].split("\n  approval:", 1)[0]
+preflight = reuse.split("  preflight:", 1)[1].split("\n  test:", 1)[0]
 assert "run: bash .github/scripts/managed-kubernetes-preflight.sh" in preflight
 assert "id-token:" not in preflight and "secrets." not in preflight
 assert "always() && steps.cluster.outputs.cleanup == 'true'" in reuse
 assert "persist-credentials: false" in reuse
-approval = reuse.split("      - name: Require explicit cloud test enablement", 1)[1].split("\n  test:", 1)[0]
-script = textwrap.dedent(approval.split("        run: |\n", 1)[1])
-for provider, aks, eks, allowed in [
-    ("aks", "", "true", False), ("eks", "true", "", False),
-    ("aks", "false", "true", False), ("eks", "true", "false", False),
-    ("aks", "true", "", True), ("eks", "", "true", True),
+config = preflight.split("      - name: Check provider configuration before cloud login", 1)[1]
+script = textwrap.dedent(config.split("        run: |\n", 1)[1])
+for provider, aks, eks, account, allowed in [
+    ("aks", "", "us-west-2", "", False), ("eks", "westus3", "", "123456789012", False),
+    ("eks", "", "us-west-2", "", False), ("other", "westus3", "us-west-2", "123456789012", False),
+    ("aks", "westus3", "", "", True), ("eks", "", "us-west-2", "123456789012", True),
 ]:
     result = subprocess.run(["bash", "-c", script],
-        env={**os.environ, "PROVIDER": provider, "AKS_ENABLED": aks, "EKS_ENABLED": eks},
+        env={**os.environ, "PROVIDER": provider, "AKS_REGION": aks, "EKS_REGION": eks,
+            "ACCOUNT": account, "INVALID_MODE": "false"},
         capture_output=True)
-    assert (result.returncode == 0) == allowed, (provider, aks, eks, result.stderr)
+    assert (result.returncode == 0) == allowed, (provider, aks, eks, account, result.stderr)
+
+# Exercise the actual fail-closed gate expression for each event and outcome.
+gate = preflight.split("    if: >-\n", 1)[1].split("    name:", 1)[0].strip()
+repo = "radius-project/resource-types-contrib"
+for event, head, approval, cancelled, allowed in [
+    ("schedule", "", "skipped", False, True),
+    ("workflow_dispatch", "", "skipped", False, True),
+    ("merge_group", "", "skipped", False, True),
+    ("pull_request_target", repo, "skipped", False, True),
+    ("pull_request_target", "fork/repo", "skipped", False, False),
+    ("pull_request_target", "fork/repo", "success", False, True),
+    ("pull_request_target", "fork/repo", "failure", False, False),
+    ("pull_request_target", "fork/repo", "cancelled", False, False),
+    ("pull_request_target", repo, "success", True, False),
+]:
+    context = {
+        "github.repository": repo, "github.event_name": event,
+        "github.event.pull_request.head.repo.full_name": head,
+        "needs.approval.result": approval,
+    }
+    expression = re.sub(r"(?:github|needs)\.[A-Za-z0-9_.]+",
+        lambda match: repr(context[match[0]]), gate)
+    expression = expression.replace("!cancelled()", str(not cancelled))
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    assert eval(" ".join(expression.split()), {"__builtins__": {}}) == allowed, (event, head, approval)
+
+nightly = (root / ".github/workflows/nightly-recipe-pack-tests.yaml").read_text()
+release = (root / ".github/workflows/release-candidate-recipe-pack-tests.yaml").read_text()
+recovery = (root / ".github/workflows/cleanup-managed-kubernetes.yaml").read_text()
+for caller in (workflow, nightly, release, recovery):
+    assert caller.count("uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml") == 2
+    assert "provider: aks" in caller and "provider: eks" in caller
+assert "release: true" in release and "version: ${{ inputs.version }}" in release
+assert "schedule:" in nightly and "schedule:" in recovery
+assert "cleanup-only: true" in recovery
+assert "cancel-in-progress: false" in reuse
+assert "ref: ${{ github.event.pull_request.head.sha || github.sha }}" in reuse
+assert reuse.index("Reject stale pull request") < reuse.index("- name: Azure Login")
+assert reuse.index("Select released sources\n") < reuse.index("- name: Install Radius CLI")
+assert "RTC_SQLSERVER_ACCEPT_EULA: ${{ vars.RTC_SQLSERVER_ACCEPT_EULA }}" in reuse
+assert "RTC_AKS_TESTS_ENABLED" not in reuse and "RTC_EKS_TESTS_ENABLED" not in reuse
+
+stale_step = reuse.split("      - name: Reject stale pull request", 1)[1].split("\n      - name:", 1)[0]
+stale_script = textwrap.dedent(stale_step.split("        run: |\n", 1)[1])
+with tempfile.TemporaryDirectory() as directory:
+    directory = Path(directory)
+    gh = directory / "gh"
+    gh.write_text('#!/bin/bash\ncat "$PR_JSON"\n')
+    gh.chmod(0o755)
+    record = directory / "pr.json"
+    for state, sha, allowed in [("open", "approved", True), ("open", "new", False), ("closed", "approved", False)]:
+        record.write_text(json.dumps({"state": state, "head": {"sha": sha}}))
+        result = subprocess.run(["bash", "-c", stale_script],
+            env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "PR_JSON": str(record),
+                "PR": "123", "EXPECTED_SHA": "approved"},
+            capture_output=True)
+        assert (result.returncode == 0) == allowed, (state, sha)
+
+release_ref = preflight.split("      - name: Require main for published release validation", 1)[1].split("\n      - name:", 1)[0]
+script = textwrap.dedent(release_ref.split("        run: |\n", 1)[1])
+for ref, allowed in [("refs/heads/main", True), ("refs/heads/feature", False)]:
+    result = subprocess.run(["bash", "-c", script], env={**os.environ, "GITHUB_REF": ref}, capture_output=True)
+    assert (result.returncode == 0) == allowed
+
+aggregate = workflow.split("      - name: Require both providers for relevant changes", 1)[1]
+script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1])
+for relevant, aks, eks, paths, allowed in [
+    ("false", "skipped", "skipped", "success", True),
+    ("true", "success", "success", "success", True),
+    ("true", "success", "failure", "success", False),
+    ("true", "skipped", "success", "success", False),
+    ("true", "success", "cancelled", "success", False),
+    ("", "skipped", "skipped", "failure", False),
+]:
+    result = subprocess.run(["bash", "-c", script],
+        env={**os.environ, "RELEVANT": relevant, "AKS": aks, "EKS": eks, "PATHS": paths},
+        capture_output=True)
+    assert (result.returncode == 0) == allowed, (relevant, aks, eks, paths)
 PY
 echo "Managed Kubernetes ownership and workflow tests passed"

@@ -11,50 +11,108 @@ on:
       version:
         required: true
         type: string
+      release:
+        description: Use published sources pinned by the requested Radius release
+        type: boolean
+        default: false
+      cleanup-only:
+        description: Recover expired completed runs without provisioning
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
+  approval:
+    name: Approve external code for ${{ inputs.provider }}
+    if: >-
+      github.repository == 'radius-project/resource-types-contrib' &&
+      github.event_name == 'pull_request_target' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ inputs.provider == 'aks' && 'azure' || 'aws' }}
+    permissions: {}
+    steps:
+      - name: Identify the exact approved revision
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          echo "Review all code at $HEAD_REPO@$HEAD_SHA before approval."
+          echo "Approval grants this revision access to the disposable test cloud account."
+
   preflight:
+    needs: approval
+    if: >-
+      !cancelled() &&
+      github.repository == 'radius-project/resource-types-contrib' &&
+      (needs.approval.result == 'success' ||
+       (needs.approval.result == 'skipped' &&
+        (github.event_name != 'pull_request_target' ||
+         github.event.pull_request.head.repo.full_name == github.repository)))
     name: Check Kubernetes pack prerequisites offline
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      RTC_SQLSERVER_ACCEPT_EULA: ${{ vars.RTC_SQLSERVER_ACCEPT_EULA }}
+      RTC_MANAGED_SOURCE_MODE: ${{ inputs.release && 'published' || 'checkout' }}
     steps:
+      - name: Require main for published release validation
+        if: inputs.release
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || {
+            echo "::error::Run release validation from main, with a released Radius version."
+            exit 1
+          }
       - name: Checkout selected ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          allow-unsafe-pr-checkout: true
+      - name: Select released sources and verify publication before cloud costs
+        if: inputs.release
+        env:
+          RADIUS_VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/prepare-managed-kubernetes-release.sh
       - name: Check selected Bicep and Terraform backends
+        if: ${{ !inputs.cleanup-only }}
         run: bash .github/scripts/managed-kubernetes-preflight.sh
-
-  approval:
-    needs: preflight
-    name: Approve ${{ inputs.provider }} cluster costs
-    runs-on: ubuntu-24.04
-    environment: ${{ inputs.provider == 'aks' && 'azure' || 'aws' }}
-    steps:
-      - name: Require explicit cloud test enablement
+      - name: Check provider configuration before cloud login
         env:
           PROVIDER: ${{ inputs.provider }}
-          AKS_ENABLED: ${{ vars.RTC_AKS_TESTS_ENABLED }}
-          EKS_ENABLED: ${{ vars.RTC_EKS_TESTS_ENABLED }}
+          AKS_REGION: ${{ vars.RTC_AKS_TEST_REGION }}
+          EKS_REGION: ${{ vars.RTC_EKS_TEST_REGION }}
+          ACCOUNT: ${{ vars.AWS_ACCOUNT_ID }}
+          INVALID_MODE: ${{ inputs.release && inputs.cleanup-only }}
         run: |
           set -euo pipefail
           [[ "$PROVIDER" == aks || "$PROVIDER" == eks ]]
-          if [[ "$PROVIDER" == aks ]]; then enabled="$AKS_ENABLED"; else enabled="$EKS_ENABLED"; fi
-          [[ "$enabled" == true ]] || {
-            echo "::error::Enable this provider's managed cluster tests only after configuring cloud trust, reviewers, and budget."
+          if [[ "$PROVIDER" == aks ]]; then region="$AKS_REGION"; else region="$EKS_REGION"; fi
+          [[ "$region" =~ ^[a-z][a-z0-9-]+$ ]] || {
+            echo "::error::Configure the managed provider region before cloud tests can run."
             exit 1
           }
+          [[ "$PROVIDER" != eks || "$ACCOUNT" =~ ^[0-9]{12}$ ]]
+          [[ "$INVALID_MODE" != true ]]
 
   test:
-    needs: approval
+    needs: preflight
+    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    concurrency:
+      group: managed-kubernetes-${{ inputs.provider }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       id-token: write
+      pull-requests: read
+      actions: read
     env:
       PROVIDER: ${{ inputs.provider }}
       RAD_VERSION: ${{ inputs.version }}
@@ -65,11 +123,33 @@ jobs:
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       RTC_TEST_PLATFORM: kubernetes
       RTC_TEST_DIAGNOSTICS_DIR: test-diagnostics
+      RTC_SQLSERVER_ACCEPT_EULA: ${{ vars.RTC_SQLSERVER_ACCEPT_EULA }}
+      RTC_MANAGED_SOURCE_MODE: ${{ inputs.release && 'published' || 'checkout' }}
     steps:
       - name: Checkout approved ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          allow-unsafe-pr-checkout: true
+
+      - name: Reject stale pull request approval before cloud login
+        if: github.event_name == 'pull_request_target'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          current="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
+          jq -e --arg sha "$EXPECTED_SHA" '.state == "open" and .head.sha == $sha' <<<"$current"
+
+      - name: Select released sources
+        id: release
+        if: inputs.release
+        env:
+          RADIUS_VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/prepare-managed-kubernetes-release.sh
 
       - name: Check provider configuration
         run: |
@@ -93,6 +173,9 @@ jobs:
           version: "1.2.0"
 
       - name: Install Radius CLI
+        if: ${{ !inputs.cleanup-only }}
+        env:
+          RAD_VERSION: ${{ steps.release.outputs.radius_version || inputs.version }}
         run: make install-radius-cli
 
       # As in validate-azure-recipes, the separate approval job preserves the
@@ -140,12 +223,21 @@ jobs:
 
       - name: Create owned managed cluster and Radius environment
         id: cluster
+        if: ${{ !inputs.cleanup-only }}
         timeout-minutes: 60
         run: bash .github/scripts/managed-kubernetes-cluster.sh create "$PROVIDER"
 
-      - name: Test checked-in packs and Terraform equivalents
+      - name: Test selected Kubernetes pack sources
+        if: ${{ !inputs.cleanup-only }}
         timeout-minutes: 150
         run: bash .github/scripts/test-managed-kubernetes-packs.sh
+
+      - name: Recover expired completed runs
+        if: inputs.cleanup-only
+        timeout-minutes: 65
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/cleanup-expired-managed-kubernetes.sh "$PROVIDER"
 
       - name: Collect failure diagnostics
         if: ${{ failure() && steps.cluster.outputs.cleanup == 'true' }}
@@ -167,3 +259,14 @@ jobs:
         if: ${{ always() && steps.cluster.outputs.cleanup == 'true' }}
         timeout-minutes: 60
         run: bash .github/scripts/managed-kubernetes-cluster.sh delete "$PROVIDER"
+
+      - name: Report deployment and cleanup result
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          {
+            echo "### Managed $PROVIDER: $RESULT"
+            echo "Source mode: $RTC_MANAGED_SOURCE_MODE. SQL consent: ${RTC_SQLSERVER_ACCEPT_EULA:-unset}."
+            echo "Inspect step results for setup, per-entry backend tests, and cleanup failures."
+          } >>"$GITHUB_STEP_SUMMARY"
