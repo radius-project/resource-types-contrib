@@ -266,7 +266,7 @@ resource instance 'AWS.RDS/DBInstance@default' = {
 
 resource rdsCa 'core/Secret@v1' = {
   metadata: {
-    name: rdsCaSecretName(context.resource.name)
+    name: rdsCaSecretName(context.resource.name, 'postgresql')
     namespace: namespace
   }
   type: 'Opaque'

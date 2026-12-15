@@ -4,6 +4,6 @@
 // Region in a Kubernetes Secret, so apps can verify the server certificate.
 
 @export()
-@description('Name of the Kubernetes Secret that holds the Amazon RDS CA bundle for a resource. The base name is the DocumentDB Recipe\'s credentials Secret default: the resource name when it is lowercase and at most 43 characters, else its first 29 characters in lowercase and a hash.')
-func rdsCaSecretName(resourceName string) string =>
-  '${length(resourceName) <= 43 && resourceName == toLower(resourceName) ? resourceName : '${toLower(take(resourceName, 29))}-${uniqueString(resourceName)}'}-rds-ca'
+@description('Name of the Kubernetes Secret that holds the Amazon RDS CA bundle for a resource: <base>-<engine>-rds-ca. The base is the DocumentDB Recipe\'s credentials Secret default: the resource name when it is lowercase and at most 43 characters, else its first 29 characters in lowercase and a hash. The engine keeps resources of different types with the same name apart.')
+func rdsCaSecretName(resourceName string, engine ('mysql' | 'postgresql' | 'sqlserver' | 'mongodb')) string =>
+  '${length(resourceName) <= 43 && resourceName == toLower(resourceName) ? resourceName : '${toLower(take(resourceName, 29))}-${uniqueString(resourceName)}'}-${engine}-rds-ca'

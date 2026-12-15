@@ -178,12 +178,12 @@ name_80="$(aws_name cluster-a ns-a "$ID" 8.0)"
 # namespace. Radius deletes it with the app, and creates it after the DB
 # instance, so a deploy that fails earlier leaves no Secret.
 resources="$(aws_resources cluster-a ns-a "$ID" 8.4)" || exit 1
-rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-rds-ca ns-a us-east-2 || exit 1
-rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" ns-a db-rds-ca || exit 1
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-mysql-rds-ca ns-a us-east-2 || exit 1
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" ns-a db-mysql-rds-ca || exit 1
 jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$AWS_TEMPLATE" >/dev/null ||
     { echo "AWS MySQL Recipe CA Secret must depend on the DB instance" >&2; exit 1; }
 resources="$(REGION=ap-southeast-6 aws_resources cluster-a ns-a "$ID" 8.4)" || exit 1
-rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-rds-ca ns-a ap-southeast-6 || exit 1
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-mysql-rds-ca ns-a ap-southeast-6 || exit 1
 
 # A Region without a bundle fails before any AWS resource. Without a Region,
 # the Recipe leaves the error to the AWS resources.

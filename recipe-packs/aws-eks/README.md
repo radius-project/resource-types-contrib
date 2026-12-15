@@ -52,7 +52,7 @@ Amazon RDS and Amazon DocumentDB server certificates chain to an Amazon RDS root
 
 So the `mySqlDatabases`, `postgreSqlDatabases`, `sqlServerDatabases`, and `mongoDatabases` Recipes each create a Kubernetes Secret with the CA bundle for the Environment's AWS Region:
 
-- **Name:** `<name>-rds-ca`. `<name>` is the resource name when it is lowercase and at most 43 characters. Otherwise, it is the first 29 characters of the resource name in lowercase, a hyphen, and a hash of the resource name (Bicep `uniqueString`). This is the same base as the MongoDB Recipe's [credentials Secret](#documentdb-credentials). For example, a resource named `db` gets `db-rds-ca`.
+- **Name:** `<name>-<engine>-rds-ca`, where `<engine>` is `mysql`, `postgresql`, `sqlserver`, or `mongodb`. `<name>` is the resource name when it is lowercase and at most 43 characters. Otherwise, it is the first 29 characters of the resource name in lowercase, a hyphen, and a hash of the resource name (Bicep `uniqueString`). This is the same base as the MongoDB Recipe's [credentials Secret](#documentdb-credentials). For example, a `postgreSqlDatabases` resource named `db` gets `db-postgresql-rds-ca`. The longest name has 61 characters.
 - **Namespace:** the Environment's Kubernetes namespace, where the app's containers run.
 - **Contents:** an `Opaque` Secret with one key, `ca.pem`: the [regional bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html#UsingWithRDS.SSL.CertificatesAllRegions) from `https://truststore.pki.rds.amazonaws.com/<region>/<region>-bundle.pem`, with the Region's RSA2048, RSA4096, and ECC384 root CAs.
 
@@ -92,7 +92,7 @@ A security group per database, allowing only port 3306 from the cluster, would b
 
 ### Transport policy
 
-The Recipe maps the resource's `tls` property to the parameter group's `require_secure_transport` (`required` sets `1`, `optional` sets `0`). The instance is not publicly accessible. RDS server certificates are issued by the Amazon RDS certificate authority, so clients that verify the server certificate need the CA bundle in the `<name>-rds-ca` Secret, as described in [Amazon RDS CA bundle](#amazon-rds-ca-bundle).
+The Recipe maps the resource's `tls` property to the parameter group's `require_secure_transport` (`required` sets `1`, `optional` sets `0`). The instance is not publicly accessible. RDS server certificates are issued by the Amazon RDS certificate authority, so clients that verify the server certificate need the CA bundle in the `<name>-mysql-rds-ca` Secret, as described in [Amazon RDS CA bundle](#amazon-rds-ca-bundle).
 
 ### Requirements and limitations
 
@@ -184,7 +184,7 @@ Don't put the password in Recipe Pack or Environment parameters, which anyone wh
 
 The cluster joins the EKS cluster security group, the same way as the MySQL instance, and DocumentDB listens on TCP 27017. Pods need to reach that port, as described in [Network access](#network-access) for 3306.
 
-DocumentDB requires TLS, and its server certificates come from the Amazon RDS certificate authority, which isn't in the default trust stores of operating systems or MongoDB drivers. `connectionString` turns on TLS (`tls=true`) but can't name a CA file, because the path depends on the app's image. Without the CA, the connection fails with a certificate error. Mount `ca.pem` from the `<name>-rds-ca` Secret, described in [Amazon RDS CA bundle](#amazon-rds-ca-bundle), and pass it to the driver, for example `tlsCAFile=<path>` as a client option, or for Node.js set `NODE_EXTRA_CA_CERTS=<path>`.
+DocumentDB requires TLS, and its server certificates come from the Amazon RDS certificate authority, which isn't in the default trust stores of operating systems or MongoDB drivers. `connectionString` turns on TLS (`tls=true`) but can't name a CA file, because the path depends on the app's image. Without the CA, the connection fails with a certificate error. Mount `ca.pem` from the `<name>-mongodb-rds-ca` Secret, described in [Amazon RDS CA bundle](#amazon-rds-ca-bundle), and pass it to the driver, for example `tlsCAFile=<path>` as a client option, or for Node.js set `NODE_EXTRA_CA_CERTS=<path>`.
 
 The connection string also sets what DocumentDB needs: `replicaSet=rs0`, `readPreference=secondaryPreferred`, `retryWrites=false`, because DocumentDB doesn't support retryable writes, and `authSource=admin`.
 
@@ -245,7 +245,7 @@ The DB instance joins the EKS cluster security group, like MySQL, and RDS listen
 
 ### PostgreSQL settings
 
-- `tls` maps to `rds.force_ssl` in the parameter group: `required` sets `1`, and `optional` sets `0`. Clients that verify the server certificate need the CA bundle in the `<name>-rds-ca` Secret, as described in [Amazon RDS CA bundle](#amazon-rds-ca-bundle). `sslmode=require` doesn't verify it, and `verify-full` does.
+- `tls` maps to `rds.force_ssl` in the parameter group: `required` sets `1`, and `optional` sets `0`. Clients that verify the server certificate need the CA bundle in the `<name>-postgresql-rds-ca` Secret, as described in [Amazon RDS CA bundle](#amazon-rds-ca-bundle). `sslmode=require` doesn't verify it, and `verify-full` does.
 - `serverSettings` go to the parameter group as they are. The Recipe ignores `rds.force_ssl` and `port` there, without regard to case, as the Azure Recipe ignores its TLS and port settings. A name or value RDS doesn't accept fails the deploy when RDS creates or updates the parameter group, which can be after the subnet group exists. RDS applies a static parameter, such as `shared_preload_libraries`, only when the DB instance restarts, and the Recipe doesn't restart it. A new DB instance starts with every setting.
 - `extensions` changes nothing in AWS. RDS lets the administrator create the [extensions it supports](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html), so the application creates each one in its database, as on Azure. An extension that must be preloaded, such as `pg_cron`, also needs `shared_preload_libraries` in `serverSettings` when the DB instance is created. That value replaces the RDS default, so keep `pg_stat_statements` in it.
 - `initSql` isn't supported. A nonempty value fails the deploy before the Recipe creates any AWS resource. Run the SQL from the application.
@@ -326,7 +326,7 @@ The DB instance joins the EKS cluster security group, like MySQL, and RDS listen
 
 ### SQL Server transport
 
-The parameter group sets `rds.force_ssl` to `1`, so RDS accepts only encrypted connections, like Azure SQL Database. RDS server certificates are issued by the Amazon RDS certificate authority, which clients don't trust by default. Clients that verify the server certificate, which recent SQL Server drivers do by default, need the CA bundle in the `<name>-rds-ca` Secret, as described in [Amazon RDS CA bundle](#amazon-rds-ca-bundle).
+The parameter group sets `rds.force_ssl` to `1`, so RDS accepts only encrypted connections, like Azure SQL Database. RDS server certificates are issued by the Amazon RDS certificate authority, which clients don't trust by default. Clients that verify the server certificate, which recent SQL Server drivers do by default, need the CA bundle in the `<name>-sqlserver-rds-ca` Secret, as described in [Amazon RDS CA bundle](#amazon-rds-ca-bundle).
 
 ### SQL Server requirements and limitations
 

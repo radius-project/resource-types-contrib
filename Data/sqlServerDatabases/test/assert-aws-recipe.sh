@@ -190,7 +190,7 @@ fi
 # endpoint that RDS returns.
 jq -e --arg name "$name" --arg pod "$pod_name" '
   .result.properties |
-  .resources == ["/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/\($name)-admin", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Pod/\($pod)", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/db-rds-ca"] and
+  .resources == ["/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/\($name)-admin", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Pod/\($pod)", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/db-sqlserver-rds-ca"] and
   .values.port == 1433 and .values.database == "appdb" and
   (.values.host | contains("reference(\u0027instance\u0027).properties.Endpoint.Address"))
 ' <<<"$out" >/dev/null || fail "unexpected result: $(jq -c .result <<<"$out")"
@@ -198,11 +198,11 @@ jq -e --arg name "$name" --arg pod "$pod_name" '
 # The Amazon RDS CA Secret for the Environment's Region, in the app's
 # namespace. Radius deletes it with the app, and creates it after the DB
 # instance, so a deploy that fails earlier leaves no Secret.
-rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c .rdsCa <<<"$out")" db-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
-rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" ns-a db-rds-ca || fail "unexpected result"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c .rdsCa <<<"$out")" db-sqlserver-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" ns-a db-sqlserver-rds-ca || fail "unexpected result"
 jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the DB instance"
 out_region="$(REGION=sa-west-1 resources "$VALID")"
-rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c .rdsCa <<<"$out_region")" db-rds-ca ns-a sa-west-1 || fail "the CA Secret must follow the Region"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c .rdsCa <<<"$out_region")" db-sqlserver-rds-ca ns-a sa-west-1 || fail "the CA Secret must follow the Region"
 
 # A Region without a bundle fails before any AWS resource. Without a Region,
 # the Recipe leaves the error to the AWS resources.

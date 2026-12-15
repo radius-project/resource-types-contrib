@@ -57,7 +57,7 @@ types:
       `fullyQualifiedDomainName` output; AWS Terraform would map an RDS endpoint;
       Kubernetes would map a Service DNS name.
 
-      On AWS, with the aws-eks Recipe Pack, the server certificate chains to the Amazon RDS root certificate authority for the Region, which isn't in default trust stores. The Recipe creates a Kubernetes Secret named `<name>-rds-ca` in the application's namespace, with one key, `ca.pem`, that holds the CA bundle. `<name>` is the resource name when it is lowercase and at most 43 characters; otherwise it is the first 29 characters in lowercase, a hyphen, and a hash. Radius deploys the database, and the Secret, before a container that connects to it. To verify the server certificate, mount the Secret and point the client at the file, for example by adding the file to the image's trust store or setting `NODE_EXTRA_CA_CERTS=/etc/rds-ca/ca.pem` for the Node.js `tedious` driver:
+      On AWS, with the aws-eks Recipe Pack, the server certificate chains to the Amazon RDS root certificate authority for the Region, which isn't in default trust stores. The Recipe creates a Kubernetes Secret named `<name>-sqlserver-rds-ca` in the application's namespace, with one key, `ca.pem`, that holds the CA bundle. `<name>` is the resource name when it is lowercase and at most 43 characters; otherwise it is the first 29 characters in lowercase, a hyphen, and a hash. Radius deploys the database, and the Secret, before a container that connects to it. To verify the server certificate, mount the Secret and point the client at the file, for example by adding the file to the image's trust store or setting `NODE_EXTRA_CA_CERTS=/etc/rds-ca/ca.pem` for the Node.js `tedious` driver:
       ```bicep
       resource frontend 'Radius.Compute/containers@2025-08-01-preview' = {
         name: 'frontend'
@@ -76,7 +76,7 @@ types:
           }
           volumes: {
             certs: {
-              secretName: 'sqlserver-rds-ca'
+              secretName: 'sqlserver-sqlserver-rds-ca'
             }
           }
         }

@@ -166,11 +166,11 @@ done
 # namespace. Radius deletes it with the app, and creates it after the
 # instance, so a deploy that fails earlier leaves no Secret. Its base name is
 # the credentials Secret default's.
-rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
-rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" ns-a db-rds-ca || fail "unexpected result"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-mongodb-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" ns-a db-mongodb-rds-ca || fail "unexpected result"
 jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the instance"
 region_resources="$(REGION=me-west-1 aws_resources cluster-a ns-a "$ID")" || fail "me-west-1 must have a CA bundle"
-rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$region_resources")" db-rds-ca ns-a me-west-1 || fail "the CA Secret must follow the Region"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$region_resources")" db-mongodb-rds-ca ns-a me-west-1 || fail "the CA Secret must follow the Region"
 
 # Names that aren't lowercase or are longer than 43 characters get a shortened
 # name with a hash, the same base as the credentials Secret default.
@@ -178,7 +178,7 @@ for RESOURCE_NAME in MyMongoDatabase "$(printf 'a%.0s' {1..43})" "$(printf 'a%.0
     names="$(aws_resources cluster-a ns-a "$ID")" || fail "$RESOURCE_NAME failed"
     jq -e '
       (.credentialsName.properties | sub("-mongodb-credentials$"; "")) as $base |
-      ."core/Secret".metadata.name == $base + "-rds-ca" and ($base | length) <= 43 and $base == ($base | ascii_downcase)
+      ."core/Secret".metadata.name == $base + "-mongodb-rds-ca" and ($base | length) <= 43 and $base == ($base | ascii_downcase)
     ' <<<"$names" >/dev/null || fail "the CA Secret for $RESOURCE_NAME must have the credentials Secret's base name: $(jq -c '[.credentialsName.properties, ."core/Secret".metadata.name]' <<<"$names")"
 done
 RESOURCE_NAME=db

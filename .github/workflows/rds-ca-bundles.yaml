@@ -3,7 +3,7 @@
 name: RDS CA Bundles
 
 # Checks that the Amazon RDS regional CA bundles in Data/shared/aws-rds-ca,
-# which the AWS database Recipes put in their <name>-rds-ca Secret, match
+# which the AWS database Recipes put in their <name>-<engine>-rds-ca Secret, match
 # https://truststore.pki.rds.amazonaws.com, and that every Region in the
 # global bundle has one. A failure means AWS added a Region or changed a
 # bundle: run `make update-rds-ca-bundles` and open a pull request.

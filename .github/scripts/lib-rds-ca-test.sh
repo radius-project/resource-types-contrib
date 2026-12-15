@@ -17,7 +17,7 @@
 # ------------------------------------------------------------
 
 # Helpers for the contract tests of the AWS database Recipes that create the
-# <name>-rds-ca Secret with the Amazon RDS CA bundle (Data/shared/aws-rds-ca).
+# <name>-<engine>-rds-ca Secret with the Amazon RDS CA bundle (Data/shared/aws-rds-ca).
 # Requires jq and openssl.
 
 # Copies a Recipe, given by its path from the repository root, and

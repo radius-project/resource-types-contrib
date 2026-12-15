@@ -338,7 +338,7 @@ resource createDatabase 'core/Pod@v1' = {
 
 resource rdsCa 'core/Secret@v1' = {
   metadata: {
-    name: rdsCaSecretName(context.resource.name)
+    name: rdsCaSecretName(context.resource.name, 'sqlserver')
     namespace: namespace
   }
   type: 'Opaque'

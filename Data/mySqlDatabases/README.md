@@ -44,7 +44,7 @@ MySQL client for TLS — for example, by passing
 
 The Azure and AWS Recipes enforce the requested policy on the server. The
 AWS Recipe's server is not publicly accessible. To verify its certificate,
-mount `ca.pem` from the Kubernetes Secret `<name>-rds-ca` that the AWS Recipe
+mount `ca.pem` from the Kubernetes Secret `<name>-mysql-rds-ca` that the AWS Recipe
 creates in the app's namespace; see
 [Amazon RDS CA bundle](../../recipe-packs/aws-eks/README.md#amazon-rds-ca-bundle). The Kubernetes
 Recipes enforce `tls` through MySQL's `require_secure_transport` setting.

@@ -164,23 +164,28 @@ jq -e '
 # The Amazon RDS CA Secret for the Environment's Region, in the app's
 # namespace. Radius deletes it with the app, and creates it after the DB
 # instance, so a deploy that fails earlier leaves no Secret.
-rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$out")" db-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
-rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" ns-a db-rds-ca || fail "unexpected result"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$out")" db-postgresql-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" ns-a db-postgresql-rds-ca || fail "unexpected result"
 jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the DB instance"
 out="$(REGION=eu-west-1 resources "$VALID")"
-rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$out")" db-rds-ca ns-a eu-west-1 || fail "the CA Secret must follow the Region"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$out")" db-postgresql-rds-ca ns-a eu-west-1 || fail "the CA Secret must follow the Region"
 
-# Names that aren't lowercase or are longer than 43 characters get the
-# DocumentDB credentials Secret's base: the first 29 characters in lowercase
-# and a hash.
+# The name is <base>-postgresql-rds-ca. Names that aren't lowercase or are
+# longer than 43 characters get the DocumentDB credentials Secret's base: the
+# first 29 characters in lowercase and a hash.
 out="$(RESOURCE_NAME=MyDb resources "$VALID")"
-jq -re '."core/Secret".metadata.name | test("^mydb-[a-z0-9]{13}-rds-ca$")' <<<"$out" >/dev/null || fail "a mixed-case name must be lowercased and hashed"
+jq -re '."core/Secret".metadata.name | test("^mydb-[a-z0-9]{13}-postgresql-rds-ca$")' <<<"$out" >/dev/null || fail "a mixed-case name must be lowercased and hashed"
 long="$(printf 'a%.0s' {1..44})"
 out="$(RESOURCE_NAME="$long" resources "$VALID")"
-jq -re --arg prefix "${long:0:29}-" '."core/Secret".metadata.name | startswith($prefix) and endswith("-rds-ca") and length == 50' <<<"$out" >/dev/null ||
+jq -re --arg prefix "${long:0:29}-" '."core/Secret".metadata.name | startswith($prefix) and endswith("-postgresql-rds-ca") and length == 61' <<<"$out" >/dev/null ||
     fail "a name longer than 43 characters must be shortened and hashed"
 out="$(RESOURCE_NAME="${long:0:43}" resources "$VALID")"
-jq -e --arg name "${long:0:43}-rds-ca" '."core/Secret".metadata.name == $name' <<<"$out" >/dev/null || fail "a lowercase name of 43 characters must be kept"
+jq -e --arg name "${long:0:43}-postgresql-rds-ca" '."core/Secret".metadata.name == $name' <<<"$out" >/dev/null || fail "a lowercase name of 43 characters must be kept"
+# That is the longest CA Secret name of the four Recipes, because postgresql
+# is the longest engine. A Secret name allows 253 characters, and at 61 it
+# also fits a 63-character DNS label.
+jq -e '."core/Secret".metadata.name | length == 61 and test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")' <<<"$out" >/dev/null ||
+    fail "the longest CA Secret name must be a valid Kubernetes name of at most 63 characters"
 
 # A Region without a bundle fails before any AWS resource. Without a Region,
 # the Recipe leaves the error to the AWS resources.

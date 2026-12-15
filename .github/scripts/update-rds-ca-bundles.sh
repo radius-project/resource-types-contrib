@@ -18,7 +18,7 @@
 
 # =============================================================================
 # Downloads the Amazon RDS regional CA bundles that the AWS database Recipes
-# put in their <name>-rds-ca Kubernetes Secret, and writes them and the Bicep
+# put in their <name>-<engine>-rds-ca Kubernetes Secret, and writes them and the Bicep
 # map that loads them to Data/shared/aws-rds-ca.
 #
 # The Regions are the ones named in the global bundle's root CAs, so a new
