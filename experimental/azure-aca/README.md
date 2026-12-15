@@ -2,11 +2,11 @@
 
 `azure-aca` runs a [two-service Radius app](app.bicep) on an **existing** Azure Container Apps (ACA) managed environment. The frontend calls the backend over internal HTTPS on every request. Only the backend checks the Key Vault secret and reads the original release marker from Azure Files. An [optional HTTP route](route.bicep) exposes a path to the frontend without enabling direct external ingress on either app.
 
-This Phase 1A prototype implements a subset of [radius-project/radius#13377](https://github.com/radius-project/radius/issues/13377) and the [core resource mappings](https://github.com/radius-project/radius/blob/main/eng/design-notes/extensibility/2026-10-ecs-aca-core-resource-mappings.md). The [pack](azure-aca.bicep) is outside automatic discovery and publication. It does not replace the ACI or default packs.
+This prototype implements a subset of [radius-project/radius#13377](https://github.com/radius-project/radius/issues/13377) and the [core resource mappings](https://github.com/radius-project/radius/blob/main/eng/design-notes/extensibility/2026-10-ecs-aca-core-resource-mappings.md). The [pack](azure-aca.bicep) is outside automatic discovery and publication. It does not replace the ACI or default packs.
 
 ## Scope
 
-- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource becomes one Container App with one or more regular Linux containers, optional init containers, one HTTP listener on a TCP port and fixed or autoscaled replicas. No resource limits, working directory, platform options or Dapr.
+- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource becomes one Container App with one or more regular Linux containers, optional init containers, one HTTP listener on a TCP port, fixed or autoscaled replicas and optional ACA-managed Dapr. No resource limits, working directory or platform options.
 - [Routes](modules/routes.bicep): one `Microsoft.App/managedEnvironments/httpRouteConfigs` per `Radius.Compute/routes` resource, with an HTTPS listener on port 443. The route owns only this child resource. Different rules can target different Container Apps.
 - [Secrets](modules/secrets.bicep): each generic Radius secret holds one or more nonempty string keys in its own vault. Its user-assigned identity has **Key Vault Secrets User** on that vault, not individual keys. ACA resolves versionless URLs. No base64, secret volumes or registry credentials.
 - [Persistent volumes](modules/persistentvolumes.bicep): each positive `sizeInGib` provisions one `ReadWriteMany` SMB share. A container can mount multiple shares. The storage account key goes directly to the environment storage binding. Other workloads in the same environment can reference that binding; use a trusted test environment.
@@ -39,6 +39,22 @@ heartbeat: {
 Connection defaults apply to **every** regular and init container. Explicit variables override them only in that container. When only one sibling needs a secret, set `disableDefaultEnvVars: true` on the connection and declare its `secretKeyRef` only there. Mount paths must not overlap within a container, but siblings can mount the same volume at the same path. ACA identities and registry configuration belong to the app, not individual containers. Only co-locate mutually trusted workloads.
 
 Omitting requests allocates 0.25 vCPU and 512 MiB **per container**. Request matching multiples (`'0.25'`, `'0.5'`, `'0.75'`, `'1'`, etc.). The prototype uses the Consumption-only profile ceiling of 2 vCPU and 4096 MiB per replica, not the maximum of every ACA plan. Regular containers count together; each sequential init step is checked separately. Adding the example increases the running backend allocation to 0.5 vCPU and 1024 MiB. The default demo does not include these siblings.
+
+### ACA-managed Dapr sidecar
+
+The sample leaves Dapr disabled. To opt in, add this block to the backend's `properties`, alongside `containers`, not inside `web`:
+
+```bicep
+extensions: {
+  daprSidecar: {}
+}
+```
+
+ACA manages [one Dapr sidecar per replica](https://learn.microsoft.com/azure/container-apps/dapr-overview) for the whole Container App. The recipe uses the generated ACA app name as the stable Dapr app ID and the regular container's HTTP ingress target port as the application port. It adds no workload image or separate resource. Remove `daprSidecar` and redeploy to explicitly disable Dapr.
+
+To override either default, use `daprSidecar: { appId: 'orders-api', appPort: 9090 }`. The application must listen for HTTP on the chosen port. This setting does not change ingress or routes. Use an ID unique in the ACA environment. This prototype accepts 1–32 lowercase letters, digits and single hyphens, starting with a letter and ending with a letter or digit. Ports must be 1–65535. When Dapr is enabled, neither the ingress target nor `appPort` can use the sidecar's ports 3500 and 50001.
+
+Only `appId` and `appPort` are supported. The recipe rejects named Dapr configurations (`config`) and other extensions. It does not install a Dapr runtime or provision Dapr components.
 
 ### Replicas and autoscaling
 

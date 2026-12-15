@@ -18,11 +18,13 @@ param acrLoginServer string = ''
 param acrPullIdentityId string = ''
 
 var props = context.resource.properties
+var appName = 'ca-${context.azure.resourceNameHash}'
+
 // items() orders the keys, so init order does not depend on JSON property order.
 var declared = items(props.containers)
 var containerNames = map(declared, item => toLower(item.key))
-var workloads = (props.?restartPolicy ?? 'Always') != 'Always' || !empty(props.?extensions ?? {}) || !empty(props.?platformOptions ?? {})
-  ? fail('ACA requires restartPolicy Always and no extensions or platform options.')
+var workloads = (props.?restartPolicy ?? 'Always') != 'Always' || !empty(props.?platformOptions ?? {})
+  ? fail('ACA requires restartPolicy Always and no platform options.')
   : length(union(containerNames, [])) != length(declared) || contains(containerNames, '')
     ? fail('Container names must be nonempty and unique after lowercasing.')
     : declared
@@ -37,6 +39,35 @@ var ports = items(owner.value.ports)
 var port = length(ports) == 1 && (ports[?0].?value.?protocol ?? 'TCP') == 'TCP'
   ? ports[0].value.containerPort
   : fail('ACA requires one HTTP port using TCP.')
+
+func validLabelCharacters(value string) bool =>
+  empty(filter(range(0, length(value)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789-', substring(value, i, 1))))
+
+var extensions = props.?extensions ?? {}
+var daprSidecar = empty(filter(items(extensions), entry => entry.key != 'daprSidecar'))
+  ? extensions.?daprSidecar
+  : fail('ACA supports only the daprSidecar extension.')
+var unsupportedSettings = filter(items(daprSidecar ?? {}), setting => !contains(['appId', 'appPort'], setting.key))
+var daprAppId = daprSidecar.?appId ?? appName
+var daprAppPort = daprSidecar.?appPort ?? port
+var validAppId = length(daprAppId) >= 1 && length(daprAppId) <= 32 && contains('abcdefghijklmnopqrstuvwxyz', take(daprAppId, 1))
+  ? validLabelCharacters(daprAppId) && !endsWith(daprAppId, '-') && !contains(daprAppId, '--')
+  : false
+var reservedPorts = [3500, 50001]
+
+// Send an explicit disable on redeploy when the extension is removed.
+var dapr = daprSidecar == null ? { enabled: false }
+  : !empty(unsupportedSettings) ? fail('ACA daprSidecar supports only appId and appPort, not a named Dapr config or other settings.')
+  : {
+      enabled: true
+      appId: validAppId
+        ? daprAppId
+        : fail('Dapr appId must be 1-32 lowercase letters, digits or single hyphens, starting with a letter and ending with a letter or digit.')
+      appPort: contains(reservedPorts, port) || contains(reservedPorts, daprAppPort)
+        ? fail('Dapr reserves ports 3500 and 50001. Choose other ingress and app ports.')
+        : daprAppPort >= 1 && daprAppPort <= 65535 ? daprAppPort : fail('Dapr appPort must be between 1 and 65535.')
+      appProtocol: 'http'
+    }
 
 func resourceTarget(target object) object =>
   (target.?averageUtilization ?? 0) >= 1 && (target.?averageUtilization ?? 0) <= 100
@@ -227,8 +258,7 @@ var appSecrets = map(filter(indices, i => contains(usedRefs, refs[i])), i => {
 // Compare the registry component only. A repository path or lookalike DNS suffix must not select this identity.
 var server = toLower(acrLoginServer)
 var label = first(split(server, '.'))
-var invalidCharacters = filter(range(0, length(label)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789-', substring(label, i, 1)))
-var validLabel = length(label) >= 5 && length(label) <= 63 && !startsWith(label, '-') && !endsWith(label, '-') && empty(invalidCharacters)
+var validLabel = length(label) >= 5 && length(label) <= 63 && !startsWith(label, '-') && !endsWith(label, '-') && validLabelCharacters(label)
 var validServer = validLabel && server == '${label}.azurecr.io'
 var identityParts = split(acrPullIdentityId, '/')
 var validIdentity = length(identityParts) == 9 && !empty(identityParts[?2] ?? '') && !empty(identityParts[?4] ?? '') && !empty(last(identityParts))
@@ -301,7 +331,7 @@ var containers = map(filter(specs, s => !s.init), s => s.container)
 var initContainers = map(filter(specs, s => s.init), s => s.container)
 
 resource app 'Microsoft.App/containerApps@2025-01-01' = {
-  name: 'ca-${context.azure.resourceNameHash}'
+  name: appName
   location: acaLocation
   identity: !empty(identities) ? {
     type: 'UserAssigned'
@@ -313,6 +343,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       : fail('acaEnvironmentId must identify a managed environment in the Azure provider resource group.')
     configuration: {
       activeRevisionsMode: 'Single'
+      dapr: dapr
       registries: pullFromAcr ? [{ server: server, identity: pullIdentity }] : []
       identitySettings: contains(identities, pullIdentity) ? [{ identity: pullIdentity, lifecycle: 'None' }] : []
       ingress: {

@@ -116,6 +116,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const { configuration, template } = aca.properties;
   assert.equal(aca.properties.environmentId, acaEnvironmentId);
   assert.equal(aca.location, options.acaLocation);
+  assert.deepEqual(configuration.dapr, { enabled: false });
   assert.equal(configuration.ingress.external, false);
   assert.equal(configuration.ingress.allowInsecure, false);
   assert.equal(configuration.ingress.targetPort, 8080);
@@ -146,6 +147,58 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.deepEqual(updated.properties.template.volumes, []);
   assert.equal(updated.properties.template.containers[0].probes, undefined);
 
+  await t.test('enable and remove managed Dapr without changing ingress, workload or ownership', () => {
+    const copy = structuredClone(web);
+    copy.properties.extensions = { daprSidecar: { appId: 'orders-api2', appPort: 9090 } };
+    const enabled = recipe(copy);
+    const [app] = enabled.predictedResources;
+    assert.equal(enabled.predictedResources.length, 1);
+    assert.deepEqual(enabled.outputs, deployment.outputs);
+    assert.deepEqual(app.properties.template, template);
+    assert.deepEqual(app.properties.configuration, {
+      ...configuration,
+      dapr: { enabled: true, appId: 'orders-api2', appPort: 9090, appProtocol: 'http' },
+    });
+    copy.properties.extensions.daprSidecar = {};
+    copy.properties.containers.web.ports.http.containerPort = 8123;
+    const defaults = recipe(copy).predictedResources[0].properties.configuration.dapr;
+    assert.deepEqual(defaults, { enabled: true, appId: aca.name, appPort: 8123, appProtocol: 'http' });
+    copy.properties.containers.web.ports.http.containerPort = 8080;
+    delete copy.properties.extensions;
+    assert.deepEqual(recipe(copy).predictedResources, deployment.predictedResources);
+  });
+
+  await t.test('reject unsupported Dapr settings and reserve sidecar ports only when enabled', () => {
+    const copy = structuredClone(bare);
+    const render = extensions => {
+      copy.properties.extensions = extensions;
+      return recipe(copy).predictedResources[0].properties.configuration;
+    };
+    assert.throws(() => render({ daprSidecar: {}, other: {} }), /only the daprSidecar extension/);
+    for (const [settings, message] of [
+      [{ config: 'custom' }, /Dapr config/],
+      [{ appProtocol: 'grpc' }, /only appId and appPort/],
+      [{ appId: '' }, /Dapr appId/],
+      [{ appId: 'Wrong.id' }, /Dapr appId/],
+      [{ appId: 'orders--api' }, /Dapr appId/],
+      [{ appId: 'a'.repeat(33) }, /Dapr appId/],
+      [{ appPort: 0 }, /Dapr appPort/],
+      [{ appPort: 65536 }, /Dapr appPort/],
+    ]) {
+      assert.throws(() => render({ daprSidecar: settings }), message);
+    }
+    const listener = copy.properties.containers.api.ports.api;
+    for (const port of [3500, 50001]) {
+      listener.containerPort = 3000;
+      assert.throws(() => render({ daprSidecar: { appPort: port } }), /Dapr reserves/);
+      listener.containerPort = port;
+      assert.throws(() => render({ daprSidecar: { appPort: 3000 } }), /Dapr reserves/);
+      const ordinary = render({});
+      assert.deepEqual(ordinary.dapr, { enabled: false });
+      assert.equal(ordinary.ingress.targetPort, port);
+    }
+  });
+
   await t.test('share one ACA app across sidecars and ordered init steps without leaking explicit settings', () => {
     const copy = structuredClone(web);
     const p = copy.properties;
@@ -157,6 +210,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     delete webApi.env.TOKEN;
     p.connections.files.disableDefaultEnvVars = false;
     p.replicas = 2;
+    p.extensions = { daprSidecar: {} };
     const mount = { volumeName: 'data', mountPath: '/data' };
     p.containers = {
       webApi,
@@ -181,6 +235,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
     assert.deepEqual(result.outputs.result.values.hosts, { webApi: `${aca.name}.internal.example.invalid` });
     const { configuration: config, template: pod } = app.properties;
     assert.deepEqual(config.ingress, configuration.ingress);
+    assert.deepEqual(config.dapr, { enabled: true, appId: aca.name, appPort: 8080, appProtocol: 'http' });
     assert.deepEqual(pod.scale, { minReplicas: 2, maxReplicas: 2 });
     assert.deepEqual(pod.containers.map(c => c.name), ['agent', 'webapi']);
     assert.deepEqual(pod.initContainers.map(c => c.name), ['init-10', 'init-20']);
@@ -470,6 +525,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
   frontend.connections = { backend: { ...web, properties: { ...web.properties, hosts, status: { sensitive: token } } } };
   const front = recipe(frontend, direct).predictedResources[0];
   assert.notEqual(front.id, aca.id);
+  assert.deepEqual(front.properties.configuration.dapr, { enabled: false });
   assert.equal(front.properties.configuration.ingress.external, false);
   const [client] = front.properties.template.containers;
   const hostVar = 'CONNECTION_BACKEND_HOSTS';
