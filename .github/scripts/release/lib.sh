@@ -176,10 +176,15 @@ rtc_is_valid_prerelease() {
 # count (recipe-pack-sources.awk); comments, nested keys, interpolated values
 # and non-OCI strings are skipped. Fails, possibly after partial output, when a
 # template can't be read or parsed, so callers must check the exit status.
+# With a second argument of `with-git`, `git::` module sources are printed too
+# so the caller can validate them.
 rtc_recipe_pack_oci_sources() {
     local pack_dir files file reference
     pack_dir="$RTC_REPO_ROOT/$(rtc_recipe_pack_dir "$1")"
     reference='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$'
+    if [[ "${2:-}" == "with-git" ]]; then
+        reference="${reference}|^git::"
+    fi
     files="$(find "$pack_dir" -mindepth 1 -maxdepth 1 -type f -name '*.bicep')" || return 1
     if [[ -z "$files" ]]; then
         echo "Error: no Bicep templates under '$pack_dir'" >&2

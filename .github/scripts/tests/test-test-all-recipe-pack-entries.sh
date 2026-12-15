@@ -158,6 +158,7 @@ case "$2" in
     azure-ws) [[ "${RTC_TEST_PLATFORM:-}" == azure ]] || exit 97 ;;
     kubernetes-ws) [[ "${RTC_TEST_PLATFORM:-}" == kubernetes ]] || exit 98 ;;
 esac
+[[ "$1" == "${SKIP_TYPE:-}" || "${SKIP_TYPE:-}" == all ]] && exit 77
 [[ "$1" == "$FAIL_TYPE" ]] && exit 1
 exit 0
 EOF
@@ -225,6 +226,24 @@ grep -q "7 tested, 1 skipped, 0 failed" <<<"$output" ||
 if grep -q 'test-recipe-pack-entry.sh Compute/containerImages' "$CALL_LOG"; then
     fail "the explicitly excluded containerImages entry should not run"
 fi
+
+: >"$CALL_LOG"
+output="$(SKIP_TYPE=Data/redisCaches run_driver azure azure-ws azure-env)" ||
+    fail "entry exit 77 must not fail the pack-entry driver"
+grep -q '6 tested, 2 skipped, 0 failed' <<<"$output" ||
+    fail "exit 77 entries must count only as skipped"
+grep -q 'SKIPPED: Data/redisCaches.*entry returned 77' <<<"$output" ||
+    fail "entry exit 77 must be reported as a skip"
+grep -q '^test-recipe-pack-entry.sh Compute/routes' "$CALL_LOG" ||
+    fail "other pack entries must still run after a skip"
+
+if output="$(SKIP_TYPE=all run_driver azure azure-ws azure-env)"; then
+    fail "an all-skipped pack-entry run must not report success"
+else
+    [[ "$?" -eq 77 ]] || fail "an all-skipped pack-entry run must return 77"
+fi
+grep -q '0 tested, 8 skipped, 0 failed' <<<"$output" ||
+    fail "an all-skipped pack-entry run must not count tests or failures"
 
 : >"$CALL_LOG"
 RTC_ACI_TEST_SCOPE=only run_driver azure azure-ws azure-env >/dev/null ||
@@ -346,6 +365,120 @@ if grep -q '^probe-azure-postgres-capacity.sh' "$CALL_LOG"; then
     fail "the Azure PostgreSQL capacity probe must not run for Kubernetes"
 fi
 rm "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
+
+# The opt-in Terraform pack must select the Terraform lifecycle and must never
+# deploy SQL Server with automatic license acceptance.
+mkdir -p "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform"
+cat >"$FIXTURE_ROOT/recipe-packs/kubernetes-terraform/kubernetes-terraform.bicep" <<'EOF'
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'kubernetes-terraform'
+  properties: {
+    recipes: {
+      'Radius.Data/postgreSqlDatabases': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Data/postgreSqlDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Data/sqlServerDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+      'Radius.Data/mongoDatabases': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Data/mongoDatabases/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+    }
+  }
+}
+EOF
+touch "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
+mkdir -p "$FIXTURE_ROOT/Data/mongoDatabases/test"
+touch "$FIXTURE_ROOT/Data/mongoDatabases/test/app.bicep"
+: >"$CALL_LOG"
+output="$(RTC_SQLSERVER_ACCEPT_EULA=N run_driver kubernetes kubernetes-ws kubernetes-env)" ||
+    fail "Terraform pack must run without accepting the SQL Server license"
+grep -q '^test-recipe-pack-entry.sh Data/postgreSqlDatabases kubernetes-ws kubernetes-env verify-postgresql-transport terraform$' "$CALL_LOG" ||
+    fail "Terraform pack must select the Terraform PostgreSQL lifecycle"
+grep -q '^test-recipe-pack-entry.sh Data/postgreSqlDatabases kubernetes-ws kubernetes-env verify-postgresql-transport bicep$' "$CALL_LOG" ||
+    fail "default pack must keep the Bicep PostgreSQL lifecycle"
+grep -q '^test-recipe-pack-entry.sh Data/mongoDatabases kubernetes-ws kubernetes-env verify-mongodb-credentials terraform$' "$CALL_LOG" ||
+    fail "Terraform pack must select the MongoDB Terraform credential lifecycle"
+grep -q "SKIPPED: Data/sqlServerDatabases from pack 'kubernetes-terraform': no operator EULA consent" <<<"$output" ||
+    fail "SQL Server must have an explicit consent skip"
+if grep -q '^test-recipe-pack-entry.sh Data/sqlServerDatabases' "$CALL_LOG"; then
+    fail "unattended tests must not deploy SQL Server"
+fi
+
+: >"$CALL_LOG"
+output="$(RTC_SQLSERVER_ACCEPT_EULA=Y run_driver kubernetes kubernetes-ws kubernetes-env)" ||
+    fail "Terraform pack must skip SQL Server even when consent is set"
+grep -q "SKIPPED: Data/sqlServerDatabases from pack 'kubernetes-terraform': requires explicit operator acceptance" <<<"$output" ||
+    fail "Terraform pack must report the unattended SQL Server skip"
+if grep -q '^test-recipe-pack-entry.sh Data/sqlServerDatabases' "$CALL_LOG"; then
+    fail "unattended tests must not deploy SQL Server when consent is set"
+fi
+
+# Exercise the real dispatcher without cluster access or a copied Recipe helper.
+mkdir -p "$TEST_ROOT/entry-scripts"
+cp "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" "$TEST_ROOT/entry-scripts/"
+cat >"$TEST_ROOT/entry-scripts/lib-recipe-test.sh" <<'EOF'
+rtc_ensure_workspace_context() { :; }
+rtc_resolve_environment_path() { printf '/environment\tisolated\n'; }
+rtc_deploy_and_assert_test_app() { echo "unexpected generic deployment" >&2; return 99; }
+EOF
+cat >"$FIXTURE_ROOT/Data/mongoDatabases/test/test-kubernetes.sh" <<'EOF'
+#!/bin/bash
+echo "mongo-lifecycle $*" >>"$CALL_LOG"
+exit "${LIFECYCLE_STATUS:-0}"
+EOF
+run_mongo_entry() {
+    (cd "$FIXTURE_ROOT" && bash "$TEST_ROOT/entry-scripts/test-recipe-pack-entry.sh" \
+        Data/mongoDatabases kubernetes-ws kubernetes-env verify-mongodb-credentials terraform)
+}
+: >"$CALL_LOG"
+run_mongo_entry >/dev/null || fail "MongoDB lifecycle dispatch must succeed"
+grep -qx 'mongo-lifecycle kubernetes-ws kubernetes-env terraform' "$CALL_LOG" ||
+    fail "MongoDB lifecycle must receive the Terraform engine"
+if LIFECYCLE_STATUS=42 run_mongo_entry >/dev/null 2>&1; then
+    fail "MongoDB lifecycle failure must not pass"
+else
+    [[ "$?" -eq 42 ]] || fail "MongoDB lifecycle status must be preserved"
+fi
+rm "$FIXTURE_ROOT/Data/mongoDatabases/test/test-kubernetes.sh"
+if run_mongo_entry >"$TEST_ROOT/missing-mongo" 2>&1; then
+    fail "missing MongoDB lifecycle must not fall back to a generic pass"
+fi
+grep -q 'merge the matching Recipe test sources first' "$TEST_ROOT/missing-mongo" ||
+    fail "missing MongoDB lifecycle must explain its prerequisite"
+rm "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform/kubernetes-terraform.bicep"
+rmdir "$FIXTURE_ROOT/recipe-packs/kubernetes-terraform"
+rm "$FIXTURE_ROOT/Data/postgreSqlDatabases/test/test-kubernetes.sh"
+
+# A pack whose entries are all excluded before dispatch is skipped, not an error.
+mkdir -p "$FIXTURE_ROOT/recipe-packs/aws-eks"
+cat >"$FIXTURE_ROOT/recipe-packs/aws-eks/aws-eks.bicep" <<'EOF'
+resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'aws-eks'
+  properties: {
+    recipes: {
+      'Radius.Compute/containerImages': {
+        kind: 'terraform'
+        source: 'git::https://github.com/example/contrib.git//Compute/containerImages/recipes/kubernetes/terraform?ref=0123456789012345678901234567890123456789'
+      }
+    }
+  }
+}
+EOF
+: >"$CALL_LOG"
+set +e
+output="$(run_driver aws aws-ws aws-env 2>&1)"
+status=$?
+set -e
+[[ "$status" -eq 77 ]] || fail "a pack with only pre-dispatch skips must exit 77, got $status"
+grep -q '0 tested, 1 skipped, 0 failed' <<<"$output" ||
+    fail "pre-dispatch skips must be counted"
+rm "$FIXTURE_ROOT/recipe-packs/aws-eks/aws-eks.bicep"
+rmdir "$FIXTURE_ROOT/recipe-packs/aws-eks"
+
 # Current namespace sources enforce MySQL TLS; older pinned sources above do not.
 mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep"
 cp "$REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep" \
@@ -538,6 +671,7 @@ done
 
 mkdir -p "$FIXTURE_ROOT/Data/sqlServerDatabases/test"
 touch "$FIXTURE_ROOT/Data/sqlServerDatabases/test/app.bicep"
+cp "$FIXTURE_ROOT/recipe-packs/kubernetes/default.bicep" "$TEST_ROOT/pre-sql-pack.bicep"
 cat >"$FIXTURE_ROOT/recipe-packs/kubernetes/default.bicep" <<'EOF'
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'default'
@@ -558,8 +692,10 @@ for consent in "" N invalid Y; do
         >"$TEST_ROOT/sql-entry.log" 2>&1 || status=$?
     if [[ "$consent" == invalid ]]; then
         [[ "$status" != 0 ]] || fail "invalid SQL consent must fail the pack runner"
+    elif [[ "$consent" == Y ]]; then
+        [[ "$status" == 0 ]] || fail "SQL consent must allow the pack runner to pass"
     else
-        [[ "$status" == 0 ]] || fail "valid SQL consent state must not fail the pack runner"
+        [[ "$status" == 77 ]] || fail "SQL-only pack without consent must report a skip"
     fi
     if [[ "$consent" == Y ]]; then
         grep -Fxq 'test-recipe-pack-entry.sh Data/sqlServerDatabases kubernetes-ws kubernetes-env' "$CALL_LOG" ||
@@ -568,6 +704,7 @@ for consent in "" N invalid Y; do
         [[ ! -s "$CALL_LOG" ]] || fail "SQL-only pack must not access the cluster without consent"
     fi
 done
+cp "$TEST_ROOT/pre-sql-pack.bicep" "$FIXTURE_ROOT/recipe-packs/kubernetes/default.bicep"
 
 python3 - "$REPO_ROOT" <<'PY'
 import os
