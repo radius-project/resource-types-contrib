@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const vm = require('node:vm');
 
 const bicep = process.env.BICEP_CLI || path.join(os.homedir(), '.rad', 'bin', process.platform === 'win32' ? 'bicep.exe' : 'bicep');
 const subscription = '00000000-0000-0000-0000-000000000000';
@@ -12,6 +13,101 @@ const scope = `/subscriptions/${subscription}/resourceGroups/test/providers`;
 const acaEnvironmentId = `${scope}/Microsoft.App/managedEnvironments/shared`;
 const options = { acaEnvironmentId, acaLocation: 'eastus', recipeRepository: 'example.invalid/demo', recipeTag: 'v1' };
 const clientId = '11111111-1111-4111-8111-111111111111';
+const defaultsFile = require('./azure-aca.parameters.json');
+
+test('Voting requires the actual score transition for a single voter and never retries a failed POST', async () => {
+  const posts = [];
+  let scores, failPost;
+  class Socket extends EventTarget {
+    constructor(url) {
+      super();
+      assert.equal(url, 'wss://test.invalid/socket.io/?EIO=4&transport=websocket');
+      queueMicrotask(() => this.receive('0{}'));
+    }
+    receive(data) { this.dispatchEvent(new MessageEvent('message', { data })); }
+    send(data) {
+      assert.equal(data, '40');
+      for (const [a, b] of scores) this.receive('42' + JSON.stringify(['scores', JSON.stringify({ a, b })]));
+      this.close();
+    }
+    close() { this.dispatchEvent(new Event('close')); }
+  }
+  const module = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'validation/verify.js'), 'utf8'), {
+    module, require, URL, URLSearchParams, AbortSignal, AbortController, WebSocket: Socket,
+    fetch: async (url, options) => {
+      if (url.pathname === '/results') return new Response('socket.io.js');
+      assert.equal(url.pathname, '/');
+      if (options.method === 'POST') {
+        posts.push([options.headers.Cookie, options.body.toString()]);
+        return new Response('vote', { status: failPost ? 500 : 200 });
+      }
+      return new Response('<button name="vote">', { headers: { 'Set-Cookie': 'voter_id=one; Path=/' } });
+    },
+  });
+  const run = () => module.exports(['voting', 'https://test.invalid']);
+  scores = [[0, 0], [0, 0], [1, 0], [0, 1]];
+  await run();
+  assert.deepEqual(posts, [['voter_id=one', 'vote=a'], ['voter_id=one', 'vote=b']]);
+  scores = [[0, 0], [1, 0], [1, 1]];
+  await assert.rejects(run, /Unexpected score/);
+  scores = [[0, 0], [1, 0]];
+  await assert.rejects(run, /Socket closed/);
+  posts.length = 0;
+  failPost = true;
+  await assert.rejects(run, /HTTP status/);
+  assert.equal(posts.length, 1);
+});
+
+test('the fixture reports only matching received generations and fails on missing files or incorrect init order', () => {
+  const files = new Map();
+  const script = new vm.Script(fs.readFileSync(path.join(__dirname, 'validation/fixture.js'), 'utf8'));
+  const env = { TARGET: 'primary', MODE: 'seed', MARKER: 'initial' };
+  function run(step, url = '/') {
+    let status = 200, body;
+    const share = {
+      existsSync: file => files.has(file),
+      readFileSync(file) {
+        if (!files.has(file)) throw new Error('Missing file');
+        return files.get(file);
+      },
+      writeFileSync: (file, value) => files.set(file, value),
+    };
+    const http = { createServer: handler => ({ listen() {
+      handler({ url }, { setHeader() {}, writeHead(code) { status = code; return this; }, end(value) { body = value; } });
+    } }) };
+    script.runInNewContext({ process: { env: { ...env, STEP: step } }, require: name => name === 'node:fs' ? share : http });
+    return { status, body };
+  }
+  assert.throws(() => run('second'), /Missing file/);
+  run('first');
+  run('second');
+  const random = () => randomUUID().replaceAll('-', '').repeat(2);
+  env.FIRST = `first:first:${random()}`;
+  env.SECOND = `second:first:${random()}`;
+  assert.deepEqual(run(), { status: 200, body: 'primary initial first\n' });
+  env.MODE = 'storage';
+  env.MARKER = 'next';
+  assert.throws(() => run('second'), /Init order/);
+  run('first');
+  run('second');
+  assert.equal(run().body, 'primary next first\n');
+  env.FIRST = `first:rotated:${random()}`;
+  assert.deepEqual(run(), { status: 503, body: undefined });
+  env.SECOND = `second:rotated:${random()}`;
+  assert.equal(run().body, 'primary next rotated\n');
+  files.delete('/left/initial');
+  assert.throws(() => run('first'), /Missing file/);
+  env.MODE = 'unready';
+  assert.equal(run(null, '/ready').status, 503);
+  assert.equal(run(null, '/live').status, 200);
+  env.MODE = 'unhealthy';
+  env.FAIL_UNTIL = Math.floor(Date.now() / 1000) + 60;
+  assert.equal(run(null, '/ready').status, 200);
+  assert.equal(run(null, '/live').status, 503);
+  env.FAIL_UNTIL -= 120;
+  assert.equal(run(null, '/live').status, 200);
+});
 
 test('render the ACA pack, recipes and two samples without publishing or deploying', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'radius-aca-'));
@@ -23,11 +119,13 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     '--target', path.join(dir, 'stateStores.tgz')], { cwd: dir, stdio: 'pipe' });
   const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge', stateStores: './stateStores.tgz' };
   fs.copyFileSync(path.join(__dirname, 'modules/dapr.bicep'), path.join(dir, 'dapr.bicep'));
+  fs.copyFileSync(path.join(__dirname, 'validation/fixture.js'), path.join(dir, 'fixture.js'));
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
     experimentalFeaturesEnabled: { ociEnabled: true }, extensions,
   }));
   const components = ['secretstores', 'statestores', 'pubsubbrokers'];
-  for (const file of ['samples/voting', 'samples/radius-dapr', 'frontend-route', 'azure-aca', 'modules/containers', 'modules/persistentvolumes',
+  for (const file of ['samples/voting', 'samples/radius-dapr', 'frontend-route', 'azure-aca',
+    'validation/setup', 'validation/workload', 'validation/route', 'modules/containers', 'modules/persistentvolumes',
     'modules/secrets', 'modules/routes', ...components.map(name => `modules/${name}`)]) {
     const name = path.basename(file);
     const source = fs.readFileSync(path.join(__dirname, `${file}.bicep`), 'utf8');
@@ -35,7 +133,21 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     fs.writeFileSync(copy, source);
     if (name === 'radius-dapr') run('restore', copy);
     const template = JSON.parse(run('build', copy, '--no-restore', '--stdout'));
+    if (name === 'azure-aca') {
+      // rad 0.63 checks defaultValue, but Bicep forbids defaults on nullable parameters (BCP326).
+      const missing = Object.keys(template.parameters).filter(key => !Object.hasOwn(template.parameters[key], 'defaultValue') &&
+        !Object.hasOwn(options, key));
+      assert.deepEqual(Object.keys(defaultsFile.parameters).sort(), missing.sort());
+      for (const key of missing) {
+        assert.equal(template.parameters[key].nullable, true);
+        assert.deepEqual(defaultsFile.parameters[key], { value: null });
+      }
+    }
     if (name === 'voting') assert.equal(template.parameters.postgresPassword.type, 'securestring');
+    if (name === 'setup') {
+      assert.equal(template.parameters.firstKey.type, 'securestring');
+      assert.equal(template.parameters.secondKey.type, 'securestring');
+    }
     if (name === 'radius-dapr') assert.equal(template.resources.orders.import, 'stateStores');
     if (name === 'frontend-route') {
       assert.ok(template.resources.app.existing && template.resources.frontend.existing);
@@ -104,6 +216,8 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
 
   const pack = params => snapshot('azure-aca', params).predictedResources[0].properties.properties.recipes;
   const recipes = pack(options);
+  const cliDefaults = Object.fromEntries(Object.entries(defaultsFile.parameters).map(([key, param]) => [key, param.value]));
+  assert.deepEqual(pack({ ...options, ...cliDefaults }), recipes);
   const token = randomUUID();
   const prefix = '/planes/radius/local/resourceGroups/test/providers';
   const environment = `${prefix}/Radius.Core/environments/test`;
@@ -314,10 +428,11 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
 
   await t.test('Radius Dapr invokes the backend by app ID and grants only the backend access to orders', () => {
     const [app, orders, backend, ui] = sample('radius-dapr');
-    const entries = pack({ ...options, daprStateStore: {
+    const entries = pack({ ...options, ...cliDefaults, daprStateStore: {
       environmentId: environment, applicationId: app.id, storeId: orders.id, consumers: { 'dapr-backend': backend.id },
       redisName: 'amr-demo', identityName: 'state-writer',
     } });
+    assert.equal(Object.keys(entries).length, 5);
     const { values } = recipe(orders, withRedis(entries, orders.type)).outputs.result;
     assert.deepEqual(values.scopes, ['dapr-backend']);
     assert.equal(backend.properties.connections.orders.source, "[reference('orders').id]");
@@ -348,6 +463,45 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     ui.properties.connections.orders = { source: orders.id };
     ui.connections.orders = orders;
     assert.throws(() => recipe(ui, entries), /platform-approved/);
+  });
+
+  await t.test('live fixtures isolate the two targets, scaling rules, probes, and optional storage', () => {
+    const setup = snapshot('setup', { environment }).predictedResources;
+    assert.deepEqual(setup.map(r => r.properties.name), ['aca-check']);
+    const storage = snapshot('setup', { environment, firstKey: randomUUID(), secondKey: randomUUID() }).predictedResources;
+    assert.deepEqual(storage.map(r => r.properties.name), ['aca-check', 'check-keys', 'check-left', 'check-right']);
+    const image = 'example.invalid/node:24';
+    function fixture(mode, target = 'primary') {
+      const [rendered] = snapshot('workload', { environment, image, target, mode, failUntil: 123 }).predictedResources;
+      return rendered.properties.properties;
+    }
+    const peer = fixture('fixed', 'peer');
+    assert.equal(peer.connections, undefined);
+    assert.deepEqual(Object.keys(peer.containers), ['web']);
+    for (const mode of ['cpu', 'memory', 'http', 'headless', 'unhealthy', 'unready']) {
+      const properties = fixture(mode);
+      const app = recipe(workload('primary', properties)).predictedResources[0].properties;
+      assert.equal(app.configuration.ingress === null, mode === 'headless');
+      assert.equal(app.template.scale.minReplicas, mode === 'http' ? 0 : 1);
+      if (['cpu', 'memory', 'http'].includes(mode)) {
+        assert.equal(app.template.scale.maxReplicas, 2);
+        assert.deepEqual(app.template.scale.rules.map(r => r.name), [mode]);
+      }
+      assert.deepEqual(app.template.containers[0].probes.map(p => p.httpGet.path), ['/ready', '/live']);
+    }
+    const mounted = fixture('storage');
+    assert.deepEqual(Object.keys(mounted.volumes).sort(), ['left', 'right']);
+    assert.equal(mounted.connections.keys.disableDefaultEnvVars, true);
+    assert.deepEqual(Object.keys(mounted.containers).sort(), ['init-10', 'init-20', 'web']);
+    for (const spec of Object.values(mounted.containers)) {
+      assert.deepEqual(spec.volumeMounts.map(m => m.mountPath), ['/left', '/right']);
+      assert.equal(Boolean(spec.env.FIRST && spec.env.SECOND), !spec.initContainer);
+    }
+    assert.throws(() => fixture('seed', 'peer'), /on primary only/);
+    const [route] = snapshot('route', { environment, routeName: 'check-one', includePeer: true }).predictedResources;
+    assert.deepEqual(route.properties.properties.rules.map(r => [r.matches[0].httpPath, r.destinationContainer.resourceId]), [
+      ['/', "[reference('primary').id]"], ['/peer', "[reference('peer').id]"],
+    ]);
   });
 
   await t.test('bind a scoped, private configuration reader without enabling state or exposing Redis settings', () => {
