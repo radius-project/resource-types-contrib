@@ -1,0 +1,9 @@
+// Shared by the AWS Recipes for databases whose server certificates chain to
+// an Amazon RDS root CA: Amazon RDS for MySQL, PostgreSQL, and SQL Server, and
+// Amazon DocumentDB. Each Recipe puts the bundle for the Environment's AWS
+// Region in a Kubernetes Secret, so apps can verify the server certificate.
+
+@export()
+@description('Name of the Kubernetes Secret that holds the Amazon RDS CA bundle for a resource. The base name is the DocumentDB Recipe\'s credentials Secret default: the resource name when it is lowercase and at most 43 characters, else its first 29 characters in lowercase and a hash.')
+func rdsCaSecretName(resourceName string) string =>
+  '${length(resourceName) <= 43 && resourceName == toLower(resourceName) ? resourceName : '${toLower(take(resourceName, 29))}-${uniqueString(resourceName)}'}-rds-ca'

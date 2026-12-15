@@ -60,6 +60,32 @@ types:
       - CONNECTION_POSTGRESQL_PORT
       - CONNECTION_POSTGRESQL_TLS
 
+      On AWS, with the aws-eks Recipe Pack, the server certificate chains to the Amazon RDS root certificate authority for the Region, which isn't in default trust stores. The Recipe creates a Kubernetes Secret named `<name>-rds-ca` in the application's namespace, with one key, `ca.pem`, that holds the CA bundle. `<name>` is the resource name when it is lowercase and at most 43 characters; otherwise it is the first 29 characters in lowercase, a hyphen, and a hash. Radius deploys the database, and the Secret, before a container that connects to it. To verify the server certificate, mount the Secret and point the client at the file, for example `sslmode=verify-full sslrootcert=/etc/rds-ca/ca.pem`. `sslmode=require` encrypts without verifying:
+      ```bicep
+      resource frontend 'Radius.Compute/containers@2025-08-01-preview' = {
+        name: 'frontend'
+        properties: {
+          // ...
+          containers: {
+            frontend: {
+              image: 'frontend:1.25'
+              volumeMounts: [
+                {
+                  volumeName: 'certs'
+                  mountPath: '/etc/rds-ca'
+                }
+              ]
+            }
+          }
+          volumes: {
+            certs: {
+              secretName: 'postgresql-rds-ca'
+            }
+          }
+        }
+      }
+      ```
+
     apiVersions:
       '2025-08-01-preview':
         schema: 

@@ -215,6 +215,14 @@ test-aws-recipe-checks-job: ## Check that the AWS Recipe checks job needs every 
 test-bicepconfig: ## Run offline Bicep extension configuration tests
 	@./.github/scripts/tests/test-update-bicepconfig.sh
 
+.PHONY: update-rds-ca-bundles
+update-rds-ca-bundles: ## Download the Amazon RDS regional CA bundles that the AWS database Recipes use into Data/shared/aws-rds-ca (requires curl and openssl)
+	@bash ./.github/scripts/update-rds-ca-bundles.sh
+
+.PHONY: check-rds-ca-bundles
+check-rds-ca-bundles: ## Fail if the Amazon RDS CA bundles in Data/shared/aws-rds-ca differ from AWS (requires curl and openssl)
+	@bash ./.github/scripts/update-rds-ca-bundles.sh --check
+
 .PHONY: update-env-recipe-pack
 update-env-recipe-pack: ## Update environment with recipe pack ID (requires RECIPE_PACK_NAME and optionally RESOURCE_GROUP and ENVIRONMENT)
 ifndef RECIPE_PACK_NAME

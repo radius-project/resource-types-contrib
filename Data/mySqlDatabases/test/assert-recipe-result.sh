@@ -23,12 +23,15 @@ jq -e '
 echo "MySQL Recipe result contract test passed"
 
 # The AWS Recipe uses `extension aws`, which Bicep resolves through a
-# bicepconfig.json next to the file, so compile a copy in a scratch directory.
-AWS_RECIPE_PATH="$TEST_DIR/../recipes/aws/bicep/aws-rds-mysql.bicep"
+# bicepconfig.json next to the file or in a parent directory, so compile a copy
+# in a scratch directory.
+AWS_RECIPE=Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep
 AWS_PACK_PATH="$REPO_ROOT/recipe-packs/aws-eks/aws-eks.bicep"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mysql-aws-recipe-XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
-cp "$AWS_RECIPE_PATH" "$WORK_DIR/recipe.bicep"
+# shellcheck source=.github/scripts/lib-rds-ca-test.sh
+source "$REPO_ROOT/.github/scripts/lib-rds-ca-test.sh"
+AWS_RECIPE_COPY="$(rtc_stage_data_recipe "$REPO_ROOT" "$AWS_RECIPE" "$WORK_DIR")"
 cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
 {
   "experimentalFeaturesEnabled": {"ociEnabled": true},
@@ -38,12 +41,19 @@ cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
   }
 }
 EOF
-AWS_TEMPLATE=$("$BICEP" build --stdout "$WORK_DIR/recipe.bicep")
+AWS_TEMPLATE=$("$BICEP" build --stdout "$AWS_RECIPE_COPY")
+# bicep snapshot evaluates resources, not outputs, so evaluate the compiled
+# template with one more resource whose properties are the Recipe result.
+jq --argjson result "$(jq '.outputs.result.value' <<<"$AWS_TEMPLATE")" '
+  .resources.resultProbe = (.resources.instance | .properties = {alias: "result", properties: $result} | del(.dependsOn))
+' <<<"$AWS_TEMPLATE" >"$WORK_DIR/recipe.json"
 
-# Same connection values as the Kubernetes Recipe, and no credentials.
+# Same connection values as the Kubernetes Recipe, and no credentials. The
+# only resource is the CA Secret.
 jq -e '
   .outputs.result.value |
   (has("secrets") | not) and
+  (.resources | length) == 1 and
   (.values | keys | sort) == ["database", "host", "port"] and
   ([.. | objects | keys[]] | index("username") == null) and
   ([.. | objects | keys[]] | index("password") == null)
@@ -80,18 +90,22 @@ PLACEHOLDER_PARAMS="$(jq -r --arg q "'" '
   | "param \($name) = \(bicep_literal)"
 ' <<<"$AWS_TEMPLATE")"
 
+# The Environment's AWS Region. Set it before a call to test another one.
+REGION=us-east-2
+
 # Check names by evaluating the Recipe for sample inputs, so the checks hold
-# however the Bicep is written. Prints the AWS resources that a deploy would
-# send, keyed by resource type. An optional fifth argument sets
-# allocatedStorage.
+# however the Bicep is written. Prints the resources that a deploy would
+# send, keyed by resource type, and the Recipe result as "result". An
+# optional fifth argument sets allocatedStorage.
 aws_resources() {
     local cluster="$1" namespace="$2" resource_id="$3" version="$4" storage="${5:-}"
     cat >"$WORK_DIR/recipe.bicepparam" <<EOF
-using './recipe.bicep'
+using './recipe.json'
 param context = {
   application: null
-  environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test' }
+  environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test', name: 'test' }
   runtime: { kubernetes: { namespace: '$namespace' } }
+  aws: { region: '$REGION' }
   resource: {
     id: '$resource_id'
     name: 'db'
@@ -107,7 +121,7 @@ EOF
     # of reading the previous sample's snapshot.
     rm -f "$WORK_DIR/recipe.snapshot.json"
     "$BICEP" snapshot "$WORK_DIR/recipe.bicepparam" --mode Overwrite >/dev/null || return 1
-    jq -c '.predictedResources | map({key: (.type | sub("@.*$"; "")), value: .properties}) | from_entries' \
+    jq -c '.predictedResources | map({key: (if .properties.alias == "result" then "result" else .type | sub("@.*$"; "") end), value: .properties}) | from_entries' \
         "$WORK_DIR/recipe.snapshot.json"
 }
 
@@ -159,6 +173,29 @@ expect_other_name cluster-a-ns a "$ID"
 name_80="$(aws_name cluster-a ns-a "$ID" 8.0)"
 [[ "$name_80" == "$name" ]] ||
     { echo "AWS MySQL Recipe DB instance names must not depend on the version" >&2; exit 1; }
+
+# The Amazon RDS CA Secret for the Environment's Region, in the app's
+# namespace. Radius deletes it with the app, and creates it after the DB
+# instance, so a deploy that fails earlier leaves no Secret.
+resources="$(aws_resources cluster-a ns-a "$ID" 8.4)" || exit 1
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-rds-ca ns-a us-east-2 || exit 1
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$resources")" ns-a db-rds-ca || exit 1
+jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$AWS_TEMPLATE" >/dev/null ||
+    { echo "AWS MySQL Recipe CA Secret must depend on the DB instance" >&2; exit 1; }
+resources="$(REGION=ap-southeast-6 aws_resources cluster-a ns-a "$ID" 8.4)" || exit 1
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c '."core/Secret"' <<<"$resources")" db-rds-ca ns-a ap-southeast-6 || exit 1
+
+# A Region without a bundle fails before any AWS resource. Without a Region,
+# the Recipe leaves the error to the AWS resources.
+if output="$(REGION=xx-unknown-1 aws_resources cluster-a ns-a "$ID" 8.4 2>&1)"; then
+    echo "AWS MySQL Recipe must fail for a Region without a CA bundle" >&2
+    exit 1
+fi
+grep -qF "This Recipe has no Amazon RDS CA bundle for AWS Region 'xx-unknown-1'" <<<"$output" ||
+    { echo "AWS MySQL Recipe gave an unexpected error for an unknown Region: $output" >&2; exit 1; }
+resources="$(REGION='' aws_resources cluster-a ns-a "$ID" 8.4)" || exit 1
+jq -e '."AWS.RDS/DBInstance" != null' <<<"$resources" >/dev/null ||
+    { echo "AWS MySQL Recipe must still send the AWS resources without a Region" >&2; exit 1; }
 
 # The aws-eks pack must pass every required Recipe parameter and nothing the
 # Recipe does not declare.

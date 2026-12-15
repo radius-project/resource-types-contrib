@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: RDS CA Bundles
+
+# Checks that the Amazon RDS regional CA bundles in Data/shared/aws-rds-ca,
+# which the AWS database Recipes put in their <name>-rds-ca Secret, match
+# https://truststore.pki.rds.amazonaws.com, and that every Region in the
+# global bundle has one. A failure means AWS added a Region or changed a
+# bundle: run `make update-rds-ca-bundles` and open a pull request.
+#
+# It uses no cloud account and no cluster, and it doesn't block pull requests.
+
+on:
+  schedule:
+    - cron: "17 9 * * 1" # 09:17 UTC Mondays
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check Amazon RDS CA bundles
+    if: github.repository_owner == 'radius-project'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Amazon RDS CA bundles
+        run: make check-rds-ca-bundles

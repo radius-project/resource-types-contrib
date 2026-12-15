@@ -10,7 +10,7 @@ set -euo pipefail
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$TEST_DIR/../../.." && pwd)"
 BICEP="$HOME/.rad/bin/bicep"
-RECIPE_PATH="$TEST_DIR/../recipes/aws/bicep/aws-rds-sqlserver.bicep"
+RECIPE=Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep
 PACK_PATH="$REPO_ROOT/recipe-packs/aws-eks/aws-eks.bicep"
 CHECK_FAILED="Invalid Radius.Data/sqlServerDatabases properties for Amazon RDS for SQL Server"
 
@@ -24,11 +24,14 @@ bicep_string() {
     jq -rn --arg value "$1" --arg q "'" '$q + ($value | gsub("\\\\"; "\\\\") | gsub($q; "\\" + $q) | gsub("\\$\\{"; "\\${")) + $q'
 }
 
-# `extension aws` resolves through a bicepconfig.json next to the file, so
-# compile a copy in a scratch directory.
+# shellcheck source=.github/scripts/lib-rds-ca-test.sh
+source "$REPO_ROOT/.github/scripts/lib-rds-ca-test.sh"
+
+# `extension aws` resolves through a bicepconfig.json next to the file or in a
+# parent directory, so compile a copy in a scratch directory.
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sqlserver-aws-recipe-XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
-cp "$RECIPE_PATH" "$WORK_DIR/recipe.bicep"
+RECIPE_COPY="$(rtc_stage_data_recipe "$REPO_ROOT" "$RECIPE" "$WORK_DIR")"
 cp "$PACK_PATH" "$WORK_DIR/pack.bicep"
 cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
 {
@@ -39,7 +42,7 @@ cat >"$WORK_DIR/bicepconfig.json" <<'EOF'
   }
 }
 EOF
-TEMPLATE=$("$BICEP" build --stdout "$WORK_DIR/recipe.bicep")
+TEMPLATE=$("$BICEP" build --stdout "$RECIPE_COPY")
 # bicep snapshot evaluates resources, not outputs, so evaluate the compiled
 # template with one more resource whose properties are the Recipe result.
 jq --argjson result "$(jq '.outputs.result.value' <<<"$TEMPLATE")" '
@@ -57,8 +60,12 @@ jq -e '
 
 ID=/planes/radius/local/resourceGroups/test/providers/Radius.Data/sqlServerDatabases/db
 
+# The Environment's AWS Region. Set it before a call to test another one.
+REGION=us-east-2
+
 # Evaluates the Recipe and prints the resources that a deploy would send,
-# keyed by resource type, plus the evaluated result as "result", or the error
+# keyed by resource type, plus the CA Secret as "rdsCa" and the evaluated
+# result as "result", or the error
 # when the Recipe fails. Arguments: the cluster, the namespace, the resource
 # ID, the Bicep text of the resource properties, and optionally
 # allocatedStorage. Returns 1 when the Recipe fails.
@@ -70,6 +77,7 @@ param context = {
   application: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/applications/app', name: 'app' }
   environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test', name: 'test' }
   runtime: { kubernetes: { namespace: '$namespace' } }
+  aws: { region: '$REGION' }
   resource: {
     id: '$resource_id'
     name: 'db'
@@ -87,7 +95,10 @@ EOF
         echo "$output"
         return 1
     fi
-    jq -c '.predictedResources | map({key: (if .properties.alias == "result" then "result" else .type | sub("@.*$"; "") end), value: .properties}) | from_entries' \
+    jq -c '.predictedResources | map({key: (
+        if .properties.alias == "result" then "result"
+        elif (.properties.metadata.name // "" | endswith("-rds-ca")) then "rdsCa"
+        else .type | sub("@.*$"; "") end), value: .properties}) | from_entries' \
         "$WORK_DIR/recipe.snapshot.json"
 }
 
@@ -179,10 +190,27 @@ fi
 # endpoint that RDS returns.
 jq -e --arg name "$name" --arg pod "$pod_name" '
   .result.properties |
-  .resources == ["/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/\($name)-admin", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Pod/\($pod)"] and
+  .resources == ["/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/\($name)-admin", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Pod/\($pod)", "/planes/kubernetes/local/namespaces/ns-a/providers/core/Secret/db-rds-ca"] and
   .values.port == 1433 and .values.database == "appdb" and
   (.values.host | contains("reference(\u0027instance\u0027).properties.Endpoint.Address"))
 ' <<<"$out" >/dev/null || fail "unexpected result: $(jq -c .result <<<"$out")"
+
+# The Amazon RDS CA Secret for the Environment's Region, in the app's
+# namespace. Radius deletes it with the app, and creates it after the DB
+# instance, so a deploy that fails earlier leaves no Secret.
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c .rdsCa <<<"$out")" db-rds-ca ns-a us-east-2 || fail "unexpected CA Secret"
+rtc_check_rds_ca_result "$(jq -c '.result.properties' <<<"$out")" ns-a db-rds-ca || fail "unexpected result"
+jq -e '.resources.rdsCa.dependsOn == ["instance"]' <<<"$TEMPLATE" >/dev/null || fail "the CA Secret must depend on the DB instance"
+out_region="$(REGION=sa-west-1 resources "$VALID")"
+rtc_check_rds_ca_secret "$REPO_ROOT" "$(jq -c .rdsCa <<<"$out_region")" db-rds-ca ns-a sa-west-1 || fail "the CA Secret must follow the Region"
+
+# A Region without a bundle fails before any AWS resource. Without a Region,
+# the Recipe leaves the error to the AWS resources.
+if output="$(REGION=xx-unknown-1 snapshot cluster-a ns-a "$ID" "$VALID")"; then
+    fail "a Region without a CA bundle must fail"
+fi
+grep -qF "This Recipe has no Amazon RDS CA bundle for AWS Region 'xx-unknown-1'" <<<"$output" || fail "unexpected error for an unknown Region: $output"
+REGION='' resources "$VALID" | jq -e '."AWS.RDS/DBInstance" != null' >/dev/null || fail "without a Region, the Recipe must still send the AWS resources"
 
 # Kubernetes can't change most of a Pod's spec, so another database or
 # username needs another Pod. The password is in the Secret, so it doesn't.

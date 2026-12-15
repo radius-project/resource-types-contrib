@@ -43,9 +43,10 @@ MySQL client for TLS — for example, by passing
 `ssl: { minVersion: 'TLSv1.2' }` to the Node.js `mysql2` driver.
 
 The Azure and AWS Recipes enforce the requested policy on the server. The
-AWS Recipe's server is not publicly accessible; see
-[Transport policy](../../recipe-packs/aws-eks/README.md#transport-policy) for
-the certificate authority clients need to verify it. The Kubernetes
+AWS Recipe's server is not publicly accessible. To verify its certificate,
+mount `ca.pem` from the Kubernetes Secret `<name>-rds-ca` that the AWS Recipe
+creates in the app's namespace; see
+[Amazon RDS CA bundle](../../recipe-packs/aws-eks/README.md#amazon-rds-ca-bundle). The Kubernetes
 Recipes enforce `tls` through MySQL's `require_secure_transport` setting.
 An omitted or `required` policy rejects plaintext TCP connections. `optional`
 permits plaintext without disabling TLS. Both Recipes keep the MySQL image's
