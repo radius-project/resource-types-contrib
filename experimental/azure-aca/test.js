@@ -73,6 +73,8 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
         }
       } else {
         assert.match(JSON.stringify(template.outputs.result), /reference\(.*\.configuration\.ingress\.fqdn/);
+        // Headless output must resolve without substituting a provider FQDN.
+        fs.writeFileSync(path.join(dir, 'containers-output.bicep'), synthetic);
         synthetic = synthetic.replace('app.properties.configuration.ingress.fqdn', "'${app.name}.internal.example.invalid'");
       }
       fs.writeFileSync(copy, synthetic);
@@ -219,6 +221,12 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     assert.equal(configuration.ingress.external, false);
     assert.equal(configuration.ingress.targetPort, 8080);
     assert.equal(configuration.dapr.appPort, 8081);
+    delete client.properties.containers.client.ports;
+    const subscriber = consumer();
+    assert.equal(subscriber.properties.configuration.ingress, null);
+    assert.deepEqual(subscriber.properties.configuration.dapr, configuration.dapr);
+    assert.deepEqual(subscriber.identity, app.identity);
+    assert.deepEqual(subscriber.properties.template, template);
     client.properties.connections.broker.disableDefaultEnvVars = true;
     assert.deepEqual(consumer().properties.template.containers[0].env, []);
     client.properties.connections.broker.disableDefaultEnvVars = false;
@@ -715,6 +723,84 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
   assert.deepEqual(updated.properties.template.volumes, []);
   assert.equal(updated.properties.template.containers[0].probes, undefined);
 
+  await t.test('removing the listener clears ingress and hosts but preserves the app and its dependencies', () => {
+    const worker = structuredClone(web);
+    const spec = worker.properties.containers.web;
+    worker.properties.status = { computedValues: deployment.outputs.result.values };
+    delete spec.ports;
+    const headless = snapshot('containers-output', {
+      ...recipes[web.type].parameters,
+      context: { resource: worker, azure: { resourceNameHash: '0123456789abcdef' } },
+    });
+    const expected = structuredClone(aca);
+    expected.properties.configuration.ingress = null;
+    assert.deepEqual(headless.predictedResources, [expected]);
+    assert.deepEqual(headless.outputs.result, {
+      resources: [aca.id], values: { ...deployment.outputs.result.values, hosts: {} },
+    });
+    spec.ports = {};
+    const empty = recipe(worker);
+    assert.deepEqual(empty.predictedResources, headless.predictedResources);
+    assert.deepEqual(empty.outputs, headless.outputs);
+    assert.throws(() => recipe(worker, direct), /Direct external ingress requires an HTTP listener/);
+
+    worker.properties.status.computedValues = headless.outputs.result.values;
+    spec.ports = web.properties.containers.web.ports;
+    const restored = recipe(worker);
+    assert.deepEqual(restored.predictedResources, deployment.predictedResources);
+    assert.deepEqual(restored.outputs, deployment.outputs);
+  });
+
+  await t.test('headless replicas support outbound Dapr and CPU scaling, not HTTP activation', () => {
+    const worker = workload('worker', {
+      containers: { job: { image: http.image }, agent: { image: http.image, ports: {} } },
+      extensions: { daprSidecar: { appId: 'worker' } },
+      autoScaling: { metrics: [{ kind: 'cpu', target: { averageUtilization: 60 } }] },
+    });
+    const renderWorker = () => recipe(worker, direct, '5555555555555555');
+    const result = renderWorker();
+    const { configuration, template } = result.predictedResources[0].properties;
+    assert.equal(configuration.ingress, null);
+    assert.deepEqual(result.outputs.result.values.hosts, {});
+    assert.deepEqual(configuration.dapr, { enabled: true, appId: 'worker', appProtocol: 'http' });
+    assert.equal(template.scale.minReplicas, 1);
+    assert.equal(template.scale.rules[0].name, 'cpu');
+    worker.properties.extensions.daprSidecar.appPort = 3500;
+    assert.throws(renderWorker, /Dapr reserves/);
+    worker.properties.extensions.daprSidecar.appPort = 8081;
+    worker.properties.autoScaling.metrics.push({ kind: 'custom', customMetric: 'httpConcurrency', target: { averageValue: 5 } });
+    assert.throws(renderWorker, /require an HTTP listener/);
+    worker.properties.autoScaling.metrics.shift();
+    worker.properties.replicas = 0;
+    assert.throws(renderWorker, /require an HTTP listener/);
+  });
+
+  await t.test('normalize equivalent regular and init CPU decimals without rounding or changing allocation policy', () => {
+    const spec = (cpu, memoryInMib) => ({ image: http.image, resources: { requests: { cpu, memoryInMib } } });
+    const worker = workload('decimal', {
+      containers: { main: spec('1', 2048), agent: spec('0.5', 1024), setup: { ...spec('2', 4096), initContainer: true } },
+    });
+    const renderWorker = () => recipe(worker).predictedResources;
+    const original = renderWorker();
+    const { main, agent, setup } = worker.properties.containers;
+    main.resources.requests.cpu = '1.00';
+    agent.resources.requests.cpu = '0.50';
+    setup.resources.requests.cpu = '2.0000';
+    assert.deepEqual(renderWorker(), original);
+    for (const cpu of ['0.5000000000000000001', '0.51', '0.5.0', '0.5e0', '0.5 ', '1.', '0.25']) {
+      agent.resources.requests.cpu = cpu;
+      assert.throws(renderWorker, /CPU/);
+    }
+    agent.resources.requests.cpu = '0.5000';
+    setup.resources.requests.cpu = '2.001';
+    assert.throws(renderWorker, /CPU/);
+    setup.resources.requests.cpu = '2.0';
+    main.resources.limits = main.resources.requests;
+    assert.throws(renderWorker, /limits/);
+    delete main.resources.limits;
+    assert.deepEqual(renderWorker(), original);
+  });
+
   await t.test('enable and remove managed Dapr without changing ingress, workload or ownership', () => {
     const copy = structuredClone(web);
     copy.properties.extensions = { daprSidecar: { appId: 'orders-api2', appPort: 9090 } };
@@ -853,7 +939,9 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     for (const [containers, message] of [
       [{ setup: init }, /at least one regular/],
       [{ api, API: init }, /unique after lowercasing/],
-      [{ worker: sibling }, /one HTTP port/],
+      [{ worker: { ...sibling, ports: { http: {} } } }, /requires containerPort/],
+      [{ worker: { ...sibling, ports: { http: { containerPort: 0 } } } }, /between 1 and 65535/],
+      [{ worker: { ...sibling, ports: { ...api.ports, extra: { containerPort: 8000 } } } }, /one HTTP port/],
       [{ api, other: api }, /one HTTP port/],
       [{ api, setup: { ...init, ports: api.ports } }, /Init containers cannot/],
       [{ api, setup: { ...init, livenessProbe: { tcpSocket: { port: 80 } } } }, /Init containers cannot/],
@@ -1109,6 +1197,17 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
   assert.throws(variables, /one nonempty host/);
   frontend.connections.backend.properties.status.computedValues = { hosts, private: token };
   assert.deepEqual(variables(), client.env);
+  const peer = frontend.connections.backend.properties;
+  const originalContainers = peer.containers;
+  peer.containers = { web: { image: http.image } };
+  assert.throws(variables, /one nonempty host/);
+  peer.hosts = {};
+  assert.throws(variables, /one nonempty host/);
+  frontend.properties.connections.backend.disableDefaultEnvVars = true;
+  assert.deepEqual(variables(), [client.env[0]]);
+  frontend.properties.connections.backend.disableDefaultEnvVars = false;
+  peer.containers = originalContainers;
+  delete peer.hosts;
   frontend.connections.backend.id = disk.id;
   assert.throws(variables, /declared source/);
   frontend.connections.backend.id = web.id;
@@ -1119,7 +1218,7 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
   delete frontend.connections.BACKEND;
 
   const [example] = snapshot('frontend-route', { environment, applicationName: 'fixture' }).predictedResources;
-  const route = { ...example.properties, type: 'Radius.Compute/routes' };
+  const route = resource('Radius.Compute/routes', example.properties.name, example.properties.properties);
   const [rule] = route.properties.rules;
   assert.equal(route.name, 'fixture-route');
   assert.deepEqual(rule.matches, [{ httpPath: '/' }]);
@@ -1133,7 +1232,8 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
   }]));
   const context = { resource: route, application: { id: applicationId }, environment: { id: environment }, azure: { resourceNameHash: '3333333333333333' } };
   const routed = pack({ ...options, allowHttpRoutes: true });
-  const render = (pack = routed) => snapshot('routes', { ...pack[route.type].parameters, context, fixtures });
+  const render = (pack = routed, request = context, targets = fixtures) =>
+    snapshot('routes', { ...pack[route.type].parameters, context: request, fixtures: targets });
   assert.equal(routed[route.type].source, `${options.recipeRepository}/routes:v1`);
   assert.throws(() => render(recipes), /allowHttpRoutes/);
   assert.throws(() => pack({ ...options, allowHttpRoutes: true, externalIngressContainerId: web.id }), /not both/);
@@ -1143,6 +1243,56 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
   assert.equal(config.properties.rules[0].targets[0].containerApp, front.name);
   assert.match(first.outputs.result, /'listener', createObject\('hostname', reference\(.*\.fqdn, 'port', 443, 'protocol', 'HTTPS'/);
   assert.ok(first.outputs.result.includes(`createArray('${config.id}')`));
+
+  await t.test('keep two route owners independent of image changes, route changes and unrelated peers', () => {
+    const other = structuredClone(context);
+    other.resource.name = 'other-route';
+    other.resource.id = `${prefix}/Radius.Compute/routes/other-route`;
+    other.azure.resourceNameHash = '4444444444444444';
+    const otherRule = other.resource.properties.rules[0];
+    otherRule.matches = [{ httpPath: '/other' }];
+    const sibling = render(routed, other);
+    const [otherConfig] = sibling.predictedResources;
+    assert.equal(otherConfig.id, `${acaEnvironmentId}/httpRouteConfigs/route4444444444444444`);
+    assert.equal(otherConfig.properties.rules[0].targets[0].containerApp, front.name);
+    for (const rendered of [first, sibling]) {
+      assert.equal(rendered.predictedResources.length, 1);
+      assert.ok(rendered.outputs.result.startsWith(`[createObject('resources', createArray('${rendered.predictedResources[0].id}'), 'values',`));
+    }
+
+    const original = recipe(frontend, routed);
+    assert.deepEqual(original.predictedResources, [front]);
+    assert.deepEqual(original.outputs.result.resources, [front.id]);
+    const revision = structuredClone(frontend);
+    revision.properties.containers.frontend.image = 'example.invalid/web:v2';
+    const next = recipe(revision, routed, 'fedcba9876543210');
+    const expected = structuredClone(front);
+    expected.properties.template.containers[0].image = revision.properties.containers.frontend.image;
+    assert.deepEqual(next.predictedResources, [expected]);
+    assert.deepEqual(next.outputs, original.outputs);
+    const targets = { [revision.name]: {
+      id: revision.id, properties: { ...revision.properties, hosts: next.outputs.result.values.hosts },
+    } };
+    assert.deepEqual(render(routed, context, targets).predictedResources, [config]);
+    assert.deepEqual(render(routed, other, targets).predictedResources, [otherConfig]);
+
+    otherRule.destinationContainer.resourceId = second.id;
+    const redirected = render(routed, other);
+    assert.equal(redirected.predictedResources[0].id, otherConfig.id);
+    assert.equal(redirected.predictedResources[0].properties.rules[0].targets[0].containerApp, 'ca-2222222222222222');
+    assert.deepEqual(redirected.outputs, sibling.outputs);
+    assert.deepEqual(render().predictedResources, [config]);
+    assert.deepEqual(recipe(frontend).predictedResources, [front]);
+
+    // The target still reports its old host after removing the port.
+    otherRule.destinationContainer.resourceId = frontend.id;
+    delete targets[frontend.name].properties.containers.frontend.ports;
+    assert.throws(() => render(routed, other, targets), /container name and HTTP port/);
+    const corrected = render(routed, other);
+    assert.deepEqual(corrected.predictedResources, sibling.predictedResources);
+    assert.deepEqual(corrected.outputs, sibling.outputs);
+  });
+
   rule.matches.push({ httpPath: '/demo' });
   route.properties.rules.push({
     matches: [{ httpPath: '/demo/items/ ' }, { httpPath: '/help' }],

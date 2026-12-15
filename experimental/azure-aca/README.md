@@ -11,7 +11,7 @@ This prototype implements a subset of [radius-project/radius#13377](https://gith
 
 ## Scope
 
-- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource becomes one Container App with one or more regular Linux containers, optional init containers, one HTTP listener on a TCP port, fixed or autoscaled replicas and optional ACA-managed Dapr. No resource limits, working directory or platform options.
+- [Containers](modules/containers.bicep): each `Radius.Compute/containers` resource owns one Container App with one or more regular Linux containers, optional init containers, zero or one HTTP listener, fixed or autoscaled replicas and optional ACA-managed Dapr. No resource limits, working directory or platform options.
 - [Routes](modules/routes.bicep): one `Microsoft.App/managedEnvironments/httpRouteConfigs` per `Radius.Compute/routes` resource, with an HTTPS listener on port 443. The route owns only this child resource. Different rules can target different Container Apps.
 - [Secrets](modules/secrets.bicep): each generic Radius secret holds one or more nonempty string keys in its own vault. Its user-assigned identity has **Key Vault Secrets User** on that vault, not individual keys. ACA resolves versionless URLs. No base64, secret volumes or registry credentials.
 - [Persistent volumes](modules/persistentvolumes.bicep): each positive `sizeInGib` provisions one `ReadWriteMany` SMB share. A container can mount multiple shares. The storage account key goes directly to the environment storage binding. Other workloads in the same environment can reference that binding; use a trusted test environment.
@@ -22,19 +22,25 @@ This prototype implements a subset of [radius-project/radius#13377](https://gith
 
 Declare dependencies in `connections`. A peer container supplies only `CONNECTION_<ALIAS>_HOSTS`, a JSON map keyed by the original container name. A Dapr connection supplies only `CONNECTION_<ALIAS>_COMPONENTNAME`. Secret keys use `CONNECTION_<ALIAS>_<KEY>` references and volume defaults expose the declared size and access mode. Explicit variables override defaults; `disableDefaultEnvVars` suppresses injection, not authorization.
 
+### Headless and HTTP workloads
+
+For a background worker or outbound-only service, omit `ports` or set `ports: {}` on every regular container. The recipe sets `configuration.ingress` to `null` and returns `hosts: {}` without reading an FQDN. A headless app cannot be a route destination or the target of `externalIngressContainerId`. It needs at least one replica and can scale on CPU or memory, not HTTP concurrency. For a dependency on a headless peer, set `disableDefaultEnvVars: true` on the connection. Default host injection requires a real endpoint, even if a previous revision had one.
+
+For HTTP, declare one TCP `containerPort` (1–65535) on one regular container. ACA creates private ingress even without a route. Only the listener's original Radius key appears in `hosts` and is eligible for routing. Remove or redirect dependent routes and update consumers before removing the port. Removing the port clears ingress on the same app; removing a route alone leaves the listener intact.
+
 ### Sidecars and init containers
 
-Use [co-located containers](https://learn.microsoft.com/azure/container-apps/containers#multiple-containers) for processes that share a network, revision and scaling lifecycle. Exactly one regular container declares one TCP port for HTTP ingress. Only its original Radius key appears in `hosts` and is eligible for routing. Other processes can listen on distinct local ports without declaring them. Container names must be valid and distinct after lowercasing.
+Use [co-located containers](https://learn.microsoft.com/azure/container-apps/containers#multiple-containers) for processes that share a network, revision and scaling lifecycle. Other processes can listen on distinct local ports without declaring them. Container names must be valid and distinct after lowercasing.
 
 `initContainer: true` entries run sequentially in alphabetical key order, not declaration order. Use zero-padded keys such as `init-01` and `init-02`. They cannot declare ports or probes. Regular containers start after the init steps succeed, with no ordering guarantee among siblings.
 
 Connection defaults apply to **every** regular and init container. Explicit variables override them only in that container. When only one sibling needs a secret, set `disableDefaultEnvVars: true` on the connection and declare its `secretKeyRef` only there. Mount paths must not overlap within a container, but siblings can mount the same volume at the same path. ACA identities and registry configuration belong to the app, not individual containers. Only co-locate mutually trusted workloads.
 
-Omitting requests allocates 0.25 vCPU and 512 MiB **per container**. Request matching multiples (`'0.25'`, `'0.5'`, `'0.75'`, `'1'`, etc.). The prototype uses the Consumption-only profile ceiling of 2 vCPU and 4096 MiB per replica, not the maximum of every ACA plan. Regular containers count together; each sequential init step is checked separately.
+Omitting requests allocates 0.25 vCPU and 512 MiB **per container**. Set `resources.requests.cpu` and `memoryInMib` together in matching multiples of 0.25 vCPU and 512 MiB. Trailing fractional zeros are optional: `'0.50'` and `'0.5'` both require 1024 MiB; `'1.00'` and `'1'` both require 2048 MiB. Malformed and off-grid values are rejected, not rounded. The prototype uses the Consumption-only profile ceiling of 2 vCPU and 4096 MiB per replica, not the maximum of every ACA plan. Regular containers count together; each sequential init step is checked separately. `resources.limits` is unsupported.
 
 ### ACA-managed Dapr sidecar
 
-ACA manages [one Dapr sidecar per replica](https://learn.microsoft.com/azure/container-apps/dapr-overview) for the whole Container App. The recipe uses the generated ACA app name as the stable Dapr app ID and the regular container's HTTP ingress target port as the application port. It adds no workload image or separate resource. Remove `daprSidecar` and redeploy to explicitly disable Dapr.
+ACA manages [one Dapr sidecar per replica](https://learn.microsoft.com/azure/container-apps/dapr-overview) for the whole Container App. The recipe defaults the Dapr app ID to the generated ACA app name and `appPort` to the declared HTTP listener, if any. A headless subscriber can set `extensions: { daprSidecar: { appPort: 8081 } }` for callbacks without exposing ACA ingress. Without either port, the recipe omits `appPort`; it does not invent a listener. Remove `daprSidecar` and redeploy to explicitly disable Dapr.
 
 Set `properties.extensions.daprSidecar` to `{}` for the defaults or supply `appId` and `appPort`. The application must listen for HTTP on the chosen port. This setting does not change ingress or routes. Use an ID unique in the ACA environment. This prototype accepts 1–32 lowercase letters, digits and single hyphens, starting with a letter and ending with a letter or digit. Ports must be 1–65535. When Dapr is enabled, neither the ingress target nor `appPort` can use the sidecar's ports 3500 and 50001.
 
@@ -108,6 +114,8 @@ All apps are internal by default. [ACA environment routes can expose internal ap
 
 Deploy the target containers before their routes. A destination is not a Radius connection. The recipe reads the existing Radius container in the route's group, compares the full ID, application, environment, container name and port, then extracts the ACA app name from `properties.hosts[containerName]` after checking the managed environment's internal domain. It does not hash the route ID to guess the target or change existing Container App names.
 
+Each HTTP route owns only its own `httpRouteConfigs` child. Multiple routes can target the same app without sharing ownership. The container recipe owns only its app, not its routes or connected resources. With the same `context.azure.resourceNameHash`, changing an image or a route rule keeps the respective Azure resource ID stable.
+
 Only HTTP rules with path matches are supported. Omitted `kind` means HTTP; omitted `httpPath` means `/`. More specific paths come first, with declaration order breaking ties. `/shop` matches `/shop` and `/shop/items`, not `/shopping`. Paths are case-sensitive and forwarded unchanged. The recipe rejects custom hostnames, non-HTTP kinds, method, header and query filters, empty rules or match lists, and nonliteral or relative paths.
 
 ## Prerequisites
@@ -118,7 +126,7 @@ Use an existing Consumption-capable environment in the **same subscription and A
 
 For the optional route, the recipe deployment needs read access to the Radius containers and managed environment, plus permission to create, update and delete `httpRouteConfigs` on that environment. Use an Azure CLI with `az containerapp env http-route-config list`.
 
-From the repository root, prepare the ignored Bicep configuration. With Node.js 24, `rad` and cached Radius types, `node --test test.js` generates a temporary local state store extension, compiles both samples, the shared route, pack and recipes, and checks snapshots with synthetic provider reads. It neither publishes images nor runs the applications. Validate the actual workload behavior separately as described below.
+From the repository root, prepare the ignored Bicep configuration. With Node.js 24, `rad` and cached Radius types, `node --test test.js` generates a temporary local state store extension, compiles both samples, the shared route, pack and recipes, and checks snapshots with synthetic provider reads. The snapshots compare repeat renders, image-only and route-only changes, independent owners, listener removal and restoration, and corrected invalid inputs. They do not run the applications or prove Azure deletion, concurrency or recovery behavior.
 
 ```bash
 cd experimental/azure-aca
@@ -238,3 +246,10 @@ Use only the dedicated group you recorded. Check `rad resource list -g "$group" 
 2. Delete `voting-frontend` for Voting, or `dapr-frontend` **then** `dapr-backend` for Dapr. For each, run `rad resource delete Radius.Compute/containers "$name" -g "$group" --yes` and `az resource wait --deleted --ids "$app_id" --api-version 2025-01-01 --timeout 600` using that app's recorded ID before continuing.
 3. Run `rad app delete "$app" -g "$group" --yes`. Verify the Voting vault, secret, grant and identity or the generated Dapr component are gone. A soft-deleted vault can reserve its name. Leave the existing ACA environment, Redis, its data, preauthorized identity and permissions to the platform operator.
 4. After confirming no unrelated resources remain, run `rad env delete demo -g "$group" --yes`, `rad recipe-pack delete azure-aca -g "$group" --yes`, then `rad group delete "$group" --yes`. The last command cascades: never use it on a shared group. Verify the group is absent with `rad group list`. The published images remain in the registry.
+
+## Deferred for later
+
+- **P1 — Live validation:** verify Voting and Radius Dapr end to end. Exercise failed and concurrent updates, independent route deletion, same-ID recreation, listener removal and restoration, and cleanup without orphaning resources or disturbing peers.
+- **P2 — Automation and references:** add opt-in CI with explicit ACA platform filtering. Align resource relationships with the [resource-reference schema proposal](https://github.com/radius-project/resource-types-contrib/pull/508) when available.
+- **P3 — Networking and parity:** evaluate [native TCP and port remapping](https://github.com/radius-project/resource-types-contrib/pull/509) once the [delegation design](https://github.com/radius-project/radius/pull/13481) and [Radius runtime and deployment planner](https://github.com/radius-project/radius/pull/13772) support dispatch alongside independently owned HTTP routes. Defer Terraform parity, additional L7 matching and Picture Analysis until their prerequisites are agreed.
+- **P4 — Production release:** agree on supported versions, packaging and publication for the [production ACA pack](https://github.com/radius-project/radius/issues/13015). This prototype remains outside automatic publication.

@@ -45,14 +45,21 @@ var workloads = (props.?restartPolicy ?? 'Always') != 'Always' || !empty(props.?
 var regular = filter(workloads, item => item.value.?initContainer != true)
 var init = filter(workloads, item => item.value.?initContainer == true)
 var invalidInit = filter(init, item => !empty(item.value.?ports ?? {}) || item.value.?readinessProbe != null || item.value.?livenessProbe != null)
-var listeners = filter(regular, item => !empty(item.value.?ports ?? {}))
+
+func httpListeners(containers array) array =>
+  filter(containers, item => item.value.?initContainer != true && !empty(items(item.value.?ports ?? {})))
+
+var listeners = httpListeners(workloads)
 var owner = empty(regular) ? fail('ACA requires at least one regular container.')
   : !empty(invalidInit) ? fail('Init containers cannot declare ports or probes.')
-  : length(listeners) == 1 ? listeners[0] : fail('Declare one HTTP port across all regular containers.')
-var ports = items(owner.value.ports)
-var port = length(ports) == 1 && (ports[?0].?value.?protocol ?? 'TCP') == 'TCP'
-  ? ports[0].value.containerPort
-  : fail('ACA requires one HTTP port using TCP.')
+  : length(listeners) > 1 ? fail('Declare at most one HTTP port across all regular containers.')
+  : listeners[?0]
+var ports = items(owner.?value.?ports ?? {})
+var port = owner == null ? null
+  : length(ports) != 1 || (ports[?0].?value.?protocol ?? 'TCP') != 'TCP'
+    ? fail('ACA requires one HTTP port using TCP.')
+    : ports[0].value.?containerPort ?? fail('A declared HTTP port requires containerPort.')
+var external = !empty(externalIngressContainerId) && externalIngressContainerId =~ context.resource.id
 
 var extensions = props.?extensions ?? {}
 var daprSidecar = empty(filter(items(extensions), entry => entry.key != 'daprSidecar'))
@@ -71,9 +78,11 @@ var dapr = daprSidecar == null ? { enabled: false }
       appId: validDaprAppId(daprAppId)
         ? daprAppId
         : fail('Dapr appId must be 1-32 lowercase letters, digits or single hyphens, starting with a letter and ending with a letter or digit.')
-      appPort: contains(reservedPorts, port) || contains(reservedPorts, daprAppPort)
-        ? fail('Dapr reserves ports 3500 and 50001. Choose other ingress and app ports.')
-        : daprAppPort >= 1 && daprAppPort <= 65535 ? daprAppPort : fail('Dapr appPort must be between 1 and 65535.')
+      ...(daprAppPort != null ? {
+        appPort: contains(reservedPorts, port ?? 0) || contains(reservedPorts, daprAppPort)
+          ? fail('Dapr reserves ports 3500 and 50001. Choose other ingress and app ports.')
+          : daprAppPort >= 1 && daprAppPort <= 65535 ? daprAppPort : fail('Dapr appPort must be between 1 and 65535.')
+      } : {})
       appProtocol: 'http'
     }
 
@@ -105,6 +114,8 @@ var kinds = map(metrics, metric => metric.kind)
 var rules = autoscaling == null ? []
   : empty(metrics) || length(union(kinds, [])) != length(kinds)
   ? fail('Specify at least one scaling metric and at most one of each kind.')
+  : port == null && (replicas == 0 || !empty(filter(metrics, metric => metric.?customMetric == 'httpConcurrency')))
+    ? fail('HTTP concurrency and scale to zero require an HTTP listener.')
   : replicas == 0 && kinds != ['custom']
     ? fail('Only HTTP concurrency can scale to zero. CPU and memory need at least one replica.')
     : map(metrics, metric => scaleRule(metric))
@@ -164,8 +175,15 @@ func healthChecks(spec object) object =>
     )
   }
 
+// Compare decimal text before json() can round a value just off the quarter-CPU grid.
+func decimalCpu(parts array) string =>
+  length(parts) == 1 ? '${parts[0]}.00'
+  : length(parts) == 2 && !empty(parts[1]) && empty(replace(skip(parts[1], 2), '0', ''))
+    ? '${parts[0]}.${take('${parts[1]}0', 2)}'
+    : fail('Specify CPU as a decimal in 0.25 CPU increments.')
+
 func allocation(cpu string, mib int) object =>
-  mib > 0 && mib == (indexOf(['0.25', '0.5', '0.75', '1', '1.25', '1.5', '1.75', '2'], cpu) + 1) * 512
+  mib > 0 && mib == (indexOf(['0.25', '0.50', '0.75', '1.00', '1.25', '1.50', '1.75', '2.00'], cpu) + 1) * 512
     ? { cpu: json(cpu), memory: '${mib / 1024}${mib % 1024 == 0 ? '' : '.5'}Gi' }
     : fail('Specify matching CPU and memory requests in 0.25 CPU / 512 MiB increments up to 2 CPU.')
 
@@ -248,10 +266,16 @@ var secretEnv = map(filter(indices, i => !empty(bindings[i].defaultName)), i => 
 var diskEnv = flatten(map(filter(disks, disk => disk.defaults), disk => map(filter(items(disk.resource.properties), p =>
   contains(['sizeInGib', 'allowedAccessModes'], p.key) && p.value != null
 ), p => { name: toUpper('CONNECTION_${disk.alias}_${p.key}'), value: string(p.value) })))
-// As on Kubernetes, hosts is a JSON map keyed by container name. Never forward peer configuration.
+
+// A peer that removed its listener may still have the previous revision's computed hosts.
+func peerHosts(properties object) object =>
+  properties.?containers != null && empty(httpListeners(items(properties.?containers ?? {})))
+    ? {}
+    : (properties.?hosts ?? properties.?status.?computedValues.?hosts ?? {})
+
 var peerDefaults = map(filter(peers, peer => peer.defaults), peer => {
   name: toUpper('CONNECTION_${peer.alias}_HOSTS')
-  hosts: peer.resource.properties.?hosts ?? peer.resource.properties.?status.?computedValues.?hosts ?? {}
+  hosts: peerHosts(peer.resource.properties)
 })
 var defaults = length(links) == length(secrets) + length(disks) + length(peers) + length(components)
   ? concat(secretEnv, diskEnv, peerDefaults, componentEnv)
@@ -350,7 +374,7 @@ var specs = map(workloads, (item, i) => {
     image: item.value.image
     command: item.value.?command
     args: item.value.?args
-    resources: allocation(requests(item.value).?cpu ?? '', requests(item.value).?memoryInMib ?? 0)
+    resources: allocation(decimalCpu(split(requests(item.value).?cpu ?? '', '.')), requests(item.value).?memoryInMib ?? 0)
     env: environments[i]
     volumeMounts: containerMounts(mounts[i], volumeKeys, volumeNames)
     ...(item.value.?initContainer == true ? {} : healthChecks(item.value))
@@ -375,8 +399,8 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       dapr: dapr
       registries: pullFromAcr ? [{ server: server, identity: pullIdentity }] : []
       identitySettings: contains(identities, pullIdentity) ? [{ identity: pullIdentity, lifecycle: 'None' }] : []
-      ingress: {
-        external: !empty(externalIngressContainerId) && externalIngressContainerId =~ context.resource.id
+      ingress: port == null ? (external ? fail('Direct external ingress requires an HTTP listener.') : null) : {
+        external: external
         allowInsecure: false
         transport: 'auto'
         targetPort: port >= 1 && port <= 65535 ? port : fail('The HTTP port must be between 1 and 65535.')
@@ -400,7 +424,7 @@ output result object = {
   resources: [app.id]
   values: {
     legacyRef: legacyRef
-    hosts: {
+    hosts: owner == null ? {} : {
       '${owner.key}': app.properties.configuration.ingress.fqdn
     }
   }
