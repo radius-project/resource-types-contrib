@@ -7,7 +7,7 @@ param context object
 @description('Full ARM ID of the existing Container Apps environment in the Azure provider resource group.')
 param acaEnvironmentId string
 
-@description('Approved Radius owners, consumers, Service Bus namespace, topic and user-assigned identity.')
+@description('Approved binding: Radius owners and consumers, Service Bus namespace name, topic name, and user-assigned identity name.')
 param daprPubSub object
 
 var binding = daprPubSub
@@ -35,7 +35,7 @@ resource bus 'Microsoft.ServiceBus/namespaces@2024-01-01' existing = {
     : fail('Supply a lowercase Service Bus namespace name, not an endpoint or connection string.')
 }
 
-// allowedTopics is a list. Accept exactly one literal name, never a delimiter or wildcard.
+// Dapr treats allowedTopics as a list. Require one literal topic name with no delimiters or wildcards.
 var topicName = binding.topicName
 resource topic 'Microsoft.ServiceBus/namespaces/topics@2024-01-01' existing = {
   parent: bus
@@ -44,7 +44,7 @@ resource topic 'Microsoft.ServiceBus/namespaces/topics@2024-01-01' existing = {
     : fail('Use a single Service Bus topic name with lowercase letters, digits or internal hyphens.')
 }
 
-// With no consumerID override, Dapr uses each app ID as the subscription name.
+// This recipe leaves consumerID unset, so Dapr uses each app ID as the subscription name.
 resource subscriptions 'Microsoft.ServiceBus/namespaces/topics/subscriptions@2024-01-01' existing = [for id in scopes: {
   parent: topic
   name: id

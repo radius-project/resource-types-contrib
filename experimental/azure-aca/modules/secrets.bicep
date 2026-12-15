@@ -1,4 +1,4 @@
-@description('Radius secret context, including the sensitive data value.')
+@description('Radius secret context, including the secret values.')
 @secure()
 param context object
 
@@ -9,7 +9,7 @@ var props = context.resource.properties
 var data = items(props.?data ?? {})
 var keys = map(data, entry => entry.key)
 var previous = props.?status.?computedValues ?? {}
-// Radius preserves status on PUT. Never assign the original "value" slot by sorted key position.
+// Radius preserves status on PUT. Use it to keep "value" with the original key even if the sort order changes.
 var legacyKey = previous.?secretKey ?? (length(data) == 1 ? data[0].key : '')
 var previousKeys = map(items(previous.?keyVaultUrls ?? {}), entry => entry.key)
 var removed = filter(previousKeys, key => !contains(keys, key))

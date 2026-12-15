@@ -7,10 +7,10 @@ param context object
 @description('Full ARM ID of the existing Container Apps environment in the Azure provider resource group.')
 param acaEnvironmentId string
 
-@description('Platform-approved state store owners, consumers, Azure Managed Redis and identity names.')
+@description('Platform-approved state store binding: owners, consumers, Azure Managed Redis instance name, and identity name.')
 param daprStateStore object = {}
 
-@description('Platform-approved configuration store owners, consumers, Azure Managed Redis and identity names.')
+@description('Platform-approved configuration store binding: owners, consumers, Azure Managed Redis instance name, and identity name.')
 param daprConfigurationStore object = {}
 
 var isConfiguration = context.resource.type =~ 'Radius.Dapr/configurationStores'
@@ -46,7 +46,7 @@ resource database 'Microsoft.Cache/redisEnterprise/databases@2025-04-01' existin
   name: 'default'
 }
 
-// Read the actual database policy. OSSCluster would require a cluster-aware client and shard connections.
+// Check the database policy because OSSCluster needs a cluster-aware client that connects to the shards.
 var host = redis.properties.hostName
 var db = database.properties
 var region = split(host, '.')[?1] ?? ''

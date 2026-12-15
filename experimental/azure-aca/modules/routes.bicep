@@ -24,7 +24,7 @@ func normalize(path string) string =>
     ? (path != '/' && endsWith(path, '/') ? take(path, length(path) - 1) : path)
     : fail('ACA routes require an absolute, literal HTTP path.')
 
-// ACA stops at the first match. Order individual matches, not whole multi-path rules.
+// ACA stops at the first match, so sort each path separately even when a rule has several paths.
 var entries = flatten(map(rules, (rule, index) => map(!empty(rule.?matches ?? []) ? rule.matches : fail('Each rule requires matches.'), match => {
   order: index
   path: normalize(pathPrefix(match))
@@ -40,7 +40,7 @@ resource environment 'Microsoft.App/managedEnvironments@2025-07-01' existing = {
     : fail('The ACA environment must be in the Azure provider resource group.')
 }
 
-// Route destinations are not connections. Resolve in this Radius group and check the returned full ID.
+// Route destinations are not connections. Look up each container in this Radius group and verify its full ID.
 resource apps 'Radius.Compute/containers@2025-08-01-preview' existing = [for id in ids: {
   name: last(split(id, '/'))
 }]

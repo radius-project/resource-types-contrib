@@ -7,7 +7,7 @@ param context object
 @description('Full ARM ID of the existing Container Apps environment in the Azure provider resource group.')
 param acaEnvironmentId string
 
-@description('Platform-approved Radius owners, consumers and existing Key Vault and identity names.')
+@description('Platform-approved binding: Radius owners, consumers, existing key vault name, and existing identity name.')
 param daprStore object
 
 var props = context.resource.properties

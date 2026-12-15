@@ -1,21 +1,21 @@
 extension radius
 
-@description('OCI registry and repository prefix containing the published modules, without br: or a trailing slash.')
+@description('OCI registry and repository prefix for the published modules. Omit br: and the trailing slash.')
 param recipeRepository string
 
-@description('Tag published for all enabled modules.')
+@description('Tag shared by all published modules you enable.')
 param recipeTag string
 
 @description('Full ARM ID of an existing Container Apps environment in the Azure provider resource group.')
 param acaEnvironmentId string
 
-@description('Azure region of that Container Apps environment.')
+@description('Azure region of the Container Apps environment.')
 param acaLocation string
 
-@description('Allow environment HTTP routes to expose selected internal apps. Does not change app ingress.')
+@description('Allow HTTP routes in the environment to expose selected internal apps without changing app ingress.')
 param allowHttpRoutes bool = false
 
-@description('For a standalone workload only, the full Radius Container ID to expose directly instead of using routes.')
+@description('Full Radius container ID to expose directly. Use only for a standalone workload without routes.')
 param externalIngressContainerId string = ''
 
 @description('Optional ACR login server for workload images, without a scheme or repository path.')
@@ -34,7 +34,7 @@ type StoreBinding = {
   identityName: string
 }
 
-@description('Optional platform binding for one store. Map each Dapr app ID to its authorized Radius container resource ID.')
+@description('Optional platform binding for one Dapr secret store. Map each Dapr app ID to its approved Radius container ID.')
 param daprStore StoreBinding?
 
 @sealed()
@@ -47,10 +47,10 @@ type RedisBinding = {
   identityName: string
 }
 
-@description('Optional state store binding to an existing Azure Managed Redis instance and its authorized consumers.')
+@description('Optional state store binding. Specify an existing Azure Managed Redis instance and the approved consumers.')
 param daprStateStore RedisBinding?
 
-@description('Optional read-only configuration store binding to an existing Azure Managed Redis instance and its authorized consumers.')
+@description('Optional read-only configuration store binding. Specify an existing Azure Managed Redis instance and the approved consumers.')
 param daprConfigurationStore RedisBinding?
 
 @sealed()
@@ -64,7 +64,7 @@ type BrokerBinding = {
   identityName: string
 }
 
-@description('Optional pub/sub binding to a dedicated existing Service Bus topic and its authorized consumers.')
+@description('Optional pub/sub binding. Specify an existing, dedicated Service Bus topic and the approved consumers.')
 param daprPubSub BrokerBinding?
 
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {

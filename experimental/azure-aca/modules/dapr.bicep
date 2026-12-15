@@ -26,7 +26,7 @@ func componentScopes(binding object) array =>
 func matchesScopes(requested array, approved array) bool =>
   !empty(requested) && length(requested) == length(approved) && length(intersection(requested, approved)) == length(approved)
 
-// The two Redis capabilities may share the same cache, identity and consumers.
+// The state and configuration stores can share a Redis cache, identity, and consumers.
 @export()
 func redisBinding(binding object, resourceType string) object =>
   empty(binding) ? {}
@@ -65,7 +65,7 @@ func deployedIdentity(binding object, props object, values object, environmentId
     ? fail('The declared and deployed Dapr scopes must match the approved consumers.')
   : values.userAssignedIdentityId
 
-// An app ID in a component's scopes must be pinned to this exact Radius consumer, even without a connection.
+// Even without a connection, an app ID in the component's scopes must map to this exact Radius container.
 @export()
 func componentIdentities(binding object, links array, appId string, context object, environmentId string) array =>
   empty(links) && !contains(binding.?consumers ?? {}, appId) ? []

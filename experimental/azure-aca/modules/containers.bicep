@@ -10,7 +10,7 @@ param acaEnvironmentId string
 @description('Azure region of the Container Apps environment.')
 param acaLocation string
 
-@description('Full Radius Container ID selected for direct external ingress. Empty keeps every app internal.')
+@description('Full Radius container ID to expose through direct external ingress. Leave it empty to keep all apps internal.')
 param externalIngressContainerId string = ''
 
 @description('Optional ACR login server for workload images, without a scheme or repository path.')
@@ -19,22 +19,22 @@ param acrLoginServer string = ''
 @description('Full ARM ID of an existing user-assigned identity with pull access to the workload registry.')
 param acrPullIdentityId string = ''
 
-@description('Optional platform binding for the ACA Dapr Key Vault secret store.')
+@description('Optional platform binding for an ACA Dapr secret store backed by Azure Key Vault.')
 param daprStore object = {}
 
-@description('Optional platform binding for the ACA Dapr Azure Managed Redis state store.')
+@description('Optional platform binding for an ACA Dapr state store backed by Azure Managed Redis.')
 param daprStateStore object = {}
 
-@description('Optional platform binding for the ACA Dapr Azure Managed Redis configuration store.')
+@description('Optional platform binding for an ACA Dapr configuration store backed by Azure Managed Redis.')
 param daprConfigurationStore object = {}
 
-@description('Optional platform binding for the ACA Dapr Service Bus Topics broker.')
+@description('Optional platform binding for an ACA Dapr pub/sub broker that uses Service Bus topics.')
 param daprPubSub object = {}
 
 var props = context.resource.properties
 var appName = 'ca-${context.azure.resourceNameHash}'
 
-// items() orders the keys, so init order does not depend on JSON property order.
+// items() sorts the keys, so JSON property order does not affect the order of init containers.
 var declared = items(props.containers)
 var containerNames = map(declared, item => toLower(item.key))
 var workloads = (props.?restartPolicy ?? 'Always') != 'Always' || !empty(props.?platformOptions ?? {})
@@ -70,7 +70,7 @@ var daprAppId = daprSidecar.?appId ?? appName
 var daprAppPort = daprSidecar.?appPort ?? port
 var reservedPorts = [3500, 50001]
 
-// Send an explicit disable on redeploy when the extension is removed.
+// Explicitly disable Dapr on the next deployment if the app no longer declares the extension.
 var dapr = daprSidecar == null ? { enabled: false }
   : !empty(unsupportedSettings) ? fail('ACA daprSidecar supports only appId and appPort, not a named Dapr config or other settings.')
   : {
@@ -175,7 +175,7 @@ func healthChecks(spec object) object =>
     )
   }
 
-// Compare decimal text before json() can round a value just off the quarter-CPU grid.
+// Check the decimal text first. Otherwise, json() could round an invalid CPU request to a multiple of 0.25.
 func decimalCpu(parts array) string =>
   length(parts) == 1 ? '${parts[0]}.00'
   : length(parts) == 2 && !empty(parts[1]) && empty(replace(skip(parts[1], 2), '0', ''))
@@ -192,10 +192,10 @@ func requests(spec object) object =>
     ? (spec.?resources.?requests ?? { cpu: '0.25', memoryInMib: 512 })
     : fail('ACA does not support limits or workingDir.')
 
-// The fixed CPU/memory ratio lets one sum enforce both caps. Init containers run one at a time.
+// CPU and memory increase together, so the memory total covers both limits. Init containers run one at a time.
 var concurrentMiB = reduce(regular, 0, (total, item) => total + (requests(item.value).?memoryInMib ?? 0))
 
-// Match declarations to resolved Radius resources, not to a fixed connection alias.
+// Check that each connection resolves to its declared Radius resource, regardless of the alias.
 var resolved = context.resource.?connections ?? {}
 var links = map(items(props.?connections ?? {}), link => {
   alias: link.key
@@ -241,7 +241,7 @@ var credentials = map(secrets, link => {
   outputs: link.resource.properties.?status.?computedValues ?? {}
 })
 var secretNames = map(credentials, secret => toLower(secret.name))
-// Reserve the old ACA "credential" name for its original source, even when adding keys or connections.
+// Keep the ACA name "credential" with its original source when adding keys or connections.
 var legacyKey = credentials[?0].?outputs.?secretKey ?? ''
 var initialRef = length(credentials) == 1 && !empty(legacyKey) ? uniqueString(credentials[0].id, legacyKey) : ''
 var legacyRef = props.?status.?computedValues.?legacyRef ?? initialRef
@@ -267,7 +267,7 @@ var diskEnv = flatten(map(filter(disks, disk => disk.defaults), disk => map(filt
   contains(['sizeInGib', 'allowedAccessModes'], p.key) && p.value != null
 ), p => { name: toUpper('CONNECTION_${disk.alias}_${p.key}'), value: string(p.value) })))
 
-// A peer that removed its listener may still have the previous revision's computed hosts.
+// After a listener is removed, a peer may still report hosts from the previous revision.
 func peerHosts(properties object) object =>
   properties.?containers != null && empty(httpListeners(items(properties.?containers ?? {})))
     ? {}
@@ -298,7 +298,7 @@ var environments = map(declaredEnvs, env => checkedEnv(concat(
   inheritedEnv(defaults, map(env, e => e.key))
 )))
 var usedRefs = map(flatten(environments), e => e.?secretRef ?? '')
-// Build one ACA reference per used key, not per environment variable.
+// Environment variables that use the same key share one ACA reference.
 var appSecrets = map(filter(indices, i => contains(usedRefs, refs[i])), i => {
   name: refs[i]
   keyVaultUrl: !empty(bindings[i].keyVaultUrl) && !empty(bindings[i].identity)
@@ -307,7 +307,7 @@ var appSecrets = map(filter(indices, i => contains(usedRefs, refs[i])), i => {
   identity: bindings[i].identity
 })
 
-// Compare the registry component only. A repository path or lookalike DNS suffix must not select this identity.
+// Match the exact registry host so a repository path or similar DNS suffix cannot select the identity.
 var server = toLower(acrLoginServer)
 var label = first(split(server, '.'))
 var validLabel = length(label) >= 5 && length(label) <= 63 && !startsWith(label, '-') && !endsWith(label, '-') && validLabelCharacters(label)
