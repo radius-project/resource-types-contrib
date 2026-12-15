@@ -21,20 +21,23 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const run = (...args) => execFileSync(bicep, args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
   // The base extension doesn't include Radius.Dapr. Generate local archives only.
   const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge' };
-  for (const type of ['secretStores', 'stateStores', 'pubSubBrokers']) {
+  const daprApps = {
+    'dapr-app': 'secretStores', 'dapr-state-app': 'stateStores',
+    'dapr-pubsub-app': 'pubSubBrokers', 'dapr-config-app': 'configurationStores',
+  };
+  for (const type of Object.values(daprApps)) {
     execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension',
       '-f', path.resolve(__dirname, `../../Dapr/${type}/${type}.yaml`),
       '--target', path.join(dir, `${type}.tgz`)], { cwd: dir, stdio: 'pipe' });
     extensions[type] = `./${type}.tgz`;
   }
-  for (const file of ['dapr-client.js', 'dapr-state-client.js', 'dapr-pubsub-client.js']) {
+  for (const file of ['dapr-client.js', 'dapr-state-client.js', 'dapr-pubsub-client.js', 'dapr-config-client.js']) {
     fs.copyFileSync(path.join(__dirname, file), path.join(dir, file));
   }
   fs.copyFileSync(path.join(__dirname, 'modules/dapr.bicep'), path.join(dir, 'dapr.bicep'));
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
     experimentalFeaturesEnabled: { ociEnabled: true }, extensions,
   }));
-  const daprApps = { 'dapr-app': 'secretStores', 'dapr-state-app': 'stateStores', 'dapr-pubsub-app': 'pubSubBrokers' };
   const components = ['secretstores', 'statestores', 'pubsubbrokers'];
   for (const file of ['app', 'route', 'azure-aca', ...Object.keys(daprApps), 'modules/containers', 'modules/persistentvolumes',
     'modules/secrets', 'modules/routes', ...components.map(name => `modules/${name}`)]) {
@@ -111,10 +114,11 @@ test('render the sample through the ACA pack without publishing or deploying', a
   const sample = snapshot('app', { environment: 'test', token }).predictedResources;
   const [app, secret, disk, web, frontend] = sample.map(r => ({ ...r.properties, type: r.type.split('@')[0] }));
   const prefix = '/planes/radius/local/resourceGroups/test/providers';
+  const configType = 'Radius.Dapr/configurationStores';
   for (const resource of [app, secret, disk, web, frontend]) resource.id = `${prefix}/${resource.type}/${resource.name}`;
   const recipe = (resource, entries = recipes, hash = resource === frontend ? 'fedcba9876543210' : '0123456789abcdef') => {
     const { source, parameters } = entries[resource.type];
-    const name = resource.type.split('/')[1].toLowerCase();
+    const name = resource.type === configType ? 'statestores' : resource.type.split('/')[1].toLowerCase();
     assert.equal(source, `${options.recipeRepository}/${name}:${options.recipeTag}`);
     const context = { azure: { resourceNameHash: hash }, resource,
       environment: { id: resource.properties.environment }, application: { id: resource.properties.application } };
@@ -223,6 +227,87 @@ test('render the sample through the ACA pack without publishing or deploying', a
     }
   });
 
+  const db = { port: 10000, clientProtocol: 'Encrypted', clusteringPolicy: 'EnterpriseCluster' };
+  const host = 'amr-demo.eastus.redis.azure.net';
+  const withRedis = (entries, type, reads = {}) => ({
+    ...entries, [type]: { ...entries[type], parameters: { ...entries[type].parameters, host, db, ...reads } },
+  });
+  await t.test('bind a scoped, private configuration reader without enabling state or exposing Redis settings', () => {
+    assert.equal(recipes[configType], undefined);
+    assert.equal(recipes[web.type].parameters.daprConfigurationStore, undefined);
+    const environment = `${prefix}/Radius.Core/environments/demo`;
+    const [demo, store, client] = snapshot('dapr-config-app', { environment }).predictedResources.map(r => ({
+      ...r.properties, type: r.type.split('@')[0], id: `${prefix}/${r.type.split('@')[0]}/${r.properties.name}`,
+    }));
+    assert.equal(store.type, configType);
+    assert.equal(client.properties.connections.config.source, "[reference('store').id]");
+    store.properties.application = client.properties.application = demo.id;
+    client.properties.connections.config.source = store.id;
+    const binding = {
+      environmentId: environment, applicationId: demo.id, storeId: store.id, consumers: { 'demo-config-client': client.id },
+      redisName: 'amr-demo', identityName: 'config-reader',
+    };
+    const entries = pack({ ...options, daprConfigurationStore: binding });
+    assert.equal(Object.keys(entries).length, 5);
+    assert.equal(entries['Radius.Dapr/stateStores'], undefined);
+    const render = (changes = {}, reads = {}) => recipe({ ...store, properties: { ...store.properties, ...changes } },
+      withRedis(entries, configType, reads));
+    const result = render();
+    const { values, resources } = result.outputs.result;
+    const [component] = result.predictedResources;
+    assert.equal(result.predictedResources.length, 1);
+    assert.deepEqual(resources, [`${acaEnvironmentId}/daprComponents/${values.componentName}`]);
+    assert.equal(component.id, resources[0]);
+    assert.match(values.componentName, /^cfg-/);
+    assert.deepEqual(component.properties, {
+      componentType: 'configuration.redis', version: 'v1', ignoreErrors: false, scopes: ['demo-config-client'],
+      metadata: [
+        { name: 'redisHost', value: `${host}:10000` }, { name: 'redisType', value: 'node' },
+        { name: 'enableTLS', value: 'true' }, { name: 'insecureSkipTLSVerify', value: 'false' },
+        { name: 'useEntraID', value: 'true' }, { name: 'azureClientId', value: clientId },
+      ],
+    });
+    assert.deepEqual(render({}, { db: { ...db, clusteringPolicy: 'NoCluster' } }).outputs, result.outputs);
+    assert.throws(() => render({}, { db: { ...db, clusteringPolicy: 'OSSCluster' } }), /EnterpriseCluster or NoCluster/);
+    assert.throws(() => render({}, { db: { ...db, clientProtocol: 'Plaintext' } }), /TLS on port/);
+    assert.throws(() => render({}, { daprStateStore: binding }), /exactly the platform binding/);
+    assert.throws(() => render({}, { daprConfigurationStore: { ...binding, storeId: `${prefix}/Radius.Dapr/stateStores/demo-config` } }), /configurationStores/);
+    assert.throws(() => render({ componentType: 'state.redis' }), /platform-managed/);
+    assert.throws(() => render({ metadata: { enableTLS: { value: 'false' } } }), /platform-managed/);
+    assert.throws(() => render({ scopes: [] }), /distinct Dapr scopes/);
+    assert.throws(() => render({ application: 'another' }), /platform binding/);
+
+    store.properties.componentName = values.componentName;
+    store.properties.status = { computedValues: values };
+    client.connections = { config: store };
+    const consumer = () => recipe(client, entries).predictedResources[0];
+    const app = consumer();
+    const name = 'CONNECTION_CONFIG_COMPONENTNAME';
+    assert.deepEqual(app.identity.userAssignedIdentities, { [`${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/config-reader`]: {} });
+    assert.equal(app.properties.configuration.ingress.external, false);
+    assert.deepEqual(app.properties.template.containers[0].env, [{ name, value: values.componentName }]);
+    client.properties.connections.config.disableDefaultEnvVars = true;
+    assert.deepEqual(consumer().properties.template.containers[0].env, []);
+    client.properties.connections.config.disableDefaultEnvVars = false;
+    client.properties.containers.client.env = { [name]: { value: 'explicit' } };
+    assert.deepEqual(consumer().properties.template.containers[0].env, [{ name, value: 'explicit' }]);
+    for (const [object, field, value, message] of [
+      [client.properties, 'extensions', {}, /enabled sidecar/],
+      [client, 'id', `${client.id}-other`, /platform-approved/],
+      [client.properties, 'recipe', { parameters: { daprConfigurationStore: {} } }, /cannot override/],
+      [values, 'userAssignedIdentityId', 'other', /identity/],
+      [values, 'acaEnvironmentId', 'other', /ACA environment/],
+      [values, 'scopes', ['other'], /deployed Dapr scopes/],
+      [values, 'redisName', 'other', /backing service/],
+    ]) {
+      const original = object[field];
+      object[field] = value;
+      assert.throws(consumer, message);
+      if (original === undefined) delete object[field];
+      else object[field] = original;
+    }
+  });
+
   await t.test('use only an approved single-endpoint Managed Redis over verified TLS and Entra ID', () => {
     const type = 'Radius.Dapr/stateStores';
     assert.equal(recipes[type], undefined);
@@ -242,11 +327,8 @@ test('render the sample through the ACA pack without publishing or deploying', a
     const entries = pack({ ...options, daprStateStore: binding });
     assert.equal(Object.keys(entries).length, 5);
     assert.equal(entries['Radius.Dapr/secretStores'], undefined);
-    const db = { port: 10000, clientProtocol: 'Encrypted', clusteringPolicy: 'EnterpriseCluster' };
-    const host = 'amr-demo.eastus.redis.azure.net';
-    const render = (props = {}, reads = {}) => recipe({ ...state, properties: { ...state.properties, ...props } }, {
-      ...entries, [type]: { ...entries[type], parameters: { ...entries[type].parameters, host, db, ...reads } },
-    });
+    const render = (props = {}, reads = {}) => recipe({ ...state, properties: { ...state.properties, ...props } },
+      withRedis(entries, type, reads));
     const result = render();
     const [component] = result.predictedResources;
     const { values, resources } = result.outputs.result;
@@ -350,6 +432,31 @@ test('render the sample through the ACA pack without publishing or deploying', a
       ...combined.properties.template.containers[0].env,
       { name: 'CONNECTION_EVENTS_COMPONENTNAME', value: brokerValues.componentName },
     ]);
+
+    const configId = `${prefix}/${configType}/${state.name}`;
+    const four = pack({ ...options, daprStore: vault, daprStateStore: binding, daprPubSub,
+      daprConfigurationStore: { ...binding, storeId: configId } });
+    assert.equal(Object.keys(four).length, 8);
+    const unchanged = recipe(state, withRedis(four, type));
+    assert.deepEqual(unchanged.outputs, result.outputs);
+    assert.deepEqual(unchanged.predictedResources, result.predictedResources);
+    const config = { ...structuredClone(state), id: configId, type: configType };
+    const configValues = recipe(config, withRedis(four, configType)).outputs.result.values;
+    assert.match(values.componentName, /^st-/);
+    assert.notEqual(configValues.componentName, values.componentName);
+    client.properties.connections.config = { source: config.id };
+    client.connections.config = config;
+    config.properties.componentName = configValues.componentName;
+    config.properties.status = { computedValues: configValues };
+    const full = consumer(four);
+    assert.deepEqual(full.identity, joined.identity);
+    assert.deepEqual(full.properties.template.containers[0].env, [
+      ...joined.properties.template.containers[0].env,
+      { name: 'CONNECTION_CONFIG_COMPONENTNAME', value: configValues.componentName },
+    ]);
+    config.properties.componentName = values.componentName;
+    config.properties.status.computedValues = values;
+    assert.throws(() => consumer(four), /component name/);
   });
 
   await t.test('opt in to one owned Key Vault component and bind only the approved Dapr workload', () => {
@@ -1043,6 +1150,57 @@ test('render the sample through the ACA pack without publishing or deploying', a
     change(invalid.properties);
     assert.throws(() => recipe(invalid), message);
   }
+});
+
+test('Dapr configuration reads one exact key and releases only a status', async () => {
+  const key = 'radius-test-key';
+  const marker = 'dapr-config-ok';
+  const unexpected = randomUUID();
+  const logs = [];
+  const calls = [];
+  let handler, reply;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'dapr-config-client.js'), 'utf8'), {
+    process: { env: { CONNECTION_CONFIG_COMPONENTNAME: 'cfg-test' } },
+    require: () => ({ createServer(fn) { handler = fn; return { listen() {} }; } }),
+    fetch: async (url, options) => {
+      calls.push({ url, method: options.method, redirect: options.redirect });
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+    console: { log: line => logs.push(line), error: line => logs.push(line) },
+    AbortSignal,
+  });
+  async function check(response, url = '/check') {
+    reply = response;
+    let status = 200, body;
+    await handler({ method: 'GET', url }, {
+      setHeader() {}, writeHead(code) { status = code; return this; }, end(text) { body = text; },
+    });
+    return [status, body];
+  }
+  const json = items => ({ status: 200, json: async () => items });
+  const good = { [key]: { value: marker, version: '1' } };
+  assert.equal((await check(json(good), '/check?key=other'))[0], 404);
+  assert.equal(calls.length, 0);
+  const cases = [
+    [json(good), 200, 'configuration=verified'],
+    [{ status: 204 }, 503, 'configuration missing'],
+    [json({}), 503, 'configuration missing'],
+    [json({ other: { value: marker } }), 503, 'configuration missing'],
+    [json({ [key]: { value: unexpected } }), 503, 'configuration mismatch'],
+    [json({ ...good, other: { value: unexpected } }), 502, 'invalid response'],
+    [json({ [key]: { value: 1 } }), 502, 'invalid response'],
+    [{ status: 200, json: async () => { throw new SyntaxError(unexpected); } }, 502, 'invalid response'],
+    [{ status: 500 }, 503, 'configuration read failed'],
+    [Object.assign(new Error(unexpected), { name: 'TimeoutError' }), 504, 'configuration timed out'],
+    [new Error(unexpected), 503, 'configuration unavailable'],
+  ];
+  for (const [response, status, text] of cases) assert.deepEqual(await check(response), [status, `${text}\n`]);
+  assert.equal(calls.length, cases.length);
+  for (const call of calls) assert.deepEqual(call, {
+    method: 'GET', url: `http://127.0.0.1:3500/v1.0/configuration/cfg-test?key=${key}`, redirect: 'error',
+  });
+  assert.deepEqual(logs, []);
 });
 
 test('Dapr pub/sub requires both a successful publish and the matching callback, in either order', async () => {

@@ -38,7 +38,7 @@ type StoreBinding = {
 param daprStore StoreBinding?
 
 @sealed()
-type StateBinding = {
+type RedisBinding = {
   environmentId: string
   applicationId: string
   storeId: string
@@ -48,7 +48,10 @@ type StateBinding = {
 }
 
 @description('Optional state store binding to an existing Azure Managed Redis instance and its authorized consumers.')
-param daprStateStore StateBinding?
+param daprStateStore RedisBinding?
+
+@description('Optional read-only configuration store binding to an existing Azure Managed Redis instance and its authorized consumers.')
+param daprConfigurationStore RedisBinding?
 
 @sealed()
 type BrokerBinding = {
@@ -76,6 +79,7 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           acaLocation: acaLocation
           ...(daprStore != null ? { daprStore: daprStore } : {})
           ...(daprStateStore != null ? { daprStateStore: daprStateStore } : {})
+          ...(daprConfigurationStore != null ? { daprConfigurationStore: daprConfigurationStore } : {})
           ...(daprPubSub != null ? { daprPubSub: daprPubSub } : {})
           acrLoginServer: empty(acrLoginServer) == empty(acrPullIdentityId)
             ? acrLoginServer
@@ -126,6 +130,16 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           parameters: {
             acaEnvironmentId: acaEnvironmentId
             daprStateStore: daprStateStore
+          }
+        }
+      } : {})
+      ...(daprConfigurationStore != null ? {
+        'Radius.Dapr/configurationStores': {
+          kind: 'bicep'
+          source: '${recipeRepository}/statestores:${recipeTag}'
+          parameters: {
+            acaEnvironmentId: acaEnvironmentId
+            daprConfigurationStore: daprConfigurationStore
           }
         }
       } : {})

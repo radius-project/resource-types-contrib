@@ -1,4 +1,4 @@
-import { componentIdentities, validDaprAppId, validLabelCharacters } from './dapr.bicep'
+import { componentIdentities, redisBinding, validDaprAppId, validLabelCharacters } from './dapr.bicep'
 
 @description('Radius container context and resolved connections.')
 @secure()
@@ -24,6 +24,9 @@ param daprStore object = {}
 
 @description('Optional platform binding for the ACA Dapr Azure Managed Redis state store.')
 param daprStateStore object = {}
+
+@description('Optional platform binding for the ACA Dapr Azure Managed Redis configuration store.')
+param daprConfigurationStore object = {}
 
 @description('Optional platform binding for the ACA Dapr Service Bus Topics broker.')
 param daprPubSub object = {}
@@ -188,16 +191,18 @@ var disks = filter(links, link => link.resource.type =~ 'Radius.Compute/persiste
 var peers = filter(links, link => link.resource.type =~ 'Radius.Compute/containers')
 var secretStores = filter(links, link => link.resource.type =~ 'Radius.Dapr/secretStores')
 var stateStores = filter(links, link => link.resource.type =~ 'Radius.Dapr/stateStores')
+var configurationStores = filter(links, link => link.resource.type =~ 'Radius.Dapr/configurationStores')
 var brokers = filter(links, link => link.resource.type =~ 'Radius.Dapr/pubSubBrokers')
-var components = concat(secretStores, stateStores, brokers)
+var components = concat(secretStores, stateStores, brokers, configurationStores)
 var overrides = items(props.?recipe.?parameters ?? {})
-var platformKeys = ['daprstore', 'daprstatestore', 'daprpubsub', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver']
+var platformKeys = ['daprstore', 'daprstatestore', 'daprconfigurationstore', 'daprpubsub', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver']
 var enabledAppId = daprSidecar == null ? '' : daprAppId
 var daprIdentities = !empty(filter(overrides, entry => contains(platformKeys, toLower(entry.key))))
   ? fail('The resource cannot override platform identity, registry or Dapr component parameters.')
   : concat(
       componentIdentities(daprStore, secretStores, enabledAppId, context, acaEnvironmentId),
-      componentIdentities(daprStateStore, stateStores, enabledAppId, context, acaEnvironmentId),
+      componentIdentities(redisBinding(daprStateStore, 'Radius.Dapr/stateStores'), stateStores, enabledAppId, context, acaEnvironmentId),
+      componentIdentities(redisBinding(daprConfigurationStore, 'Radius.Dapr/configurationStores'), configurationStores, enabledAppId, context, acaEnvironmentId),
       componentIdentities(daprPubSub, brokers, enabledAppId, context, acaEnvironmentId)
     )
 var componentEnv = map(filter(components, link => link.defaults), link => {

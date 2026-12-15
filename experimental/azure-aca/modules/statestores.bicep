@@ -1,16 +1,25 @@
-import { approvedComponent, componentScopes, matchesScopes, validLabelCharacters } from './dapr.bicep'
+import { approvedComponent, componentScopes, matchesScopes, redisBinding, validLabelCharacters } from './dapr.bicep'
 
-@description('Radius Dapr state store context.')
+@description('Radius Dapr state or configuration store context.')
 @secure()
 param context object
 
 @description('Full ARM ID of the existing Container Apps environment in the Azure provider resource group.')
 param acaEnvironmentId string
 
-@description('Platform-approved Radius owners, consumers and existing Azure Managed Redis and identity names.')
-param daprStateStore object
+@description('Platform-approved state store owners, consumers, Azure Managed Redis and identity names.')
+param daprStateStore object = {}
 
-var binding = daprStateStore
+@description('Platform-approved configuration store owners, consumers, Azure Managed Redis and identity names.')
+param daprConfigurationStore object = {}
+
+var isConfiguration = context.resource.type =~ 'Radius.Dapr/configurationStores'
+var componentType = isConfiguration ? 'configuration.redis' : 'state.redis'
+var binding = isConfiguration && !empty(daprConfigurationStore) && empty(daprStateStore)
+  ? redisBinding(daprConfigurationStore, context.resource.type)
+  : context.resource.type =~ 'Radius.Dapr/stateStores' && !empty(daprStateStore) && empty(daprConfigurationStore)
+    ? redisBinding(daprStateStore, context.resource.type)
+    : fail('Supply exactly the platform binding for the requested Radius Dapr store type.')
 var scopes = componentScopes(binding)
 
 resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
@@ -48,9 +57,9 @@ var endpoint = validHost && db.clientProtocol == 'Encrypted' && db.port == 10000
 
 resource component 'Microsoft.App/managedEnvironments/daprComponents@2025-01-01' = {
   parent: environment
-  name: approvedComponent(context, binding, acaEnvironmentId, 'state.redis')
+  name: approvedComponent(context, binding, acaEnvironmentId, componentType)
   properties: {
-    componentType: 'state.redis'
+    componentType: componentType
     version: 'v1'
     ignoreErrors: false
     scopes: matchesScopes(context.resource.properties.?scopes ?? [], scopes)
@@ -62,7 +71,7 @@ resource component 'Microsoft.App/managedEnvironments/daprComponents@2025-01-01'
         name: 'redisType'
         value: contains(['EnterpriseCluster', 'NoCluster'], db.clusteringPolicy)
           ? 'node'
-          : fail('Use EnterpriseCluster or NoCluster with this single-endpoint Dapr state store.')
+          : fail('Use EnterpriseCluster or NoCluster with this single-endpoint Dapr Redis store.')
       }
       { name: 'enableTLS', value: 'true' }
       { name: 'insecureSkipTLSVerify', value: 'false' }

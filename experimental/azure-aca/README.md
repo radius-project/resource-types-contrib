@@ -12,6 +12,7 @@ This prototype implements a subset of [radius-project/radius#13377](https://gith
 - [Persistent volumes](modules/persistentvolumes.bicep): each positive `sizeInGib` provisions one `ReadWriteMany` SMB share. A container can mount multiple shares. The storage account key goes directly to the environment storage binding. Other workloads in the same environment can reference that binding; use a trusted test environment.
 - [Dapr secret stores](modules/secretstores.bicep) (opt-in): a scoped `secretstores.azure.keyvault` v1 component backed by an existing Azure Key Vault and user-assigned identity.
 - [Dapr state stores](modules/statestores.bicep) (opt-in): a scoped `state.redis` v1 component backed by existing Azure Managed Redis with Microsoft Entra authentication.
+- [Dapr configuration stores](modules/statestores.bicep) (opt-in): a separate `configuration.redis` v1 component for reading configuration from existing Azure Managed Redis. Both Redis mappings use the same recipe artifact.
 - [Dapr pub/sub brokers](modules/pubsubbrokers.bicep) (opt-in): a scoped `pubsub.azure.servicebus.topics` v1 component for one existing Azure Service Bus topic and its subscriptions.
 
 Declare dependencies in `connections`. A peer container supplies only `CONNECTION_<ALIAS>_HOSTS`, a JSON map of container names to provider-returned hosts. The frontend reads `web` from `CONNECTION_BACKEND_HOSTS`; it receives no backend environment, identity, token or mount. Match `secretKeyRef` by secret resource name and key, and `persistentVolume.resourceId` by connection source, not alias. `CONNECTION_<ALIAS>_<KEY>` references the secret and volume defaults expose the declared size and access mode.
@@ -166,7 +167,7 @@ Use an existing Consumption-capable environment in the **same subscription and A
 
 For the optional route, the recipe deployment needs read access to the Radius containers and managed environment, plus permission to create, update and delete `httpRouteConfigs` on that environment. Use an Azure CLI with `az containerapp env http-route-config list`.
 
-From the repository root, prepare the ignored Bicep configuration. With Node.js 24, `rad` and cached Radius types, `node --test test.js` builds temporary local Dapr extensions from the checkout, compiles the templates, substitutes synthetic provider reads for snapshots and tests the clients and lifecycle against local stubs. It does not publish to a registry. Offline tests do not establish live Dapr component loading, managed identity access, Redis connectivity, Service Bus delivery or Key Vault denial. The base smoke test does not cover Dapr.
+From the repository root, prepare the ignored Bicep configuration. With Node.js 24, `rad` and cached Radius types, `node --test test.js` builds temporary local Dapr extensions from the checkout, compiles the templates, substitutes synthetic provider reads for snapshots and tests the clients and lifecycle against local stubs. It does not publish to a registry. Offline tests do not establish live Dapr component loading, managed identity access, Redis connectivity, configuration retrieval, Service Bus delivery or Key Vault denial. The base smoke test does not cover Dapr.
 
 ```bash
 cd experimental/azure-aca
@@ -223,11 +224,11 @@ rad env update demo -g "$group" --recipe-packs azure-aca
 
 ## Optional Dapr components
 
-Supply `daprStore` for one secret store, `daprStateStore` for one state store and `daprPubSub` for one broker. Pass all desired bindings in the **same** pack deployment. Omitted bindings remove their mappings; omitting all three keeps only the four base recipes. Use a fresh Radius group and `demo` environment as in [Publish and register](#publish-and-register) and keep ingress private. The examples below are alternatives to the base pack deployment. Each uses a different application and Dapr app ID.
+Supply `daprStore` for one secret store, `daprStateStore` for one state store, `daprConfigurationStore` for one configuration store and `daprPubSub` for one broker. Pass all desired bindings in the **same** pack deployment. Omitted bindings remove their mappings; omitting all four keeps only the four base recipes. Use a fresh Radius group and `demo` environment as in [Publish and register](#publish-and-register) and keep ingress private. The examples below are alternatives to the base pack deployment. Each uses a different application and Dapr app ID.
 
 Declare exactly the approved, nonempty `scopes` on each component. Each consumer must match the configured Radius application, environment, container resource ID and effective Dapr app ID. If multiple bindings approve the same app ID, pin it to the same consumer and connect it to **all** those components. Each connection generates only `CONNECTION_<ALIAS>_COMPONENTNAME`. Explicit overrides and `disableDefaultEnvVars` affect injection, not authorization. The recipe deduplicates attached identities. Do not supply provider metadata, authentication, recipe overrides or incompatible types and versions in the application.
 
-Reserve the app IDs and generated `ss-`, `st-` and `ps-` component names across the ACA environment. Restrict writes to the pack, environment, approved workloads and identities. Scopes select which sidecars load a component; they are not a tenant boundary. All code in the app shares access to the sidecar and may have access to its identities. Use dedicated identities and enforce access on the backing services. Do not adopt existing components or change bindings while consumers still depend on them.
+Reserve the app IDs and generated `ss-`, `st-`, `cfg-` and `ps-` component names across the ACA environment. Restrict writes to the pack, environment, approved workloads and identities. Scopes select which sidecars load a component; they are not a tenant boundary. All code in the app shares access to the sidecar and may have access to its identities. Use dedicated identities and enforce access on the backing services. Do not adopt existing components or change bindings while consumers still depend on them.
 
 ### Dapr Key Vault example
 
@@ -303,6 +304,48 @@ printf 'https://%s/check\n' "$host"
 From inside the same ACA environment, run `curl -fsS -X POST "https://$host/check"`. The [client](dapr-state-client.js) uses `CONNECTION_STATE_COMPONENTNAME` and the local [Dapr state API](https://docs.dapr.io/reference/api/state_api/) to write a random value under a unique key with a 60-second TTL, read it back, compare it exactly and delete just that key. Only a successful round trip and deletion return HTTP 200 `state=verified`. HTTP 503 indicates the failed step without returning payloads. The TTL bounds leftovers if a request fails or is interrupted.
 
 Remove `demo-state-client` first and wait for its ACA deletion. Then remove `demo-state` and `state-demo` before cleaning up the dedicated Radius environment, pack and group. The recipe owns only the generated ACA component. Redis, its database and existing data, identity and access policy remain platform-owned. The offline suite uses synthetic provider reads and a stubbed sidecar; a live run must still verify the environment's Dapr build, Redis connectivity, authorization, round trip and cleanup.
+
+### Dapr Redis configuration example
+
+The [private configuration example](dapr-config-app.bicep) reads one non-sensitive key. It needs neither a state store nor a subscription. Use the [Managed Redis prerequisites](#dapr-azure-managed-redis-example), including a verified TLS connection on port 10000, `EnterpriseCluster` or `NoCluster`, and an existing user-assigned identity authorized as a Redis data user. Confirm that your [ACA-managed Dapr build](https://learn.microsoft.com/azure/container-apps/dapr-overview#tier-2-components) supports `configuration.redis` with Entra ID and certificate verification.
+
+Use a dedicated read-only identity. [Upstream Dapr v1.18.0](https://github.com/dapr/components-contrib/blob/v1.18.0/configuration/redis/redis.go) uses `PING` and `INFO replication` during initialization, and `GET` for the named key. Allow the Redis client's connection and version checks, including `INFO server`. Restrict `GET` to `radius-test-key` where ACLs permit. No writes, `KEYS`, `CONFIG SET` or keyspace notifications are needed for this check. If an identity also has state write permissions, component scopes do not remove those permissions.
+
+Confirm `Radius.Dapr/configurationStores@2025-08-01-preview` is registered; if missing, [register the type](../../docs/contributing/testing-resource-types-recipes.md#2-build-your-resource-type) from `Dapr/configurationStores`. Set `REDIS_NAME` and `CONFIG_IDENTITY_NAME` to existing resource names in the provider resource group. Use a fresh tag with the updated `statestores` module, published **once** for both Redis mappings. The separate `cfg-` and `st-` component names remain distinct even when the cache and consumer are shared.
+
+```bash
+rad bicep publish-extension -f ../../Dapr/configurationStores/configurationStores.yaml --target ./configurationStores-extension.tgz
+bash ../../.github/scripts/update-bicepconfig.sh
+rad bicep publish --file modules/statestores.bicep --target "br:$REPO/statestores:$TAG"
+prefix="/planes/radius/local/resourceGroups/$group/providers"
+radius_env=$(rad env show demo -g "$group" -o json | jq -er .id)
+jq -n --arg prefix "$prefix" --arg env "$radius_env" --arg redis "$REDIS_NAME" --arg identity "$CONFIG_IDENTITY_NAME" '{
+  environmentId: $env,
+  applicationId: ($prefix + "/Radius.Core/applications/config-demo"),
+  storeId: ($prefix + "/Radius.Dapr/configurationStores/demo-config"),
+  consumers: {"demo-config-client": ($prefix + "/Radius.Compute/containers/demo-config-client")},
+  redisName: $redis,
+  identityName: $identity
+}' | rad deploy azure-aca.bicep -g "$group" -e demo \
+  -p recipeRepository="$REPO" -p recipeTag="$TAG" \
+  -p acaEnvironmentId="$env_id" -p acaLocation="$location" -p daprConfigurationStore=@/dev/stdin
+rad env update demo -g "$group" --recipe-packs azure-aca
+rad deploy dapr-config-app.bicep -g "$group" -e demo
+host=$(rad resource show Radius.Compute/containers demo-config-client -g "$group" -o json | jq -er '.properties.hosts.client')
+printf 'https://%s/check\n' "$host"
+```
+
+Immediately before checking, have the platform operator run this command in an authenticated TLS Redis console against the disposable instance's default database, **not** through the app identity:
+
+```text
+SET radius-test-key "dapr-config-ok||1" NX EX 600
+```
+
+Continue only on `OK`. `NX` prevents overwriting an existing key. If it already exists, stop and use an isolated instance. The new string expires in ten minutes. The [Redis configuration parser](https://github.com/dapr/components-contrib/blob/v1.18.0/configuration/redis/internal/redis_value.go) splits `value||version` into the value and optional version. Use the literal key, not an app-prefixed Dapr state key, JSON object or Redis hash.
+
+From inside the ACA environment, run `curl -fsS "https://$host/check"`. The [client](dapr-config-client.js) calls `GET /v1.0/configuration/{component}?key=radius-test-key` on the local sidecar using `CONNECTION_CONFIG_COMPONENTNAME`. Only HTTP 200 with the exact requested key and expected value returns `configuration=verified`. Missing, mismatched, malformed or timed-out responses fail without echoing data. The client never lists, subscribes to or modifies keys.
+
+Remove `demo-config-client` first and wait for its ACA deletion before removing `demo-config` and `config-demo`. The recipe owns only the generated ACA Dapr component. Redis, data, permissions and the identity stay platform-owned. The disposable key expires without a cleanup write.
 
 ### Dapr Azure Service Bus Topics example
 

@@ -26,7 +26,18 @@ func componentScopes(binding object) array =>
 func matchesScopes(requested array, approved array) bool =>
   !empty(requested) && length(requested) == length(approved) && length(intersection(requested, approved)) == length(approved)
 
-func prefix(binding object) string => binding.?brokerId != null ? 'ps' : binding.?redisName == null ? 'ss' : 'st'
+// The two Redis capabilities may share the same cache, identity and consumers.
+@export()
+func redisBinding(binding object, resourceType string) object =>
+  empty(binding) ? {}
+  : endsWith(binding.storeId, '/providers/${resourceType}/${last(split(binding.storeId, '/'))}')
+    ? union(binding, { isConfiguration: resourceType =~ 'Radius.Dapr/configurationStores' })
+    : fail('The platform binding must identify a ${resourceType} resource.')
+
+func prefix(binding object) string =>
+  binding.?brokerId != null ? 'ps'
+  : binding.?redisName == null ? 'ss'
+  : binding.?isConfiguration == true ? 'cfg' : 'st'
 
 func componentName(binding object, acaEnvironmentId string) string =>
   '${prefix(binding)}-${uniqueString(toLower(acaEnvironmentId), toLower(binding.environmentId), toLower(binding.applicationId), toLower(bindingId(binding)))}'
