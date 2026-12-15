@@ -120,6 +120,7 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.equal(configuration.ingress.allowInsecure, false);
   assert.equal(configuration.ingress.targetPort, 8080);
   assert.deepEqual(template.scale, { minReplicas: 1, maxReplicas: 1 });
+  assert.deepEqual(template.initContainers, []);
   const [container] = template.containers;
   assert.deepEqual(container.resources, { cpu: 0.25, memory: '0.5Gi' });
   assert.deepEqual(container.env, [{ name: 'RELEASE', value: 'v1' }, { name: 'TOKEN', secretRef: 'credential' }]);
@@ -144,6 +145,107 @@ test('render the sample through the ACA pack without publishing or deploying', a
   assert.deepEqual(updated.properties.configuration.secrets, []);
   assert.deepEqual(updated.properties.template.volumes, []);
   assert.equal(updated.properties.template.containers[0].probes, undefined);
+
+  await t.test('share one ACA app across sidecars and ordered init steps without leaking explicit settings', () => {
+    const copy = structuredClone(web);
+    const p = copy.properties;
+    const server = 'example.azurecr.io';
+    const identity = `${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/pull`;
+    const entries = pack({ ...options, acrLoginServer: server, acrPullIdentityId: identity });
+    const webApi = p.containers.web;
+    const secretRef = webApi.env.TOKEN;
+    delete webApi.env.TOKEN;
+    p.connections.files.disableDefaultEnvVars = false;
+    p.replicas = 2;
+    const mount = { volumeName: 'data', mountPath: '/data' };
+    p.containers = {
+      webApi,
+      'init-20': { initContainer: true, image: container.image, command: ['true'] },
+      agent: {
+        image: container.image, command: ['sleep'], args: ['3600'],
+        env: { CONNECTION_FILES_SIZEINGIB: { value: 'local' } },
+        resources: { requests: { cpu: '1.75', memoryInMib: 3584 } },
+        volumeMounts: [mount],
+      },
+      'init-10': {
+        initContainer: true, image: `${server}/team/setup:v1`,
+        command: ['sh', '-ec'], args: ['test -n "$SETUP_TOKEN"'],
+        env: { SETUP_TOKEN: secretRef }, volumeMounts: [mount],
+        resources: { requests: { cpu: '2', memoryInMib: 4096 } },
+      },
+    };
+    const result = recipe(copy, entries);
+    const [app] = result.predictedResources;
+    assert.equal(result.predictedResources.length, 1);
+    assert.deepEqual(result.outputs.result.resources, [aca.id]);
+    assert.deepEqual(result.outputs.result.values.hosts, { webApi: `${aca.name}.internal.example.invalid` });
+    const { configuration: config, template: pod } = app.properties;
+    assert.deepEqual(config.ingress, configuration.ingress);
+    assert.deepEqual(pod.scale, { minReplicas: 2, maxReplicas: 2 });
+    assert.deepEqual(pod.containers.map(c => c.name), ['agent', 'webapi']);
+    assert.deepEqual(pod.initContainers.map(c => c.name), ['init-10', 'init-20']);
+    const [agent, api] = pod.containers;
+    const [setup, check] = pod.initContainers;
+    assert.deepEqual(setup.command, ['sh', '-ec']);
+    assert.deepEqual(setup.args, ['test -n "$SETUP_TOKEN"']);
+    assert.equal(setup.image, `${server}/team/setup:v1`);
+    assert.deepEqual(setup.resources, { cpu: 2, memory: '4Gi' });
+    assert.deepEqual(agent.resources, { cpu: 1.75, memory: '3.5Gi' });
+    assert.deepEqual(api.probes, container.probes);
+    assert.deepEqual(pod.volumes, template.volumes);
+    for (const c of [setup, agent, api]) assert.deepEqual(c.volumeMounts, [mount]);
+    assert.deepEqual(check.volumeMounts, []);
+    for (const c of [setup, check, agent]) {
+      assert.equal(c.probes, undefined);
+      assert.ok(!c.env.some(e => e.name === 'RELEASE'));
+    }
+    const variable = (c, key) => c.env.find(e => e.name === key);
+    assert.equal(variable(agent, 'CONNECTION_FILES_SIZEINGIB').value, 'local');
+    for (const c of [setup, check, api]) assert.equal(variable(c, 'CONNECTION_FILES_SIZEINGIB').value, '1');
+    assert.equal(variable(setup, 'SETUP_TOKEN').secretRef, 'credential');
+    for (const c of [agent, api, check]) assert.ok(!c.env.some(e => e.secretRef));
+    assert.deepEqual(config.secrets, configuration.secrets);
+    assert.deepEqual(config.registries, [{ server, identity }]);
+    assert.deepEqual(config.identitySettings, [{ identity, lifecycle: 'None' }]);
+    assert.deepEqual(Object.keys(app.identity.userAssignedIdentities).sort(), [reader.id, identity].sort());
+
+    p.containers.agent.image = p.containers['init-10'].image;
+    p.containers['init-10'].image = container.image;
+    p.connections.credentials.disableDefaultEnvVars = false;
+    webApi.env.CONNECTION_CREDENTIALS_TOKEN = { value: 'override' };
+    const shared = recipe(copy, entries).predictedResources[0].properties;
+    assert.deepEqual(shared.configuration.registries, config.registries);
+    assert.deepEqual(shared.configuration.secrets, config.secrets);
+    const key = 'CONNECTION_CREDENTIALS_TOKEN';
+    assert.equal(variable(shared.template.containers[1], key).value, 'override');
+    for (const c of [shared.template.containers[0], ...shared.template.initContainers]) {
+      assert.equal(variable(c, key).secretRef, 'credential');
+    }
+  });
+
+  await t.test('reject invalid siblings, init handlers, ambiguous listeners and oversized replicas', () => {
+    const sibling = { image: container.image };
+    const init = { ...sibling, initContainer: true };
+    const { api } = bare.properties.containers;
+    for (const [containers, message] of [
+      [{ setup: init }, /at least one regular/],
+      [{ api, API: init }, /unique after lowercasing/],
+      [{ worker: sibling }, /one HTTP port/],
+      [{ api, other: api }, /one HTTP port/],
+      [{ api, setup: { ...init, ports: api.ports } }, /Init containers cannot/],
+      [{ api, setup: { ...init, livenessProbe: { tcpSocket: { port: 80 } } } }, /Init containers cannot/],
+      [{ api, setup: { ...init, readinessProbe: { httpGet: { path: '/', port: 80 } } } }, /Init containers cannot/],
+      [{ api, setup: { ...init, workingDir: '/tmp' } }, /workingDir/],
+      [{ api, agent: { ...sibling, resources: { requests: { cpu: '2', memoryInMib: 4096 } } } }, /together must not exceed/],
+      [{ api, setup: { ...init, resources: { requests: { cpu: '2.25', memoryInMib: 4608 } } } }, /matching CPU/],
+    ]) {
+      assert.throws(() => recipe({ ...bare, properties: { containers } }), message);
+    }
+    const conflict = structuredClone(web);
+    const mount = conflict.properties.containers.web.volumeMounts[0];
+    conflict.properties.containers.setup = { ...init, volumeMounts: [mount, mount] };
+    assert.throws(() => recipe(conflict), /absolute mount paths/);
+  });
 
   await t.test('pin replicas or scale on CPU, memory and HTTP concurrency without changing ingress', () => {
     const render = settings => recipe({ ...bare, properties: { ...bare.properties, ...settings } }).predictedResources[0].properties;
@@ -446,6 +548,22 @@ test('render the sample through the ACA pack without publishing or deploying', a
     [{ prefix: '/' }, front.name],
   ]);
   const target = fixtures[frontend.name].properties;
+  await t.test('route only to the regular ingress owner even when siblings precede it', () => {
+    const original = target.containers;
+    const agent = { image: container.image };
+    target.containers = { agent, bootstrap: { ...agent, initContainer: true }, ...original };
+    assert.deepEqual(render().predictedResources[0].properties.rules, changed.properties.rules);
+    for (const name of ['agent', 'bootstrap']) {
+      rule.destinationContainer.containerName = name;
+      assert.throws(() => render(), /container name and HTTP port/);
+    }
+    rule.destinationContainer.containerName = 'frontend';
+    target.containers.frontend = { ...original.frontend, initContainer: true };
+    assert.throws(() => render(), /container name and HTTP port/);
+    target.containers = { agent: original.frontend, ...original };
+    assert.throws(() => render(), /container name and HTTP port/);
+    target.containers = original;
+  });
   for (const [object, key, value, message] of [
     [route.properties, 'kind', 'TCP', /HTTP rules/],
     [route.properties, 'hostnames', ['example.com'], /custom hostnames/],

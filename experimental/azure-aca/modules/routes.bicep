@@ -53,12 +53,14 @@ func appName(host string, domain string) string =>
 func validatePort(ports array, port int) bool =>
   length(ports) == 1 && ports[?0].?value.?containerPort == port && (ports[?0].?value.?protocol ?? 'TCP') == 'TCP'
 
-func matchesContainer(containers array, dest object) bool =>
-  length(containers) == 1 && containers[?0].?key == dest.containerName && validatePort(items(containers[?0].?value.?ports ?? {}), dest.containerPort)
+func matchesContainer(listeners array, dest object) bool =>
+  length(listeners) == 1 && listeners[?0].?value.?initContainer != true && listeners[?0].?key == dest.containerName
+    ? validatePort(items(listeners[0].value.ports), dest.containerPort)
+    : false
 
 func resolveApp(dest object, id string, target object, application string, environmentId string, domain string) string =>
   id =~ dest.resourceId && target.application =~ application && target.environment =~ environmentId
-    ? matchesContainer(items(target.containers), dest)
+    ? matchesContainer(filter(items(target.containers), item => !empty(item.value.?ports ?? {})), dest)
       ? appName(target.?hosts[?dest.containerName] ?? '', domain)
       : fail('Route destination must match the container name and HTTP port.')
     : fail('Route destination must be in this Radius group, application and environment.')

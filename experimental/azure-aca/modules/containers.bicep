@@ -18,15 +18,22 @@ param acrLoginServer string = ''
 param acrPullIdentityId string = ''
 
 var props = context.resource.properties
-var workloads = items(props.containers)
-var workload = length(workloads) == 1 && (props.?restartPolicy ?? 'Always') == 'Always' && empty(props.?extensions ?? {}) && empty(props.?platformOptions ?? {})
-  ? workloads[0]
-  : fail('ACA supports one container with restartPolicy Always and no extensions or platform options.')
-var container = workload.value
-var spec = container.?initContainer != true && container.?workingDir == null
-  ? container
-  : fail('ACA requires an ordinary container without workingDir.')
-var ports = items(spec.?ports ?? {})
+// items() orders the keys, so init order does not depend on JSON property order.
+var declared = items(props.containers)
+var containerNames = map(declared, item => toLower(item.key))
+var workloads = (props.?restartPolicy ?? 'Always') != 'Always' || !empty(props.?extensions ?? {}) || !empty(props.?platformOptions ?? {})
+  ? fail('ACA requires restartPolicy Always and no extensions or platform options.')
+  : length(union(containerNames, [])) != length(declared) || contains(containerNames, '')
+    ? fail('Container names must be nonempty and unique after lowercasing.')
+    : declared
+var regular = filter(workloads, item => item.value.?initContainer != true)
+var init = filter(workloads, item => item.value.?initContainer == true)
+var invalidInit = filter(init, item => !empty(item.value.?ports ?? {}) || item.value.?readinessProbe != null || item.value.?livenessProbe != null)
+var listeners = filter(regular, item => !empty(item.value.?ports ?? {}))
+var owner = empty(regular) ? fail('ACA requires at least one regular container.')
+  : !empty(invalidInit) ? fail('Init containers cannot declare ports or probes.')
+  : length(listeners) == 1 ? listeners[0] : fail('Declare one HTTP port across all regular containers.')
+var ports = items(owner.value.ports)
 var port = length(ports) == 1 && (ports[?0].?value.?protocol ?? 'TCP') == 'TCP'
   ? ports[0].value.containerPort
   : fail('ACA requires one HTTP port using TCP.')
@@ -110,18 +117,26 @@ func probe(kind string, check object) object => {
   } : {})
 }
 
-var probes = concat(
-  spec.?readinessProbe != null ? [probe('Readiness', spec.readinessProbe)] : [],
-  spec.?livenessProbe != null ? [probe('Liveness', spec.livenessProbe)] : []
-)
+func healthChecks(spec object) object =>
+  spec.?readinessProbe == null && spec.?livenessProbe == null ? {} : {
+    probes: concat(
+      spec.?readinessProbe != null ? [probe('Readiness', spec.readinessProbe)] : [],
+      spec.?livenessProbe != null ? [probe('Liveness', spec.livenessProbe)] : []
+    )
+  }
 
-// Consumption allocations come in 0.25 CPU / 512 MiB increments.
-var requests = spec.?resources.?requests ?? { cpu: '0.25', memoryInMib: 512 }
-var mib = requests.?memoryInMib ?? 0
-var units = indexOf(['0.25', '0.5', '0.75', '1', '1.25', '1.5', '1.75', '2'], requests.?cpu ?? '') + 1
-var allocation = units > 0 && mib == units * 512 && spec.?resources.?limits == null
-  ? { cpu: json(requests.cpu), memory: '${mib / 1024}${mib % 1024 == 0 ? '' : '.5'}Gi' }
-  : fail('Specify matching CPU and memory requests in 0.25 CPU / 512 MiB increments up to 2 CPU, without limits.')
+func allocation(cpu string, mib int) object =>
+  mib > 0 && mib == (indexOf(['0.25', '0.5', '0.75', '1', '1.25', '1.5', '1.75', '2'], cpu) + 1) * 512
+    ? { cpu: json(cpu), memory: '${mib / 1024}${mib % 1024 == 0 ? '' : '.5'}Gi' }
+    : fail('Specify matching CPU and memory requests in 0.25 CPU / 512 MiB increments up to 2 CPU.')
+
+func requests(spec object) object =>
+  spec.?resources.?limits == null && spec.?workingDir == null
+    ? (spec.?resources.?requests ?? { cpu: '0.25', memoryInMib: 512 })
+    : fail('ACA does not support limits or workingDir.')
+
+// The fixed CPU/memory ratio lets one sum enforce both caps. Init containers run one at a time.
+var concurrentMiB = reduce(regular, 0, (total, item) => total + (requests(item.value).?memoryInMib ?? 0))
 
 // Match declarations to resolved Radius resources, not to a fixed connection alias.
 var resolved = context.resource.?connections ?? {}
@@ -163,17 +178,43 @@ var bindings = flatten(map(credentials, secret => map(items(secretUrls(secret.ou
 var refs = map(bindings, binding => binding.ref == legacyRef ? 'credential' : 's-${binding.ref}')
 var sources = map(bindings, binding => binding.source)
 
-var env = items(spec.?env ?? {})
-var envNames = map(env, e => e.key)
-var explicitEnv = map(env, e => e.value.?valueFrom == null && e.value.?value != null
+func explicitEnv(env array, sources array, refs array) array => map(env, e => e.value.?valueFrom == null && e.value.?value != null
   ? { name: e.key, value: e.value.value }
   : e.value.?value == null && contains(sources, e.value.?valueFrom.?secretKeyRef ?? {})
     ? { name: e.key, secretRef: refs[indexOf(sources, e.value.valueFrom.secretKeyRef)] }
     : fail('Each environment variable requires a plain value or a matching connected secretKeyRef.'))
+
 var indices = range(0, length(bindings))
-var defaults = filter(indices, i => !empty(bindings[i].defaultName) && !contains(envNames, bindings[i].defaultName))
-var secretEnv = map(defaults, i => { name: bindings[i].defaultName, secretRef: refs[i] })
-var usedRefs = map(concat(explicitEnv, secretEnv), e => e.?secretRef ?? '')
+var secretEnv = map(filter(indices, i => !empty(bindings[i].defaultName)), i => { name: bindings[i].defaultName, secretRef: refs[i] })
+var diskEnv = flatten(map(filter(disks, disk => disk.defaults), disk => map(filter(items(disk.resource.properties), p =>
+  contains(['sizeInGib', 'allowedAccessModes'], p.key) && p.value != null
+), p => { name: toUpper('CONNECTION_${disk.alias}_${p.key}'), value: string(p.value) })))
+// As on Kubernetes, hosts is a JSON map keyed by container name. Never forward peer configuration.
+var peerDefaults = map(filter(peers, peer => peer.defaults), peer => {
+  name: toUpper('CONNECTION_${peer.alias}_HOSTS')
+  hosts: peer.resource.properties.?hosts ?? peer.resource.properties.?status.?computedValues.?hosts ?? {}
+})
+var defaults = length(links) == length(secrets) + length(disks) + length(peers)
+  ? concat(secretEnv, diskEnv, peerDefaults)
+  : fail('ACA supports only container, secret and persistent volume connections.')
+
+func inheritedEnv(defaults array, names array) array => map(filter(defaults, e => !contains(names, e.name)), e =>
+  e.?hosts == null ? e : {
+    name: e.name
+    value: length(items(e.hosts)) == 1 && !empty(items(e.hosts)[?0].?value ?? '')
+      ? string(e.hosts)
+      : fail('A connected ACA container must return one nonempty host.')
+  })
+
+func checkedEnv(env array) array =>
+  length(union(map(env, e => e.name), [])) == length(env) ? env : fail('Connection environment variable names collide.')
+
+var declaredEnvs = map(workloads, item => items(item.value.?env ?? {}))
+var environments = map(declaredEnvs, env => checkedEnv(concat(
+  explicitEnv(env, sources, refs),
+  inheritedEnv(defaults, map(env, e => e.key))
+)))
+var usedRefs = map(flatten(environments), e => e.?secretRef ?? '')
 // Build one ACA reference per used key, not per environment variable.
 var appSecrets = map(filter(indices, i => contains(usedRefs, refs[i])), i => {
   name: refs[i]
@@ -193,34 +234,17 @@ var identityParts = split(acrPullIdentityId, '/')
 var validIdentity = length(identityParts) == 9 && !empty(identityParts[?2] ?? '') && !empty(identityParts[?4] ?? '') && !empty(last(identityParts))
   ? acrPullIdentityId =~ '/subscriptions/${identityParts[2]}/resourceGroups/${identityParts[4]}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${identityParts[8]}'
   : false
+var matchingImages = filter(workloads, item => contains(item.value.image, '/') && first(split(item.value.image, '/')) =~ server)
 var pullFromAcr = empty(server) && empty(acrPullIdentityId) ? false
-  : validServer && validIdentity ? contains(spec.image, '/') && first(split(spec.image, '/')) =~ server
+  : validServer && validIdentity ? !empty(matchingImages)
   : fail('Provide an ACR login server and the full ARM ID of its user-assigned pull identity together.')
 var vaultIdentities = union(map(appSecrets, secret => secret.identity), [])
 var pullIdentity = filter(vaultIdentities, id => id =~ acrPullIdentityId)[?0] ?? acrPullIdentityId
 var identities = union(vaultIdentities, pullFromAcr ? [pullIdentity] : [])
 
-var diskEnv = flatten(map(filter(disks, disk => disk.defaults), disk => map(filter(items(disk.resource.properties), p =>
-  contains(['sizeInGib', 'allowedAccessModes'], p.key) && p.value != null && !contains(envNames, toUpper('CONNECTION_${disk.alias}_${p.key}'))
-), p => { name: toUpper('CONNECTION_${disk.alias}_${p.key}'), value: string(p.value) })))
-// As on Kubernetes, hosts is a JSON map keyed by container name. Never forward peer configuration.
-var peerDefaults = map(filter(peers, peer => peer.defaults && !contains(envNames, toUpper('CONNECTION_${peer.alias}_HOSTS'))), peer => {
-  name: toUpper('CONNECTION_${peer.alias}_HOSTS')
-  hosts: peer.resource.properties.?hosts ?? peer.resource.properties.?status.?computedValues.?hosts ?? {}
-})
-var peerEnv = map(peerDefaults, peer => {
-  name: peer.name
-  value: length(items(peer.hosts)) == 1 && !empty(items(peer.hosts)[?0].?value ?? '')
-    ? string(peer.hosts)
-    : fail('A connected ACA container must return one nonempty host.')
-})
-var environmentVariables = concat(explicitEnv, secretEnv, diskEnv, peerEnv)
-var names = map(environmentVariables, variable => variable.name)
-
 var volumes = items(props.?volumes ?? {})
-var mounts = spec.?volumeMounts ?? []
-var mounted = map(mounts, mount => mount.volumeName)
-var paths = map(mounts, mount => mount.mountPath)
+var mounts = map(workloads, item => item.value.?volumeMounts ?? [])
+var mounted = map(flatten(mounts), mount => mount.volumeName)
 var diskIds = map(disks, disk => toLower(disk.resource.id))
 var volumeIds = map(volumes, volume => toLower(volume.value.?persistentVolume.?resourceId ?? ''))
 var volumeKeys = map(volumes, volume => volume.key)
@@ -253,12 +277,28 @@ func absolutePath(path string) bool =>
 func validPath(path string, paths array) bool =>
   absolutePath(path) && length(filter(paths, other => other == path || startsWith(other, '${path}/'))) == 1
 
-var appMounts = map(mounts, mount => {
+func containerMounts(mounts array, volumeKeys array, volumeNames array) array => map(mounts, mount => {
   volumeName: contains(volumeKeys, mount.volumeName)
     ? volumeNames[indexOf(volumeKeys, mount.volumeName)]
     : fail('Each mount must name a declared volume.')
-  mountPath: validPath(mount.mountPath, paths) ? mount.mountPath : fail('Use distinct, non-overlapping absolute mount paths.')
+  mountPath: validPath(mount.mountPath, map(mounts, m => m.mountPath)) ? mount.mountPath : fail('Use distinct, non-overlapping absolute mount paths.')
 })
+
+var specs = map(workloads, (item, i) => {
+  init: item.value.?initContainer ?? false
+  container: {
+    name: toLower(item.key)
+    image: item.value.image
+    command: item.value.?command
+    args: item.value.?args
+    resources: allocation(requests(item.value).?cpu ?? '', requests(item.value).?memoryInMib ?? 0)
+    env: environments[i]
+    volumeMounts: containerMounts(mounts[i], volumeKeys, volumeNames)
+    ...(item.value.?initContainer == true ? {} : healthChecks(item.value))
+  }
+})
+var containers = map(filter(specs, s => !s.init), s => s.container)
+var initContainers = map(filter(specs, s => s.init), s => s.container)
 
 resource app 'Microsoft.App/containerApps@2025-01-01' = {
   name: 'ca-${context.azure.resourceNameHash}'
@@ -287,20 +327,8 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
     }
     template: {
       scale: scale
-      containers: [
-        {
-          name: toLower(workload.key)
-          image: spec.image
-          command: spec.?command
-          args: spec.?args
-          resources: allocation
-          env: length(links) == length(secrets) + length(disks) + length(peers)
-            ? length(union(names, [])) == length(names) ? environmentVariables : fail('Connection environment variable names collide.')
-            : fail('ACA supports only container, secret and persistent volume connections.')
-          volumeMounts: appMounts
-          ...(!empty(probes) ? { probes: probes } : {})
-        }
-      ]
+      containers: concurrentMiB <= 4096 ? containers : fail('Regular containers together must not exceed 2 CPU and 4096 MiB per replica.')
+      initContainers: initContainers
       volumes: uniqueDisks && empty(unusedDisks) && length(union(volumeNames, [])) == length(volumeNames)
         ? appVolumes
         : fail('Each matching ReadWriteMany volume connection must be unique and mounted.')
@@ -313,7 +341,7 @@ output result object = {
   values: {
     legacyRef: legacyRef
     hosts: {
-      '${workload.key}': app.properties.configuration.ingress.fqdn
+      '${owner.key}': app.properties.configuration.ingress.fqdn
     }
   }
 }
