@@ -15,6 +15,192 @@ const options = { acaEnvironmentId, acaLocation: 'eastus', recipeRepository: 'ex
 const clientId = '11111111-1111-4111-8111-111111111111';
 const defaultsFile = require('./azure-aca.parameters.json');
 
+function fixtureRevision({ target, image, marker, mode }) {
+  const env = Object.entries({ TARGET: target, MARKER: marker, MODE: mode }).map(([name, value]) => ({ name, value }));
+  return { properties: { template: { containers: [{ name: 'web', image, env }], scale: { minReplicas: 0 } } } };
+}
+
+test('a successful deployment cannot stand in for the intended active and ready revision', () => {
+  const { ready } = require('./validation/observe');
+  const expected = { target: 'primary', image: 'test:v1', marker: 'wake', mode: 'http', previous: 'old' };
+  const latest = { ...fixtureRevision(expected).properties, active: true, provisioningState: 'Provisioned', replicas: 1, healthState: 'Healthy' };
+  const app = { ...fixtureRevision(expected).properties, provisioningState: 'Succeeded', latestReadyRevisionName: 'new' };
+  const state = { app, latest, host: 'private.invalid', revision: 'new' };
+  assert.ok(ready(state, expected, '1'));
+  for (const change of [{ image: 'other' }, { mode: 'fixed' }, { target: 'peer' }, { marker: 'old' },
+    { revision: 'old' }, { previous: 'new' }]) assert.ok(!ready(state, { ...expected, ...change }, 'ready'));
+  app.latestReadyRevisionName = 'old';
+  assert.ok(!ready(state, expected, 'ready'));
+  app.latestReadyRevisionName = 'new';
+  latest.template.containers[0].image = 'stale';
+  assert.ok(!ready(state, expected, 'ready'));
+  latest.template.containers[0].image = expected.image;
+  latest.healthState = 'Unhealthy';
+  assert.ok(!ready(state, expected, 'ready'));
+  latest.replicas = 0;
+  assert.ok(!ready(state, expected, '0'));
+  latest.healthState = 'None';
+  assert.ok(ready(state, expected, '0'));
+  assert.ok(!ready(state, expected, 'ready'));
+  latest.active = false;
+  assert.ok(!ready(state, expected, '0'));
+});
+
+test('private verification requires the exact response and never follows redirects', async t => {
+  const verify = require('./validation/verify');
+  const args = ['fixture', 'https://private.invalid', 'primary', 'persisted', 'rotated'];
+  let response = 'primary persisted first\n';
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.redirect, 'error');
+    return new Response(response);
+  });
+  await assert.rejects(verify(args), /Fixture mismatch/);
+  response = 'primary persisted rotated\n';
+  await verify(args);
+});
+
+test('negative cases require specific system evidence on the intended non-ready revision', () => {
+  const { failureEvent, expectedFault } = require('./validation/observe');
+  const image = 'example.invalid/check:missing';
+  const state = { host: 'private.invalid', revision: 'bad', app: { latestReadyRevisionName: 'old' }, latest: { healthState: 'None' } };
+  const event = (Reason, Msg, RevisionName = 'bad') => ({ Reason, Msg, RevisionName });
+  const failure = (...events) => failureEvent(events, 'bad', image);
+  const missing = event('ImagePullFail', `pull "${image}": MANIFEST_UNKNOWN`);
+  assert.ok(expectedFault(state, 'missing', failure(missing)));
+  assert.ok(!expectedFault(state, 'missing', failure({ ...missing, RevisionName: 'old' })));
+  for (const detail of [`${image}2 MANIFEST_UNKNOWN`, `${image} unauthorized MANIFEST_UNKNOWN`, 'quota', 'timeout']) {
+    assert.ok(!expectedFault(state, 'missing', failure(missing, event('ImagePullFail', detail))));
+  }
+  const readiness = failure(event('ProbeFailed', 'Readiness probe failed: 503'));
+  assert.ok(!expectedFault(state, 'unready', readiness));
+  state.latest.healthState = 'Unhealthy';
+  assert.ok(expectedFault(state, 'unready', readiness));
+  assert.ok(!expectedFault(state, 'unready', failure(event('ProbeFailed', 'Liveness probe failed: 503'))));
+  state.app.latestReadyRevisionName = 'bad';
+  assert.ok(!expectedFault(state, 'unready', readiness));
+});
+
+test('competing writes require overlap, whole inputs, distinct evidence and an accepted winner', () => {
+  const { classify, outcome, winnerOf } = require('./validation/compete');
+  const a = { target: 'primary', mode: 'fixed', image: 'a', marker: 'a1', start: 10, end: 30, outcome: outcome(0, '') };
+  const b = { ...a, image: 'b', marker: 'b2', start: 20, end: 40 };
+  const history = [a, b].map(input => {
+    const { properties } = fixtureRevision(input);
+    return { name: `rev-${input.marker}`, properties: { ...properties, active: input === a } };
+  });
+  const [first, second] = history;
+  const web = { image: 'a', env: { MARKER: { value: 'a1' } } };
+  const properties = { provisioningState: 'Succeeded', containers: { web } };
+  assert.equal(winnerOf([a, b], properties), a);
+  web.image = 'b';
+  assert.throws(() => winnerOf([a, b], properties), /complete submitted/);
+  assert.match(classify([a, b], a, history, first.name), /overlapping clients: two full replacements/);
+  assert.throws(() => classify([a, { ...b, start: 30 }], a, history, first.name), /overlapping/);
+  assert.throws(() => classify([a, b], a, [first], first.name), /lost update/);
+  assert.throws(() => classify([a, b], a, history, second.name), /history/);
+  assert.throws(() => classify([a, b], a, [...history, second], first.name), /lost update/);
+  const rejected = { ...b, outcome: outcome(1, 'RESPONSE 409: 409 Conflict\nERROR CODE: Conflict') };
+  assert.equal(classify([a, rejected], a, [first], first.name), 'explicit conflict');
+  assert.throws(() => classify([a, rejected], a, history, first.name), /also produced/);
+  assert.throws(() => classify([a, rejected], rejected, history, first.name), /accepted write/);
+  for (const result of [outcome(null, 'ERROR CODE: Conflict'), outcome(1, 'conflict in parameters'), outcome(1, 'timeout')]) {
+    assert.throws(() => classify([a, { ...b, outcome: result }], a, history, first.name), /client failure/);
+  }
+});
+
+test('serial replacements require the exact intermediate revision and a distinct active second revision', () => {
+  const { classify } = require('./validation/compete');
+  const a = { target: 'primary', mode: 'fixed', image: 'a', marker: 'one', start: 10, end: 20, outcome: 'accepted' };
+  const b = { ...a, image: 'b', marker: 'two', start: 30, end: 40, previous: 'first' };
+  const first = { name: 'first', properties: { ...fixtureRevision(a).properties, active: false } };
+  const last = { name: 'last', properties: { ...fixtureRevision(b).properties, active: true } };
+  const history = [last, first];
+  assert.match(classify([a, b], b, history, 'last', 'first'), /serial full replacements/);
+  assert.throws(() => classify([a, b], b, history, 'last'), /overlapping/);
+  assert.throws(() => classify([a, b], a, history, 'first', 'first'), /serial deployments/);
+  assert.throws(() => classify([a, b], b, history, 'last', 'unrelated'), /history/);
+  assert.throws(() => classify([a, b], b, [last], 'last', 'first'), /lost update/);
+  first.properties.active = true;
+  assert.throws(() => classify([a, b], b, history, 'last', 'first'), /history/);
+  first.properties.active = false;
+  first.properties.template.containers[0].image = b.image;
+  assert.throws(() => classify([a, b], b, history, 'last', 'first'), /lost update/);
+});
+
+test('the peer must retain the same Radius inputs, private host and ready revision', () => {
+  const { unchanged } = require('./validation/compete');
+  const peer = { target: 'peer', mode: 'fixed', marker: 'control', image: 'a', host: 'peer.invalid', revision: 'original' };
+  const p = { hosts: { web: peer.host }, provisioningState: 'Succeeded', containers: { web: {
+    image: peer.image, env: { MARKER: { value: peer.marker } },
+  } } };
+  const { properties } = fixtureRevision(peer);
+  const state = { host: peer.host, revision: peer.revision,
+    app: { ...properties, latestReadyRevisionName: peer.revision, provisioningState: 'Succeeded' },
+    latest: { ...properties, provisioningState: 'Provisioned', active: true, replicas: 1, healthState: 'Healthy' } };
+  unchanged(p, state, peer);
+  assert.throws(() => unchanged(p, { ...state, host: 'other.invalid' }, peer), /peer/);
+  assert.throws(() => unchanged(p, { ...state, revision: 'changed' }, peer), /peer/);
+  p.containers.web.env.MARKER.value = 'changed';
+  assert.throws(() => unchanged(p, state, peer), /complete submitted/);
+});
+
+test('only the final transient Radius read gets one visible retry within its original deadline', async t => {
+  const { settledPrimary } = require('./validation/compete');
+  const { TransientReadError } = require('./validation/observe');
+  const warn = t.mock.method(console, 'warn', () => {});
+  const deadline = Date.now() + 30000;
+  const transient = new TransientReadError('connection reset');
+  const denied = new Error('access denied');
+  const retry = t.mock.fn(async () => { throw transient; });
+  retry.mock.mockImplementationOnce(async () => 'settled', 1);
+  assert.equal(await settledPrimary(deadline, retry), 'settled');
+  assert.deepEqual(retry.mock.calls.map(c => c.arguments), [[deadline], [deadline]]);
+  const persistent = t.mock.fn(async () => { throw transient; });
+  await assert.rejects(settledPrimary(deadline, persistent), transient);
+  assert.equal(persistent.mock.callCount(), 2);
+  await assert.rejects(settledPrimary(Date.now(), persistent), transient);
+  assert.equal(persistent.mock.callCount(), 3);
+  const unauthorized = t.mock.fn(async () => { throw denied; });
+  await assert.rejects(settledPrimary(deadline, unauthorized), denied);
+  assert.equal(unauthorized.mock.callCount(), 1);
+  assert.equal(warn.mock.callCount(), 2);
+});
+
+test('automatic rotation cannot change revision, key mapping, identity or versionless URLs', () => {
+  const { unchanged, references } = require('./validation/rotation');
+  const input = { target: 'primary', mode: 'storage', image: 'a', marker: 'persisted', revision: 'same' };
+  const app = fixtureRevision(input).properties;
+  const secrets = ['first', 'second'].map(name => ({ name, keyVaultUrl: `https://example.vault.azure.net/secrets/${name}`, identity: 'reader' }));
+  app.configuration = { secrets };
+  const env = app.template.containers[0].env;
+  env.push({ name: 'FIRST', secretRef: 'first' }, { name: 'SECOND', secretRef: 'second' });
+  const state = { app, latest: app, revision: 'same' };
+  const refs = references(app);
+  secrets.reverse();
+  unchanged(state, input, refs);
+  assert.throws(() => unchanged({ ...state, revision: 'new' }, input, refs), /not an automatic/);
+  secrets[0].identity = 'other';
+  assert.throws(() => unchanged(state, input, refs), /not an automatic/);
+  secrets[0].identity = 'reader';
+  secrets[0].keyVaultUrl += '/version';
+  assert.throws(() => references(app), /versionless/);
+});
+
+test('a missing Azure Files child alone never proves cleanup', () => {
+  const { ids, reconcile, shareError } = require('./validation/files');
+  const recorded = ids('0123456789abcdef');
+  const gone = { value: [] };
+  const error = { code: 1, stderr: 'ERROR: Not Found({"error":{"code":"AccountNotFound"}})' };
+  reconcile(recorded, shareError(error), gone, gone);
+  assert.throws(() => reconcile(recorded, 'AccountNotFound', { value: [{ id: recorded.account.toUpperCase() }] }, gone));
+  assert.throws(() => reconcile(recorded, 'AccountNotFound', gone, { value: [{ id: recorded.binding }] }));
+  assert.throws(() => reconcile(recorded, 'ParentResourceNotFound', { value: [], nextLink: 'more' }, gone));
+  for (const code of ['AuthorizationFailed', undefined, shareError({ ...error, killed: true }),
+    shareError({ ...error, stderr: error.stderr.replace('Not Found', 'Forbidden') })]) {
+    assert.throws(() => reconcile(recorded, code, gone, gone), /Unexpected share/);
+  }
+});
+
 test('Voting requires the actual score transition for a single voter and never retries a failed POST', async () => {
   const posts = [];
   let scores, failPost;

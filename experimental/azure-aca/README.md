@@ -197,6 +197,14 @@ Set these shell variables before you start:
 - `REPO`: the registry host and repository prefix, without `br:` or a trailing slash.
 - `TAG`: a new, immutable tag. Reuse any modules you already published with that tag instead of publishing them again.
 
+For a repeatable run, use a dedicated prefix in an existing, durable private OCI registry. Keep the following checks separate from workload image pulls:
+
+1. Pin the Radius and Bicep versions and record the source commit, module hashes, registry host, immutable tag, and manifest digest of each module. Use separate short-lived publisher and read-only credentials scoped to this prefix. Do not put credentials in pack parameters, shell history, or logs.
+2. Have the operator configure the environment's `bicepSettings` for the exact registry host with `BasicAuth` and a `basicAuthSecretId` referencing a preexisting `basicAuthentication` secret. Bootstrap it independently of this pack. Radius 0.63.0 does not forward Azure workload identity for this recipe pull. `acrPullIdentityId` only pulls workload images.
+3. Verify DNS, a valid certificate for the registry hostname, and CA trust from both the publisher and Radius. Record certificate and credential expiration times. Renew before a run if either could expire during validation or recovery. Check each pinned manifest with the read-only client and confirm that Radius can pull it. Do not skip TLS verification or fall back to a public registry.
+
+An isolated in-cluster registry with temporary storage is suitable only for a short experiment. After a restart or certificate change, recheck trust and every digest before reuse. Skip the publication loop for existing verified modules. Stop on a missing or changed artifact; only publish replacements under an approved new tag. Agree on retention and who will retire credentials and artifacts before starting.
+
 ```bash
 set -euo pipefail
 azure=(--subscription "$SUBSCRIPTION" --resource-group "$AZURE_RG")
@@ -250,7 +258,9 @@ The recipe owns only the component it creates. Do not adopt existing components 
 
 The pinned results image uses the same source and patch with a Node.js 24 base. The base image update merged in [radius-project/samples#2768](https://github.com/radius-project/samples/pull/2768). The live test used the digest published separately as `node24-63e9150-20261215`, not `latest`. Keep the tested digest until a replacement release is verified.
 
-**Keep Voting private.** The results build reported 14 existing dependency findings: 1 critical, 8 high, 1 moderate, and 4 low. Changing the Node.js base did not fix those application dependencies. Leave `ALLOW_HTTP_ROUTES` unset and do not deploy a route or enable direct external ingress for Voting.
+**Keep Voting private.** The [upstream results build](https://github.com/radius-project/samples/actions/runs/49660648883/job/152958009583) reported 14 dependency findings: 1 critical, 8 high, 1 moderate, and 4 low. That count applies to the old lockfile, not the refreshed candidate. Changing the Node.js base did not fix those application dependencies. Leave `ALLOW_HTTP_ROUTES` unset and do not deploy a route or enable direct external ingress for Voting.
+
+The build at `cdfdd88a` recorded `sha256:d3c0a52e1c41b57133da507f13b6e926038421fe3da49c03800238887a687933`. Compared by digest, both Linux AMD64 images used Node.js 24.24.0 and the same entrypoint and command. The 14 application files and 1,085 dependency entries matched, including the server, lockfile, and five UI assets. Both passed an isolated HTTP 200 check and a Socket.IO handshake. Their manifests differ. This does not establish whole-image equivalence or clear the findings. A separate local lockfile refresh served the UI and Socket.IO but has not been published. Keep the tested pin pending a verified dependency update.
 
 One private ACA replica runs Flask, Redis, the .NET worker, PostgreSQL 15, the Node results service, and Caddy. Only Caddy declares an ingress port. Redis and PostgreSQL listen on the loopback interface.
 
@@ -292,6 +302,8 @@ Set `REDIS_NAME` to the name of an existing Azure Managed Redis instance and `ST
 - The Radius provisioning identity needs permission to read the Redis instance, database, and user-assigned identity. It must also be able to assign that identity and manage ACA Dapr components.
 
 Confirm that your managed Dapr build supports Entra ID, lets you select the client ID of a user-assigned identity, and verifies TLS certificates. A successful read alone does not prove that Dapr verified the certificate.
+
+The observed ACA build was `1.16.4-msft.18`. [ACA versioning](https://learn.microsoft.com/azure/container-apps/dapr-overview#versioning) distinguishes API compatibility from Microsoft's implementation. The [ACA TLS announcement](https://github.com/microsoft/azure-container-apps/issues/1676) covers internal control-plane connections, not Redis server certificates. For both `state.redis` and `configuration.redis`, obtain Microsoft documentation or support confirmation that the managed build validates the Redis server certificate chain and hostname and rejects invalid certificates. Do not disable verification.
 
 ```bash
 app=dapr
@@ -337,6 +349,8 @@ Run these checks only in a disposable environment you control. They incur charge
 
 Use separate, fresh Radius groups for Voting, Dapr, and the fixtures. Run `rad` and `az` commands from `experimental/azure-aca` in the setup shell. Run [verify.js](validation/verify.js) with Node.js 24 from a caller that can reach the private HTTPS hosts, such as a manual ACA Job in the same environment. Copy the script into the caller, not the provisioning credentials. For the Dapr checks, install `playwright` and its matching Chromium in the caller image. Use a new browser process for each check. Stop on a nonzero exit or timeout. Never repeat a write whose outcome is uncertain.
 
+If the operator requests retention for review, skip deletion, recreation, and cleanup steps. Record the remaining IDs, owner, and ongoing charges. Do not count skipped checks as passes.
+
 ### 1C.4.1: Count a vote and change it
 
 Deploy [Voting](#docker-voting) without an image substitution or extra Dapr arguments. Use a fresh replica with no votes or other users. On the private caller, run:
@@ -380,6 +394,8 @@ Repeat `node validation/verify.js dapr-read "https://$host" "$run_id"` on the ca
 
 Use a new group and an empty `demo` environment. Set `IMAGE_A` and `IMAGE_B` to two distinct Linux Node.js 24 image digests with `node` on the path. For private images, set `ACR` and `PULL_ID` as described in [Private workload images](#private-workload-images). The fixture needs no image build. Only enable routes with separate permission to expose test status. If you cannot expose a route, leave `ALLOW_HTTP_ROUTES` unset and skip all route steps, including the multi-target check. Do not report skipped checks as passed.
 
+Before the first `observe`, configure private access. By default the observer runs `verify.js fixture` locally over private HTTPS. If only an internal caller has access, export `ACA_PROBE` as the absolute path to a trusted executable that accepts `APP_NAME TARGET MARKER GENERATION REVISION`. It must verify the private host and revision, run the same check inside ACA, and confirm that exact execution and its result. Print only `Fixture verified` to stdout and exit zero on success. Otherwise exit nonzero. Allow up to three minutes per call and reconcile any uncertain execution before continuing. Never switch to public ingress for a probe.
+
 ```bash
 register_pack -p acrLoginServer="$ACR" -p acrPullIdentityId="$PULL_ID"
 export SUBSCRIPTION AZURE_RG ACA_ENV
@@ -392,27 +408,32 @@ owned_id() {
     jq -er '[.properties.status.outputResources[] | select(.radiusManaged) | .id] | unique | select(length == 1) | .[0]'
 }
 observe() {
-  APP_ID=$(owned_id Radius.Compute/containers "$1")
-  export APP_ID
-  bash validation/observe.sh "$@"
+  local id
+  id=$(owned_id Radius.Compute/containers "$1") || return 1
+  case "$1" in
+    primary) test "$id" = "$primary_id" || return 1 ;;
+    peer) test "$id" = "$peer_id" || return 1 ;;
+    *) return 1 ;;
+  esac
+  APP_ID="$id" bash validation/observe.sh "$@"
 }
 check_deploy setup
 workload primary "$IMAGE_A" a fixed
 workload peer "$IMAGE_A" a fixed
 primary_id=$(owned_id Radius.Compute/containers primary)
 peer_id=$(owned_id Radius.Compute/containers peer)
-primary_rev=$(observe primary a ready "$IMAGE_A")
-peer_rev=$(observe peer a ready "$IMAGE_A")
+primary_rev=$(observe primary a ready "$IMAGE_A" fixed)
+peer_rev=$(observe peer a ready "$IMAGE_A" fixed)
 test "$primary_id" != "$peer_id"
 ```
 
-[observe.sh](validation/observe.sh) uses read-only Azure requests for up to ten minutes. It checks the group, managed environment, private ingress, image, target, and marker before reporting a revision. Use `rad resource show Radius.Compute/containers "$name" -g "$group" -o json | jq -er .properties.hosts.web` to get a private host. On the caller, run `node validation/verify.js fixture "https://$host" primary a none` with the expected target, marker, and key generation. Check both hosts after changes. A deployment that serves the previous revision does not pass.
+`observe TARGET MARKER EXPECTATION IMAGE MODE [GENERATION]` checks the recorded ID and managed environment, then compares both the app and latest revision with the supplied inputs. For a serving app, require successful provisioning, an active, healthy latest revision that is also the ready revision, the expected replica count, and the exact private response. The observer rechecks the revision after the request. Set `PREVIOUS_REVISION` to exclude a stale revision on change or `EXPECTED_REVISION` to require a specific one. Headless and zero-replica checks send no traffic. The wait is ten minutes, or twelve for `unready` because ACA can take ten minutes to mark activation failed. These are validation rules, not new Radius deployment guarantees.
 
-1. **Repeat and update.** Repeat `workload primary "$IMAGE_A" a fixed`. Its ID and ready revision must match the originals. If routes are approved, run `check_deploy route -p routeName=check-one` and `check_deploy route -p routeName=check-two`. Record each `owned_id Radius.Compute/routes "$route"` and its `.properties.listener.hostname`. Both must serve primary at `/`. Now run `workload primary "$IMAGE_B" a fixed`. Only the image changes. Require the same app ID, a different ready revision from `observe primary a ready "$IMAGE_B"`, both existing routes still working if enabled, and the original peer ID, revision, and response.
+1. **Repeat and update.** Repeat `workload primary "$IMAGE_A" a fixed`. Its ID and ready revision must match the originals. If routes are approved, run `check_deploy route -p routeName=check-one` and `check_deploy route -p routeName=check-two`. Record each `owned_id Radius.Compute/routes "$route"` and its `.properties.listener.hostname`. Both must serve primary at `/`. Now run `workload primary "$IMAGE_B" a fixed`. Only the image changes. Require the same app ID, a different ready revision from `PREVIOUS_REVISION="$primary_rev" observe primary a ready "$IMAGE_B" fixed`, both existing routes still working if enabled, and the original peer ID, revision, and response.
 2. **Independent routes.** Change only the first with `check_deploy route -p routeName=check-one -p path=/changed`. Check `/changed` on the first and `/` on the second. The route IDs must differ from each other, stay stable, and own only their respective `httpRouteConfigs`. Neither app should get a new revision.
 3. **Reject and correct.** Try `check_deploy route -p routeName=check-one -p path=relative` in a separate shell or an `if` condition. Require the literal-path validation error, not a timeout or unrelated error. Inspect the route and confirm the peer still responds. Correct the path to `/` and verify the original route ID and response. Without routes, use the invalid workload combination `workload peer "$IMAGE_A" a storage` and require the primary-only error before restoring `fixed`.
 4. **Remove and recreate a route.** Delete only `check-one` with `rad resource delete Radius.Compute/routes check-one -g "$group" --yes`. Wait for its recorded Azure ID with `az resource wait --deleted --ids "$route_id" --api-version 2025-07-01 --timeout 600`. Verify both private apps and `check-two` still work. Recreate `check-one` with the same name. Require its original ID, one listener, and no duplicate resources. Remove both routes and wait for each before changing a listener.
-5. **Remove and restore the listener.** Run `workload primary "$IMAGE_B" off headless` and `observe primary off headless "$IMAGE_B"`. Require no ACA ingress and an empty Radius `hosts` map, not an old FQDN. Restore with `workload primary "$IMAGE_B" b fixed`. Confirm private access on the original app ID and no route.
+5. **Remove and restore the listener.** Run `workload primary "$IMAGE_B" off headless` and `observe primary off headless "$IMAGE_B" headless`. Require no ACA ingress and an empty Radius `hosts` map, not an old FQDN. Restore with `workload primary "$IMAGE_B" b fixed`. Confirm private access on the original app ID and no route.
 6. **Recreate the app resource.** After checking ownership, delete just the peer with `rad resource delete Radius.Compute/containers peer -g "$group" --yes`. Wait for `$peer_id` with API version `2025-01-01` as in [Clean up](#clean-up). Confirm primary still responds. Repeat `workload peer "$IMAGE_A" a fixed`. Require the original peer ID and exactly one ready peer.
 
 For concurrent independent updates, use the following commands. Wait for **both** operations. Require the expected revision and private response on each original app ID, with neither update lost. To check isolation across applications, deploy the same fixture in a second approved test group with a different marker. The new app IDs must be distinct. Recheck the first group's IDs, revisions, and responses before and after cleaning up the second group. Do not use an unrelated existing application for this test.
@@ -424,41 +445,41 @@ failed=0
 wait "$first" || failed=1
 wait "$second" || failed=1
 test "$failed" = 0
-observe primary parallel1 ready "$IMAGE_B"
-observe peer parallel2 ready "$IMAGE_A"
+observe primary parallel1 ready "$IMAGE_B" fixed
+observe peer parallel2 ready "$IMAGE_A" fixed
 test "$(owned_id Radius.Compute/containers primary)" = "$primary_id"
 test "$(owned_id Radius.Compute/containers peer)" = "$peer_id"
 ```
 
 ### 1C.4.4: Check scaling, recovery, and storage
 
-Use the same disposable fixture group, helpers, and two app IDs. Run one case at a time. Keep public traffic off during scaling. Confirm the peer still returns `peer parallel2 none` after each case. Finish with [fixture cleanup](#fixture-cleanup), even if a check fails.
+Use the same disposable fixture group, helpers, and two app IDs. Run one case at a time. Keep public traffic off during scaling. Confirm the peer still returns `peer parallel2 none` after each case. If testing [competing updates](#1c45-competing-updates-to-one-resource), do that now, before changing the primary's mode. Follow the agreed retention policy or [fixture cleanup](#fixture-cleanup), even if a check fails.
 
-**HTTP activation.** Run `workload primary "$IMAGE_B" wake http`. Stop sending requests, then run `observe primary wake 0 "$IMAGE_B"`. Only after observing zero replicas, run `node validation/verify.js fixture "https://$host" primary wake none` against the private primary hostname. Require the matching response within 90 seconds and `observe primary wake 1 "$IMAGE_B"`. A successful request without first observing zero does not prove wake-up.
+**HTTP activation.** Run `workload primary "$IMAGE_B" wake http`. Stop sending requests, then run `wake_rev=$(observe primary wake 0 "$IMAGE_B" http)`. Only after observing zero replicas, run `node validation/verify.js fixture "https://$host" primary wake none` against the private primary hostname. Require the matching response within 90 seconds and `EXPECTED_REVISION="$wake_rev" observe primary wake 1 "$IMAGE_B" http`. A successful request without first observing zero does not prove wake-up.
 
 **CPU and memory.** Each mode sets only its own utilization rule, a floor of one and a ceiling of two. The [fixture](validation/fixture.js) starts a 150-second CPU or memory pulse on each new replica. HTTP requests cannot trigger the pulse. Observe both scale-out and return to one before changing the metric.
 
 ```bash
 for metric in cpu memory; do
   workload primary "$IMAGE_B" "$metric" "$metric"
-  observe primary "$metric" 2 "$IMAGE_B"
-  observe primary "$metric" 1 "$IMAGE_B"
+  scaled=$(observe primary "$metric" 2 "$IMAGE_B" "$metric")
+  EXPECTED_REVISION="$scaled" observe primary "$metric" 1 "$IMAGE_B" "$metric"
 done
 ```
 
-**Readiness and liveness.** Run `workload primary "$IMAGE_B" badready unready`. The readiness path returns 503, but liveness stays healthy. Require a failed or unhealthy revision that never becomes the ready revision (`observe primary badready unready "$IMAGE_B"`) and a readiness failure in ACA system events. A failed deployment alone is not proof. Correct it with `workload primary "$IMAGE_B" recovered fixed` and verify the new ready revision and response.
+**Readiness and liveness.** Run `workload primary "$IMAGE_B" badready unready`. The readiness path returns 503, but liveness stays healthy. Run `bad_rev=$(observe primary badready unready "$IMAGE_B" unready)`. Require an unhealthy or failed latest revision that is not ready and a readiness 503 event for that revision. A deployment result alone is not proof. Correct it with `workload primary "$IMAGE_B" recovered fixed` and `PREVIOUS_REVISION="$bad_rev" observe primary recovered ready "$IMAGE_B" fixed`.
 
 Test liveness separately. The readiness path stays healthy while `/live` returns 503 until a fixed UTC cutoff. Set the cutoff no more than five minutes ahead. The fault expires even across restarts. Require an increased restart count for the new revision and a matching liveness event. After the cutoff, require the **same** revision to be healthy and serving requests without further restarts. If provisioning outlasts the fault, report the check as inconclusive.
 
 ```bash
 cutoff=$(($(date +%s) + 180))
 workload primary "$IMAGE_B" restart unhealthy -p failUntil=@/dev/stdin <<<"$cutoff"
-restarted=$(observe primary restart restarted "$IMAGE_B")
+restarted=$(observe primary restart restarted "$IMAGE_B" unhealthy)
 while (( $(date +%s) < cutoff + 45 )); do sleep 5; done
-test "$(observe primary restart ready "$IMAGE_B")" = "$restarted"
+EXPECTED_REVISION="$restarted" observe primary restart ready "$IMAGE_B" unhealthy
 ```
 
-**Private image recovery.** Confirm the selected private repository allows pulls by the existing identity. Use a tag that the operator has verified is missing in **that same repository**: `workload primary "$MISSING_IMAGE" missing fixed`. Require an image-not-found event or provider error tied to this update. Authentication, networking, and quota errors do not count. Do not change credentials or grants. Inspect the existing app before correcting the image with `workload primary "$IMAGE_B" restored fixed`. Require the original app ID, the approved pull identity, `observe primary restored ready "$IMAGE_B"`, and a matching response.
+**Private image recovery.** Confirm the selected private repository allows pulls by the existing identity. Use a tag that the operator has verified is missing in **that same repository**: `workload primary "$MISSING_IMAGE" missing fixed`. Run `missing_rev=$(observe primary missing missing "$MISSING_IMAGE" fixed)`. Require `ImagePullFail` and `MANIFEST_UNKNOWN` for that image on the latest non-ready revision. Authentication, network, quota, or unrelated deployment errors do not count. The observer reports only the revision, status, and event category, not raw logs. Do not change credentials or grants. Confirm the approved pull identity, correct the image with `workload primary "$IMAGE_B" restored fixed`, then run `PREVIOUS_REVISION="$missing_rev" observe primary restored ready "$IMAGE_B" fixed`.
 
 **Multiple targets.** Only with route approval, run `check_deploy route -p routeName=check-one -p includePeer=@/dev/stdin <<<true`. On its HTTPS host verify `/` returns the current primary marker and `/peer` and `/peer/item` return the peer marker. `/peers` must still go to primary. Use `verify.js fixture` for each path. Remove the route and wait for its recorded ID before continuing.
 
@@ -475,22 +496,74 @@ rotate_keys() {
 }
 rotate_keys first
 workload primary "$IMAGE_B" initial seed
-observe primary initial ready "$IMAGE_B"
+observe primary initial ready "$IMAGE_B" seed first
 workload primary "$IMAGE_B" persisted storage
-storage_rev=$(observe primary persisted ready "$IMAGE_B")
+storage_rev=$(observe primary persisted ready "$IMAGE_B" storage first)
 ```
 
 Verify `primary initial first` before the `storage` update and `primary persisted first` afterward. The first init step checks `/left`, the second checks `/right` and the first step's marker. Each share has the same filename but different content. Only `seed` creates the originals. The new revision must read them both and finish both init steps in order. The workload reports only `first` or `rotated` when **both** injected values have the expected key labels and agree on the generation. Missing or mixed values fail readiness. No secret value or hash is returned.
 
-Run `rotate_keys rotated` without redeploying the workload. Check the same private host every 30 seconds for at most 45 minutes. Count automatic refresh only if `primary persisted rotated` appears with the same `$storage_rev`, unchanged secret URLs, and no manual restart or workload update. Record whether ACA restarted replicas. If it does not refresh, record that separately. A new revision from `workload primary "$IMAGE_B" refreshed storage` followed by `primary refreshed rotated` proves a **forced refresh only**. It does not prove automatic rotation.
+Run this pipeline once in the setup shell with `set -euo pipefail`. It waits for the observer to confirm the first generation, both references, and the baseline replica before writing the rotated keys. If it never receives the confirmation, it does not write. The keys are the only inputs that change, but `setup.bicep` can reapply the same storage resources. Do not restart or redeploy the workload.
+
+```bash
+APP_ID="$primary_id" node validation/rotation.js "$storage_rev" "$IMAGE_B" | (
+  IFS= read -r -t 650 armed || exit 1
+  [[ $armed == *" Armed: first generation verified."* ]] || exit 1
+  printf '%s\n' "$armed"
+  rotate_keys rotated
+  date -u
+  cat
+)
+```
+
+The observer checks every 30 seconds for up to 45 minutes from arming. It requires the same revision, both versionless key URLs, key mappings, and identities. After replica replacement or a container restart it requires the actual `primary persisted rotated` response. The reported interval starts before the key update, not at the vault write. A timeout is not a pass. After reconciling the write, an explicitly approved `workload primary "$IMAGE_B" refreshed storage` and `PREVIOUS_REVISION="$storage_rev" observe primary refreshed ready "$IMAGE_B" storage rotated` prove **forced refresh only**.
+
+### 1C.4.5: Competing updates to one resource
+
+Use a dedicated private fixture pair from 1C.4.3 **before adding storage**. Both apps must be healthy in `fixed` mode with no routes or other writers. Set `WORKSPACE` to the verified current workspace and use the two recorded app IDs. Only `primary` receives writes. The harness checks the peer's ownership, revision, inputs, private host and response before and after. Do not repurpose a storage workload.
+
+**Radius 0.63.0 contract.** The [dynamic resource route](https://github.com/radius-project/radius/blob/91005505acd359dc30de897ab18b80150e9954f7/pkg/dynamicrp/frontend/routes.go#L103-L106) uses the [asynchronous PUT handler](https://github.com/radius-project/radius/blob/91005505acd359dc30de897ab18b80150e9954f7/pkg/armrpc/frontend/defaultoperation/defaultasyncput.go#L49-L69). It [rejects a nonterminal resource and saves `Accepted` before queueing](https://github.com/radius-project/radius/blob/91005505acd359dc30de897ab18b80150e9954f7/pkg/armrpc/frontend/controller/operation.go#L111-L190). A request that sees an operation in progress gets [HTTP 409 Conflict](https://github.com/radius-project/radius/blob/91005505acd359dc30de897ab18b80150e9954f7/pkg/armrpc/rest/results.go#L607-L645). If both requests read the old state, the [Kubernetes store rejects a stale ETag](https://github.com/radius-project/radius/blob/91005505acd359dc30de897ab18b80150e9954f7/pkg/components/database/apiserverstore/apiserverclient.go#L421-L433). Do not label every failed deployment a 409.
+
+The [worker updates the resource state before the operation status](https://github.com/radius-project/radius/blob/91005505acd359dc30de897ab18b80150e9954f7/pkg/armrpc/asyncoperation/worker/worker.go#L395-L414). The [CLI progress window](https://github.com/radius-project/radius/blob/91005505acd359dc30de897ab18b80150e9954f7/pkg/cli/deploy/deploy.go#L40-L66) covers more than the resource write. Two clients can overlap and both succeed if the second PUT reaches the resource after the first operation reaches a terminal state. That is not permission for two simultaneous updates or a guarantee that their properties merge.
+
+**Race.** Run once to start two clients together:
+
+```bash
+export WORKSPACE IMAGE_A IMAGE_B
+export GROUP="$group" APP_ID="$primary_id" PEER_ID="$peer_id"
+node validation/compete.js --live
+```
+
+Two `rad deploy` clients submit different image and marker pairs to the same `aca-check` primary. Each has a five-minute limit. Record both client deployment windows (Unix milliseconds), exit codes, markers, available trace IDs, and observed revisions. The windows must overlap after deployment progress begins. This demonstrates competing clients, not simultaneous server writes. The observer allows five minutes for convergence and checks the private response and settled Radius and ACA state. It warns and retries only the final Radius read once on a recognized transient error. It never repeats a write.
+
+- **Explicit conflict:** One write succeeds, the other reports a conflict, only the accepted pair produces a revision, and that pair is served.
+- **Overlapping clients with two successes:** Each accepted image and marker must match one distinct revision. Only the final revision may be active. The private response and settled Radius and ACA state must agree. CLI exit order does not identify the winner.
+- **Inconclusive or failed:** Nonoverlapping windows, timeouts, unrelated errors, a missing accepted revision, mixed inputs, or stale state do not pass. Preserve the evidence and reconcile both operations before any further write. Never blindly retry.
+
+**Serial control.** As a separate opt-in check, run `node validation/compete.js --live --serial` with the same exports. The harness waits for the first successful deployment, new healthy revision, matching Radius inputs and private response before submitting the second replacement. It then requires the exact first revision in history and the second revision active and serving. It stops if the first result is uncertain. This checks the supported boundary, not an overlapping race. The harness never retries a rejected write or switches modes automatically.
+
+**Recovery.** Once both operations have settled and ownership is confirmed, make one bounded recovery update if needed. Verify the original app ID and the new private response, then recheck the unchanged peer. Stop if any step fails. Recovery does not turn a failed race into a pass.
+
+```bash
+test "$(owned_id Radius.Compute/containers primary)" = "$primary_id"
+marker="recovery-$(openssl rand -hex 4)"
+timeout 300s rad deploy validation/workload.bicep -w "$WORKSPACE" -g "$group" -e demo \
+  -p target=primary -p image="$IMAGE_B" -p marker="$marker" -p mode=fixed
+observe primary "$marker" ready "$IMAGE_B" fixed
+observe peer parallel2 ready "$IMAGE_A" fixed
+```
 
 ### Fixture cleanup
 
-First inspect `rad resource list -g "$group" -e demo -o json | jq 'map({name,type,app:.properties.application,ids:[.properties.status.outputResources[]?.id]|unique})'`. Match every resource to `aca-check`, this run, and the recorded IDs. On unexpected ownership or uncertain writes, stop and reconcile before deleting anything. Do not force deletion.
+Only with permission to delete, inspect `rad resource list -g "$group" -e demo -o json | jq 'map({name,type,app:.properties.application,ids:[.properties.status.outputResources[]?.id]|unique})'`. Match every resource to `aca-check`, this run, and the recorded IDs. On unexpected ownership or uncertain writes, stop and reconcile before deleting anything. Do not force deletion.
+
+For each of `check-left` and `check-right`, record the suffix from its managed `files-<suffix>` binding. Run `node validation/files.js before "$suffix"` and compare all three IDs with that volume's managed outputs. Check that no unrelated app uses the binding. After removing the consuming apps, the expected deletion order is binding, share, then storage account. Record the operation timestamps and results for each ID from the Azure activity log. The order of IDs in the recipe is not proof of deletion order.
 
 1. Delete only the test routes that exist and wait for each recorded route ID. Then delete `primary` and `peer` individually, waiting for their recorded app IDs as in [Clean up](#clean-up).
-2. Only when both apps are gone, run `rad app delete aca-check -g "$group" --yes`. This destroys the test data. If storage was enabled, verify that both environment storage bindings, shares, accounts, the active vault, keys, reader identity, and scoped grant are gone. Do not purge the vault.
+2. Only when both apps are gone, run `rad app delete aca-check -g "$group" --yes`. This destroys the test data. For each recorded volume, run `node validation/files.js after "$suffix"`. Check that the active vault, keys, reader identity, and scoped grant are gone. Do not purge the vault.
 3. Follow the final group step in [Clean up](#clean-up). Confirm that the preexisting managed environment, registry, pull identity, and any unrelated resources are unchanged.
+
+If the recorded share lookup returns `AccountNotFound` or another recognized child 404, treat the share as absent only after the scoped account and environment binding inventories independently confirm both are gone. The helper fails on a remaining resource, incomplete inventory, or unexpected error. This reconciles final state only. Preserve any Radius deletion failure, verify its resource record is gone, and investigate incorrect ordering before proceeding. Never suppress a failed delete or use force.
 
 ## Clean up
 
@@ -515,11 +588,25 @@ These checks ran on Azure Container Apps in West US 2 with Radius 0.63.0 and Bic
 
 Cleanup removed the test apps, routes, components, storage, active vaults, and app-owned grants. Vaults remained under normal soft-delete retention. The existing platform resources and their permissions were retained.
 
+**Azure Files deletion order.** The Azure activity log for that cleanup shows the storage account deletion started at 01:39:24.569 UTC on December 16, about 347 ms before the share deletion. The overlapping share delete returned `AccountNotFound` before the account delete succeeded. The binding deletion also succeeded. A later read returned `ParentResourceNotFound` for the share and confirmed both the account and binding were absent. This explains the historical failure and rules out an orphan in that case. The validation helper does not change Radius deletion order.
+
+## Phase 1C.4.5 results: December 16, 2026 (UTC)
+
+The private fixture used the existing Radius 0.63.0 installation and in-cluster registry. The run reused the original recipe references and pull identity. No modules were republished, no registry trust settings changed, and no public routes were created.
+
+- **F01: Explicit conflict, confirmed after a failed final read.** The client deployment windows overlapped by 25.599 seconds. One client succeeded and one reported a conflict. Azure recorded one app write. Only the accepted image and marker produced a revision, and the private response matched. The script exited nonzero on its last Radius read. Fresh read-only checks against the recorded client results confirmed the same winner in Radius and ACA. The race was not repeated. One recovery update succeeded, and the peer kept its original revision and response. The follow-up tested outcome classification offline only. Neither two successful overlapping clients nor the new serial control has been observed live.
+- **F03: Readiness.** Deployment and ACA provisioning reported success. The observer detected readiness 503 events on the new revision while the previous revision remained ready. ACA reported `Unhealthy` and `ActivationFailed` almost ten minutes later. A corrected revision served the expected private response.
+- **F04: Missing image.** Deployment and ACA provisioning again reported success. The observer found `ImagePullFail` with `MANIFEST_UNKNOWN` for the exact missing tag on the new revision. The previous revision remained ready. Restoring the pinned image produced a healthy revision and matching private response without a grant change.
+- **F06: Storage ownership.** Both 1 GiB SMB shares, accounts, and environment bindings matched their original Radius output IDs before and after refresh. This run did not retest deletion.
+- **F08: Automatic refresh.** The observer confirmed both first-generation values before the update. Both vault writes succeeded at 03:47:45 UTC. Setup also reapplied the existing storage accounts and bindings. ACA replaced the replica without a Container App write or manual restart. The private check confirmed both rotated values at 04:16:55 UTC, about 29 minutes and 11 seconds after the writes. The revision, versionless URLs, key mappings, and identities stayed the same. The observer finished 29 minutes and 22 seconds after arming. Neither interval is a guarantee.
+
+The Radius group, private apps, storage, vault, reader identity, and grant remain available for review alongside the existing infrastructure. No cleanup ran. Retained resources continue to incur charges.
+
 ## Deferred for later
 
-- **P1: Remaining validation.** Test competing updates to the same resource and define the expected conflict behavior. Confirm that managed Dapr rejects invalid Redis certificates. The live run requested certificate verification but did not prove enforcement. The observed rotation time is not a guarantee.
+- **P1: Remaining validation.** Confirm managed Redis certificate enforcement with Microsoft. Keep Voting private pending a verified dependency release. A clean end-to-end [competing updates check](#1c45-competing-updates-to-one-resource) is still outstanding. See [the findings](ROADMAP.md#2-phase-1c45-remaining-validation-findings).
 - **P2: Repeatable automation.** Use the live results to decide which checks belong in opt-in CI. Filter explicitly for ACA so unrelated platforms do not provision resources. Agree on credentials, capacity, timeouts, and cleanup ownership first. Align resource relationships with the [resource-reference proposal](https://github.com/radius-project/resource-types-contrib/pull/508) once the schema is available.
 - **P2: Portability.** Run the same application definitions on Kubernetes and ACA with platform-specific packs. Compare connection variables, secret handling, state behavior, and cleanup. Document differences rather than promising identical networking or storage. This needs equivalent test infrastructure and agreed pass criteria on both platforms.
 - **P3: Networking.** [Native TCP and port remapping](https://github.com/radius-project/resource-types-contrib/pull/509) would let services such as Redis run separately. Wait for the [delegation design](https://github.com/radius-project/radius/pull/13481) and [Radius runtime and planner](https://github.com/radius-project/radius/pull/13772) to support dispatch alongside independently owned HTTP routes. Evaluate additional Layer 7 filters where ACA supports them. Custom hosts and certificates need clear ownership for DNS verification, renewal, and removal before a route can safely use them.
 - **P3: Additional capabilities.** Terraform parity needs stable resource and ownership contracts. Dapr actors, bindings, and workflows are outside the MVP. Before adding them, confirm managed runtime support and define how to test durable state, delivery, and recovery. Defer Picture Analysis until the team agrees on image availability and the required bindings and backing services.
-- **P4: Exit criteria and production release.** Publish a support matrix by resource, operation, platform, and tested version. Separate live passes, offline-only checks, failures, and unsupported cases. Require reproducible sample runs, verified recovery and cleanup, and owners for unresolved gaps before recommending production use. Agree on versioning and publication for the [production ACA pack](https://github.com/radius-project/radius/issues/13015). Verify a results image from the merged upstream build and address the remaining application dependencies before replacing the pin. Automatic publication still excludes this prototype.
+- **P4: Exit criteria and production release.** Publish a support matrix by resource, operation, platform, and tested version. Separate live passes, offline-only checks, failures, and unsupported cases. Require reproducible sample runs, verified recovery and cleanup, and owners for unresolved gaps before recommending production use. Agree on versioning and publication for the [production ACA pack](https://github.com/radius-project/radius/issues/13015). Verify a release with the updated application dependencies before replacing the results image pin. Automatic publication still excludes this prototype.
