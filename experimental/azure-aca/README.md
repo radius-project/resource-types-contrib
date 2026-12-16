@@ -5,7 +5,7 @@ The [pack](azure-aca.bicep) maps Radius resources to an existing Azure Container
 - [Docker Voting](#docker-voting): Cast a vote and watch the results update over Socket.IO. The app, Redis, and PostgreSQL run in one disposable replica.
 - [Radius Dapr](#radius-dapr): Submit an order through the .NET frontend. A separate Node service reads it back from Azure Managed Redis.
 
-Check the [Prerequisites](#prerequisites), then follow [Publish and register](#publish-and-register). Keep Voting private. For Radius Dapr, the [optional frontend route](#optional-frontend-route) is a separate resource you can add or remove without changing the workloads.
+To check the pack locally, start with [Offline validation](#offline-validation). To deploy a sample, check the [Prerequisites](#prerequisites), then follow [Publish and register](#publish-and-register). Keep Voting private. For Radius Dapr, the [optional frontend route](#optional-frontend-route) is a separate resource you can add or remove without changing the workloads.
 
 This prototype implements part of [radius-project/radius#13377](https://github.com/radius-project/radius/issues/13377) and the [core resource mappings](https://github.com/radius-project/radius/blob/main/eng/design-notes/extensibility/2026-10-ecs-aca-core-resource-mappings.md). The [pack](azure-aca.bicep) does not replace the ACI or default packs. The repository does not automatically discover or publish it.
 
@@ -162,6 +162,24 @@ The recipe supports only HTTP rules with path matches. The default `kind` is HTT
 
 Paths must be absolute and literal. The recipe rejects custom hostnames, non-HTTP kinds, empty rules or match lists, and filters based on methods, headers, or query parameters.
 
+## Offline validation
+
+From the repository root, use GNU Make, Bash and Node.js 24. You do not need Azure credentials, a Radius workspace, a cluster, Docker, or a separate samples checkout.
+
+```bash
+# On a fresh host, install the Radius CLI and its Bicep compiler.
+make install-radius-cli RAD_VERSION=0.63.0
+
+# Run the same checks as the pull request workflow.
+make test-azure-aca
+```
+
+Installation downloads public tools from GitHub. If you already have `rad` 0.63.0 but not its Bicep compiler, run `rad bicep download` to install Bicep 0.46.1. The first build restores the public `ghcr.io/radius-project/bicep-types-radius:0.63` extension if it is missing. To rerun without network access, keep the tools and Bicep cache in the same home directory and run only `make test-azure-aca`.
+
+The [test suite](test.js) packages the [Dapr state store schema](../../Dapr/stateStores/stateStores.yaml) as a temporary local extension and compiles both samples, the shared route, the pack, the recipes and the [validation fixtures](#live-validation). It checks recipe contracts, computed outputs, CLI parameters and invalid configurations. Snapshots cover repeated runs, image-only and route-only updates, independent owners, listener changes and recovery. Probe tests use local substitutes. Nothing is published or deployed, and no workload images are pulled.
+
+The [PR workflow](../../.github/workflows/validate-azure-aca.yaml) runs this target on pull requests to `main` that change the ACA prototype, the state store schema, or the validation setup. It does not run live Azure checks.
+
 ## Prerequisites
 
 Use Bash on Linux with `jq`, OpenSSL, curl, and the Azure CLI with `containerapp`. Configure a `rad` workspace with the Azure provider credential.
@@ -174,17 +192,14 @@ Allow image pulls from GHCR and Docker Hub. The Radius provisioning identity nee
 
 For the optional route, the recipe needs read access to the Radius containers and managed environment, plus permission to create, update, and delete `httpRouteConfigs` in that environment. Your Azure CLI must support `az containerapp env http-route-config list`.
 
-From the repository root, prepare the Bicep configuration that Git ignores. The local checks require Node.js 24, `rad`, and cached Radius types.
+For live deployments, prepare the Bicep configuration that Git ignores. Start at the repository root:
 
 ```bash
 cd experimental/azure-aca
 bash ../../.github/scripts/update-bicepconfig.sh
 rad bicep download
 "$HOME/.rad/bin/bicep" restore azure-aca.bicep
-node --test test.js
 ```
-
-The `node --test test.js` command creates a temporary local state store extension and compiles both samples, the shared route, the pack, the recipes, and the [validation fixtures](#live-validation). It checks the CLI parameter file against the compiled template and tests the probes with local substitutes. Snapshots compare repeated runs, image-only and route-only changes, independent resource owners, listener removal and restoration, and corrected inputs. They do not verify live Azure behavior.
 
 ## Publish and register
 
@@ -260,7 +275,9 @@ The pinned results image uses the same source and patch with a Node.js 24 base. 
 
 **Keep Voting private.** The [upstream results build](https://github.com/radius-project/samples/actions/runs/49660648883/job/152958009583) reported 14 dependency findings: 1 critical, 8 high, 1 moderate, and 4 low. That count applies to the old lockfile, not the refreshed candidate. Changing the Node.js base did not fix those application dependencies. Leave `ALLOW_HTTP_ROUTES` unset and do not deploy a route or enable direct external ingress for Voting.
 
-The build at `cdfdd88a` recorded `sha256:d3c0a52e1c41b57133da507f13b6e926038421fe3da49c03800238887a687933`. Compared by digest, both Linux AMD64 images used Node.js 24.24.0 and the same entrypoint and command. The 14 application files and 1,085 dependency entries matched, including the server, lockfile, and five UI assets. Both passed an isolated HTTP 200 check and a Socket.IO handshake. Their manifests differ. This does not establish whole-image equivalence or clear the findings. A separate local lockfile refresh served the UI and Socket.IO but has not been published. Keep the tested pin pending a verified dependency update.
+The build at `cdfdd88a` recorded `sha256:d3c0a52e1c41b57133da507f13b6e926038421fe3da49c03800238887a687933`. Compared by digest, both Linux AMD64 images used Node.js 24.24.0 and the same entrypoint and command. The 14 application files and 1,085 dependency entries matched, including the server, lockfile, and five UI assets. Both passed an isolated HTTP 200 check and a Socket.IO handshake. Their manifests differ. This does not establish whole-image equivalence or clear the findings.
+
+The unchanged [Voting probe](validation/verify.js) passed locally on Podman with the results image from [radius-project/samples#2770](https://github.com/radius-project/samples/pull/2770) at `261c503`. Only the results image changed. The other five images matched their pinned digests. Over one WebSocket connection, one voter changed the scores from `0:0` to `1:0` to `0:1`. This was not an ACA run and does not confirm that the dependency findings are resolved.
 
 One private ACA replica runs Flask, Redis, the .NET worker, PostgreSQL 15, the Node results service, and Caddy. Only Caddy declares an ingress port. Redis and PostgreSQL listen on the loopback interface.
 

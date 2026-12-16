@@ -237,6 +237,10 @@ test-kubernetes-recipes: ## Run recipe tests for Kubernetes platform only
 test-azure-recipes: ## Run recipe tests for Azure platform only (requires Azure configuration)
 	@RECIPE_PLATFORM_FILTER=azure ./.github/scripts/test-all-recipes.sh "$(RESOURCE_TYPE_ROOT)"
 
+.PHONY: test-azure-aca
+test-azure-aca: ## Validate the experimental ACA pack and samples without Azure or a cluster
+	@node --test ./experimental/azure-aca/test.js
+
 .PHONY: list-resource-types
 list-resource-types: ## List resource type folders under the specified root
 	@./.github/scripts/list-resource-type-folders.sh "$(RESOURCE_TYPE_ROOT)"

@@ -303,7 +303,7 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
   execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension',
     '-f', path.resolve(__dirname, '../../Dapr/stateStores/stateStores.yaml'),
     '--target', path.join(dir, 'stateStores.tgz')], { cwd: dir, stdio: 'pipe' });
-  const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:edge', stateStores: './stateStores.tgz' };
+  const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:0.63', stateStores: './stateStores.tgz' };
   fs.copyFileSync(path.join(__dirname, 'modules/dapr.bicep'), path.join(dir, 'dapr.bicep'));
   fs.copyFileSync(path.join(__dirname, 'validation/fixture.js'), path.join(dir, 'fixture.js'));
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
@@ -317,8 +317,8 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     const source = fs.readFileSync(path.join(__dirname, `${file}.bicep`), 'utf8');
     const copy = path.join(dir, `${name}.bicep`);
     fs.writeFileSync(copy, source);
-    if (name === 'radius-dapr') run('restore', copy);
-    const template = JSON.parse(run('build', copy, '--no-restore', '--stdout'));
+    // Let Bicep restore missing types on the first build and reuse its cache on subsequent runs.
+    const template = JSON.parse(run('build', copy, '--stdout'));
     if (name === 'azure-aca') {
       // rad 0.63 checks defaultValue, but Bicep forbids defaults on nullable parameters (BCP326).
       const missing = Object.keys(template.parameters).filter(key => !Object.hasOwn(template.parameters[key], 'defaultValue') &&

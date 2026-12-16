@@ -5,7 +5,7 @@
 | Phase | Priority | Scope |
 | --- | --- | --- |
 | 1C.4.5 | P1 | Resolve the remaining validation findings |
-| 1C.5 | P2 | Automate validation and diagnostics in CI |
+| 1C.5 | P2 | Automate live Azure validation and diagnostics in CI |
 | 1C exit | P2 | Review the prototype and publish a support matrix |
 | 1D | P2 | Verify cross-platform application portability |
 | 1E | P3 | Add native TCP when upstream delegation is available |
@@ -24,11 +24,7 @@
 
 ## 3. Phase 1C.5: CI integration
 
-**Goal (F10):** Let contributors run validation without manual coordination. Keep live checks opt-in to control Azure costs.
-
-### 1C.5.1: Offline validation
-
-Add a dedicated ACA target that runs on pull requests without Azure credentials. Include Bicep compilation, both samples, snapshots, recipe contracts, computed outputs and invalid configurations.
+**Goal (F10):** Let contributors run live validation without manual coordination. Keep it opt-in to control Azure costs.
 
 ### 1C.5.2: Live Azure validation
 
