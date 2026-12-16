@@ -148,6 +148,13 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
       assert.equal(template.parameters.firstKey.type, 'securestring');
       assert.equal(template.parameters.secondKey.type, 'securestring');
     }
+    // Snapshots omit existing resources, but Radius looks them up unless the resource itself is conditional.
+    if (name === 'workload') {
+      for (const key of ['pair', 'left', 'right']) {
+        assert.equal(template.resources[key].condition, "[variables('storage')]", key);
+      }
+    }
+    if (name === 'route') assert.equal(template.resources.peer.condition, "[parameters('includePeer')]");
     if (name === 'radius-dapr') assert.equal(template.resources.orders.import, 'stateStores');
     if (name === 'frontend-route') {
       assert.ok(template.resources.app.existing && template.resources.frontend.existing);

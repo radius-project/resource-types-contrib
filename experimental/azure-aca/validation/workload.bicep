@@ -24,20 +24,22 @@ resource app 'Radius.Core/applications@2025-08-01-preview' existing = {
   name: 'aca-check'
 }
 
-resource pair 'Radius.Security/secrets@2025-08-01-preview' existing = {
+// Radius resolves existing dependencies even when a conditional spread omits their references.
+var storage = !contains(['seed', 'storage'], mode) ? false
+  : target == 'primary' ? true : fail('Mount the test shares on primary only.')
+
+resource pair 'Radius.Security/secrets@2025-08-01-preview' existing = if (storage) {
   name: 'check-keys'
 }
 
-resource left 'Radius.Compute/persistentVolumes@2025-08-01-preview' existing = {
+resource left 'Radius.Compute/persistentVolumes@2025-08-01-preview' existing = if (storage) {
   name: 'check-left'
 }
 
-resource right 'Radius.Compute/persistentVolumes@2025-08-01-preview' existing = {
+resource right 'Radius.Compute/persistentVolumes@2025-08-01-preview' existing = if (storage) {
   name: 'check-right'
 }
 
-var storage = !contains(['seed', 'storage'], mode) ? false
-  : target == 'primary' ? true : fail('Mount the test shares on primary only.')
 var mounts = [
   { volumeName: 'left', mountPath: '/left' }
   { volumeName: 'right', mountPath: '/right' }
@@ -78,13 +80,13 @@ resource workload 'Radius.Compute/containers@2025-08-01-preview' = {
     } : {})
     ...(storage ? {
       connections: {
-        keys: { source: pair.id, disableDefaultEnvVars: true }
-        left: { source: left.id, disableDefaultEnvVars: true }
-        right: { source: right.id, disableDefaultEnvVars: true }
+        keys: { source: pair!.id, disableDefaultEnvVars: true }
+        left: { source: left!.id, disableDefaultEnvVars: true }
+        right: { source: right!.id, disableDefaultEnvVars: true }
       }
       volumes: {
-        left: { persistentVolume: { resourceId: left.id, accessMode: 'ReadWriteMany' } }
-        right: { persistentVolume: { resourceId: right.id, accessMode: 'ReadWriteMany' } }
+        left: { persistentVolume: { resourceId: left!.id, accessMode: 'ReadWriteMany' } }
+        right: { persistentVolume: { resourceId: right!.id, accessMode: 'ReadWriteMany' } }
       }
     } : {})
     containers: {
@@ -110,8 +112,8 @@ resource workload 'Radius.Compute/containers@2025-08-01-preview' = {
         env: {
           ...settings
           ...(storage ? {
-            FIRST: { valueFrom: { secretKeyRef: { secretName: pair.name, key: 'first' } } }
-            SECOND: { valueFrom: { secretKeyRef: { secretName: pair.name, key: 'second' } } }
+            FIRST: { valueFrom: { secretKeyRef: { secretName: pair!.name, key: 'first' } } }
+            SECOND: { valueFrom: { secretKeyRef: { secretName: pair!.name, key: 'second' } } }
           } : {})
         }
       }

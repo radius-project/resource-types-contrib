@@ -21,7 +21,7 @@ resource primary 'Radius.Compute/containers@2025-08-01-preview' existing = {
   name: 'primary'
 }
 
-resource peer 'Radius.Compute/containers@2025-08-01-preview' existing = {
+resource peer 'Radius.Compute/containers@2025-08-01-preview' existing = if (includePeer) {
   name: 'peer'
 }
 
@@ -38,7 +38,7 @@ resource route 'Radius.Compute/routes@2025-08-01-preview' = {
       }
       ...(includePeer ? [{
         matches: [{ httpPath: '/peer' }]
-        destinationContainer: { resourceId: peer.id, containerName: 'web', containerPort: 8080 }
+        destinationContainer: { resourceId: peer!.id, containerName: 'web', containerPort: 8080 }
       }] : [])
     ]
   }
