@@ -49,7 +49,7 @@ async function files([phase, suffix]) {
         share.properties.shareQuota !== 1 || share.properties.enabledProtocols !== 'SMB') {
       throw new Error('Unexpected share or environment binding.');
     }
-    console.log(JSON.stringify(recorded));
+    if (require.main === module) console.log(JSON.stringify(recorded));
     return;
   }
   if (phase !== 'after') throw new Error('Usage: files.js before|after STORAGE_SUFFIX');
@@ -64,7 +64,7 @@ async function files([phase, suffix]) {
   const accounts = await arm(`${base}/Microsoft.Storage/storageAccounts`, deadline, '2023-05-01');
   const bindings = await arm(`${environment}/storages`, deadline);
   reconcile(recorded, childCode, accounts, bindings);
-  console.log(`Share lookup: ${childCode}; scoped parent and binding are absent.`);
+  if (require.main === module) console.log(`Share lookup: ${childCode}; scoped parent and binding are absent.`);
 }
 
 if (require.main === module) files(process.argv.slice(2)).catch(error => {
@@ -72,4 +72,4 @@ if (require.main === module) files(process.argv.slice(2)).catch(error => {
   process.exitCode = 1;
 });
 
-module.exports = { ids, reconcile, shareError };
+module.exports = { files, ids, reconcile, shareError };

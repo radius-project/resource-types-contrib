@@ -239,7 +239,7 @@ test-azure-recipes: ## Run recipe tests for Azure platform only (requires Azure 
 
 .PHONY: test-azure-aca
 test-azure-aca: ## Validate the experimental ACA pack and samples without Azure or a cluster
-	@node --test ./experimental/azure-aca/test.js
+	@node --test ./experimental/azure-aca/test.js ./experimental/azure-aca/validation/live.test.js
 
 .PHONY: list-resource-types
 list-resource-types: ## List resource type folders under the specified root

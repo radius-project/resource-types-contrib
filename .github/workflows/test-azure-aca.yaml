@@ -1,0 +1,76 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Test Azure ACA
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Type azure-aca to run the billable private checks
+        type: string
+        required: true
+      fixture_routes:
+        description: Allow temporary public routes to the synthetic status fixtures only
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: azure-aca-dedicated-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Test private ACA samples and lifecycle
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'radius-project/resource-types-contrib' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      inputs.platform == 'azure-aca'
+    environment: azure-aca
+    runs-on:
+      group: azure-aca
+      labels: linux
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: "no"
+      AZURE_CORE_COLLECT_TELEMETRY: "no"
+    steps:
+      - name: Check out the selected trusted commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sign in with the validation identity
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Enable Azure CLI token renewal
+        run: bash .github/scripts/azure-cli-with-refresh.sh --install
+
+      - name: Verify the platform, run private checks and reconcile run-owned resources
+        env:
+          RECIPE_PLATFORM_FILTER: ${{ inputs.platform }}
+          ACA_CONFIG: ${{ vars.ACA_CONFIG }}
+          ACA_FIXTURE_ROUTES: ${{ inputs.fixture_routes }}
+          ACA_EVIDENCE: ${{ runner.temp }}/aca-evidence.jsonl
+        run: node experimental/azure-aca/validation/live.js --live
+
+      - name: Save only sanitized validation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aca-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/aca-evidence.jsonl
+          if-no-files-found: error
+          retention-days: 7

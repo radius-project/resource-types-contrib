@@ -30,7 +30,7 @@ async function replica(state, deadline) {
   if (web?.ready && Number.isInteger(web.restartCount)) return { name: value[0].name, restarts: web.restartCount };
 }
 
-async function rotation([revision, image, marker = 'persisted']) {
+async function rotation([revision, image, marker = 'persisted'], onArmed) {
   if (!revision || !image || !/^[a-z0-9-]{1,48}$/i.test(marker)) throw new Error('Usage: rotation.js REVISION IMAGE [MARKER]');
   const expected = { target: 'primary', mode: 'storage', revision, image, marker };
   const initial = await observe(expected, 'ready', 'first');
@@ -40,6 +40,7 @@ async function rotation([revision, image, marker = 'persisted']) {
   const start = Date.now();
   const deadline = start + 45 * 60000;
   console.log(`${new Date(start).toISOString()} Armed: first generation verified. Rotate only the keys now.`);
+  if (onArmed) await onArmed();
   while (Date.now() < deadline) {
     const state = await current(deadline);
     unchanged(state, expected, refs);
@@ -64,4 +65,4 @@ if (require.main === module) rotation(process.argv.slice(2)).catch(error => {
   process.exitCode = 1;
 });
 
-module.exports = { references, unchanged };
+module.exports = { references, rotation, unchanged };

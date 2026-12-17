@@ -3,7 +3,7 @@ const { promisify } = require('node:util');
 const { setTimeout: pause } = require('node:timers/promises');
 
 const execute = promisify(execFile);
-const { SUBSCRIPTION, AZURE_RG, ACA_ENV, APP_ID, ACA_PROBE } = process.env;
+const { SUBSCRIPTION, AZURE_RG, ACA_ENV, ACA_PROBE } = process.env;
 const base = `/subscriptions/${SUBSCRIPTION}/resourceGroups/${AZURE_RG}/providers`;
 const environment = `${base}/Microsoft.App/managedEnvironments/${ACA_ENV}`;
 const sameId = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
@@ -42,7 +42,7 @@ function matches(container, expected) {
       vars.filter(v => v.name === name).length === 1 && vars.some(v => v.name === name && v.value === value));
 }
 
-async function current(deadline, appId = APP_ID) {
+async function current(deadline, appId = process.env.APP_ID) {
   checkScope();
   const appName = appId?.split('/').pop();
   if (!/^ca-[a-z0-9]+$/.test(appName) || !sameId(appId, `${base}/Microsoft.App/containerApps/${appName}`)) {
@@ -87,6 +87,7 @@ function failureEvent(records, revision, image) {
   for (const event of records) {
     if (event.RevisionName !== revision || typeof event.Msg !== 'string') continue;
     if (event.Reason === 'ProbeFailed' && /\breadiness\b/i.test(event.Msg) && /\b503\b/.test(event.Msg)) found = 'readiness-503';
+    if (event.Reason === 'ProbeFailed' && /\bliveness\b/i.test(event.Msg) && /\b503\b/.test(event.Msg)) found = 'liveness-503';
     if (event.Reason === 'ImagePullFail') {
       if (!event.Msg.split(/[\s"'(),;]+/).some(word => word === image || word === `${image}:`) ||
           !/\bMANIFEST_UNKNOWN\b/i.test(event.Msg) ||
@@ -130,11 +131,11 @@ async function probe(state, expected, generation, deadline) {
 }
 
 // ACA can report readiness failures for ten minutes before marking activation failed.
-async function observe(expected, want, generation = 'none', deadline = Date.now() + (want === 'unready' ? 720000 : 600000)) {
+async function observe(expected, want, generation = 'none', deadline = Date.now() + (want === 'unready' ? 720000 : 600000), appId) {
   let last, reported, previousCheck = 0;
   const negative = ['unready', 'missing'].includes(want);
   while (Date.now() < deadline) {
-    const state = await current(deadline);
+    const state = await current(deadline, appId);
     const { revision, latest, app } = state;
     last = `${revision}, health=${latest.healthState}, state=${latest.runningState}, replicas=${latest.replicas}`;
     if (expected.revision && revision !== expected.revision) throw new Error('Expected revision is no longer latest.');
@@ -147,7 +148,7 @@ async function observe(expected, want, generation = 'none', deadline = Date.now(
       } else if (!negative && ready(state, expected, want)) {
         if (!['headless', '0'].includes(want)) {
           await probe(state, expected, generation, deadline);
-          const after = await current(deadline);
+          const after = await current(deadline, appId);
           if (after.revision !== revision || after.host !== state.host || !ready(after, expected, 'ready')) {
             throw new Error('Revision or health changed during the private check.');
           }
@@ -161,7 +162,7 @@ async function observe(expected, want, generation = 'none', deadline = Date.now(
             const diagnostic = `${last}: ${event}`;
             if (reported !== diagnostic) console.error(diagnostic);
             reported = diagnostic;
-            if (expectedFault(state, want, event)) return state;
+            if (expectedFault(state, want, event)) return { ...state, event };
             if (!(want === 'unready' && event === 'readiness-503')) throw new Error('The latest revision failed unexpectedly.');
           }
         }
@@ -189,4 +190,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { arm, base, checkScope, current, environment, expectedFault, failureEvent, intended, matches, observe, probe, read, ready, sameId, TransientReadError };
+module.exports = { arm, base, checkScope, current, diagnose, environment, expectedFault, failureEvent, intended, matches, observe, probe, read, ready, sameId, TransientReadError };

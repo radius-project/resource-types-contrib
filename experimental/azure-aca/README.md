@@ -178,7 +178,7 @@ Installation downloads public tools from GitHub. If you already have `rad` 0.63.
 
 The [test suite](test.js) packages the [Dapr state store schema](../../Dapr/stateStores/stateStores.yaml) as a temporary local extension and compiles both samples, the shared route, the pack, the recipes and the [validation fixtures](#live-validation). It checks recipe contracts, computed outputs, CLI parameters and invalid configurations. Snapshots cover repeated runs, image-only and route-only updates, independent owners, listener changes and recovery. Probe tests use local substitutes. Nothing is published or deployed, and no workload images are pulled.
 
-The [PR workflow](../../.github/workflows/validate-azure-aca.yaml) runs this target on pull requests to `main` that change the ACA prototype, the state store schema, or the validation setup. It does not run live Azure checks.
+The [PR workflow](../../.github/workflows/validate-azure-aca.yaml) runs this target on pull requests to `main` that change the ACA prototype, the state store schema, or the validation setup. It does not run live Azure checks. The target includes [offline tests of the manual runner](validation/live.test.js) with stub CLIs. To run just those tests on Linux, use `node --test experimental/azure-aca/validation/live.test.js`.
 
 ## Prerequisites
 
@@ -360,9 +360,46 @@ host=$(rad resource show Radius.Compute/routes "$app-route" -g "$group" -o json 
 printf 'Frontend: https://%s/\n' "$host"
 ```
 
+## Manual CI on a dedicated platform
+
+The [Test Azure ACA workflow](../../.github/workflows/test-azure-aca.yaml) is **manual only**. It has not run on GitHub or Azure yet. It does not create a cluster, publish recipes, grant platform access or delete an Azure resource group. Do not point it at a shared environment or one with retained workloads.
+
+### Operator setup
+
+1. Protect `main` and the `azure-aca` GitHub environment. Require review and restrict environment deployments to `main`. Restrict the `azure-aca` runner group to this workflow on that ref. Use an ephemeral Linux runner with Node.js 24, Bash, `jq`, `curl`, `flock`, ORAS 1.2.0, Azure CLI with `containerapp`, `kubectl`, Radius 0.63.0, Bicep 0.46.1 and cached Radius 0.63 types. Configure a workspace **without a default environment**, using a non-admin Kubernetes context. Allow access to Radius and read access to the `radius-system` namespace and `dynamic-rp` deployment. The temporary directory must allow execution.
+2. Use a dedicated Azure resource group and Consumption environment in the same region. Tag **both** `purpose=azure-aca-ci`. Reserve the platform for one writer. Start with no apps, routes, Dapr components, storage bindings, storage accounts or active vaults. Provision the [Redis data user](#radius-dapr), [pull identity](#private-workload-images), and a separate Radius workload identity. Register the four base types, `Radius.Dapr/stateStores` and the core types at `2025-08-01-preview`. Give ORAS read access to the approved recipes and prepare [Radius registry authentication](#publish-and-register) separately. Do not put registry credentials in workflow variables.
+3. Federate a separate GitHub Actions identity to the protected environment. Set its environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. Give it provider, usage, inventory, role and role-definition reads, ACR metadata access, ACA system event access and permission to start and inspect the dedicated Job. Only Radius needs the workload write permissions, including scoped vault role assignment management. The [preflight](validation/platform.js) checks explicit permissions and available quota. It cannot guarantee future capacity or override Azure Policy.
+4. Provide an existing manual ACA Job in that environment with one container named `check`, parallelism and completion count of one, no retries, and a timeout of at most 150 seconds. Pin an image with Node.js 24, Playwright, matching Chromium and the unchanged [probe](validation/verify.js) at `/opt/check/validation/verify.js`. Use only the registry pull identity, with lifecycle `None`. Do not configure environment variables, secrets, mounts or init containers on this Job. The [caller](validation/private-probe.js) checks the image, execution arguments and result for each invocation.
+
+Set `ACA_CONFIG` to one JSON object in the protected environment. These are nonsecret operator settings, not dispatch inputs:
+
+| Fields | Values |
+| --- | --- |
+| `group`, `environment`, `region`, `coreQuota` | Azure resource group, ACA environment, canonical region and the `name.value` of its Consumption core usage record. Allow at least four free cores and two additional storage accounts. |
+| `workspace`, `context`, `namespaceUid` | Prepared Radius workspace, Kubernetes context and UID of its `radius-system` namespace. |
+| `bicepSettingsId` | Full ID of the operator's existing `Radius.Core/bicepSettings` resource authorizing read-only recipe pulls. The workflow references it without copying credentials or changing it. |
+| `provisionerIdentity`, `provisionerClientId`, `provisionerObjectId` | Radius managed identity name, client ID and principal ID. Use direct role assignments with verifiable permissions. |
+| `redis`, `stateIdentity`, `stateClientId` | Azure Managed Redis name and its authorized user-assigned identity name and client ID. Reserve the sample's Redis key space for synthetic orders. |
+| `acr`, `pullIdentity`, `pullClientId` | ACR name, registry-scoped pull identity name and client ID. The registry, Redis, Job and three identities must be in `group`. |
+| `repository`, `tag`, `digests` | Trusted OCI host and repository prefix without `br:`, release tag, and an object mapping `containers`, `routes`, `secrets`, `persistentvolumes` and `statestores` to approved `sha256:` manifest digests. The runner verifies the tag with ORAS and pins each digest in a temporary copy of the pack. Do not use `edge` or `latest`. |
+| `imageA`, `imageB`, `job`, `probeImage` | Two distinct digest-pinned Linux Node.js 24 images from the same ACR repository, the Job name and its full digest-pinned ACR image. |
+| `platformIds`, `allowFixtureRoutes` | Optional array of additional approved platform resource IDs in the group and a boolean permitting the separate fixture route opt-in. Both default to no additional access. |
+
+### Run and review
+
+After the workflow is on the default branch, choose **Actions → Test Azure ACA → Run workflow** on protected `main` and enter `azure-aca` for `platform`. Keep `fixture_routes` off unless the operator explicitly approves temporary public status endpoints. Both the input and `allowFixtureRoutes` must be true. Skipped routes are recorded as skipped. Neither sample gets a public route.
+
+The [runner](validation/live.js) uses separate random Radius groups for Voting, Dapr and the fixtures, one at a time. Each group must be absent before creation. It deploys `demo` and its pack together with an explicit reference to that pack. This avoids creating or updating the shared default pack. The runner verifies the private vote transition and reads the same order in a fresh browser after the first backend revision drains. As in the manual sample, the synthetic order remains in Redis. The runner never flushes Redis.
+
+The fixture exercises repeat and image updates, optional independent routes, listener changes, concurrent and serial writes, activation from zero, utilization scaling, recovery, file persistence and automatic key refresh. It never forces a refresh.
+
+The workflow saves only `aca-evidence.jsonl` for seven days. It records the commit, groups, probe executions, matching event categories, revision health and available error codes and correlation IDs. It captures evidence before cleanup on success or failure. [Cleanup](validation/ownership.js) verifies the target, managed IDs and inventory, removes routes before apps and apps before their dependencies, and requires an empty Radius group before removing it. It checks the original Azure inventory afterward. Vault soft deletion still applies.
+
+An uncertain mutation, unexpected owner, incomplete inventory, job cancellation or runner loss can leave billable resources. Do not rerun to clean them up. Reconcile the recorded group and operation IDs with the platform operator using [fixture cleanup](#fixture-cleanup) and [sample cleanup](#clean-up). A failed check stays failed even if cleanup succeeds.
+
 ## Live validation
 
-Run these checks only in a disposable environment you control. They incur charges and change or delete test resources. The commands are opt-in, not CI jobs. They require no third sample. The fixtures under `validation/` exercise individual recipe behaviors. A passing offline test or a successful deployment does not prove that a live check passed.
+The following commands are the operator walkthrough, separate from [manual CI](#manual-ci-on-a-dedicated-platform). Run them only in a disposable environment you control. They incur charges and change or delete test resources. They require no third sample. The fixtures under `validation/` exercise individual recipe behaviors. A passing offline test or a successful deployment does not prove that a live check passed.
 
 Use separate, fresh Radius groups for Voting, Dapr, and the fixtures. Run `rad` and `az` commands from `experimental/azure-aca` in the setup shell. Run [verify.js](validation/verify.js) with Node.js 24 from a caller that can reach the private HTTPS hosts, such as a manual ACA Job in the same environment. Copy the script into the caller, not the provisioning credentials. For the Dapr checks, install `playwright` and its matching Chromium in the caller image. Use a new browser process for each check. Stop on a nonzero exit or timeout. Never repeat a write whose outcome is uncertain.
 
@@ -621,11 +658,32 @@ The private fixture used the existing Radius 0.63.0 installation and in-cluster 
 
 The Radius group, private apps, storage, vault, reader identity, and grant remain available for review alongside the existing infrastructure. No cleanup ran. Retained resources continue to incur charges.
 
+## Phase 1C prototype review
+
+The prototype is ready for design review, not production approval. The evidence below refers to the [operator runs](#live-results-december-15-2026) and [follow-up checks](#phase-1c45-results-december-16-2026-utc), not a hosted workflow pass.
+
+| Resource or check | Supported scope | Evidence and limits |
+| --- | --- | --- |
+| `Radius.Compute/containers` | `containers`, `image`, `command`, `args`, `env`, one TCP `containerPort` for HTTP, private `hosts`, `initContainer`, `volumeMounts` | Live: co-located Voting services, ordered init, image updates and headless transitions. The current Voting results digest was tested on Podman only. No independent scaling within an app. |
+| Container resources and health | `resources.requests.cpu`, `memoryInMib`, `replicas`, `autoScaling.maxReplicas`, HTTP, CPU and memory metrics, `livenessProbe` and `readinessProbe` | Live: cold start, utilization scaling, HTTP probe failures, restarts and recovery. Offline: allocation boundaries, TCP probe mapping and invalid inputs. No exec probes, resource limits or arbitrary KEDA rules. |
+| Container identity and connections | Private ACR pulls, `connections`, `disableDefaultEnvVars`, `secretKeyRef`, `extensions.daprSidecar.appId` and `appPort` | Live: private pulls, missing-tag recovery, scoped Redis access and service invocation. Offline: collision and invalid binding checks. Identity is shared within an app. |
+| `Radius.Compute/routes` | HTTP `rules`, literal `httpPath`, `destinationContainer`, `listener.hostname` and port | Live: two independent route owners, image-only changes, multi-target path boundaries, deletion and recreation. No native TCP, custom hosts, certificates or header matching. |
+| `Radius.Security/secrets` | Generic `data` keys, versionless Key Vault references and a vault-scoped reader | Live: two-key refresh by replica replacement without a new revision. No refresh deadline guarantee or in-place key removal. |
+| `Radius.Compute/persistentVolumes` | `sizeInGib`, `ReadWriteMany`, SMB bindings | Live: distinct markers persisted on two shares. Historical overlapping deletion reconciled without an orphan. Deletion order is not guaranteed by the recipe. |
+| `Radius.Dapr/stateStores` | Scoped `state.redis`, managed identity, encrypted single endpoint | Live: a fresh browser read the order after a backend revision change. Certificate enforcement remains open for both Redis components. |
+| `Radius.Dapr/secretStores`, `configurationStores`, `pubSubBrokers` | Approved Key Vault, Redis and Service Bus bindings, application scopes and consumer checks | Separate Phase 1B operator runs on managed Dapr `1.16.4-msft.18` passed Key Vault allow and deny checks, Redis value and missing-key reads, and correlated Service Bus publish and delivery. These checks are outside the two-sample CI run and do not prove Redis certificate enforcement. |
+| Same-resource updates | One complete image and marker per accepted write, independent peer | Live conflict confirmed by follow-up reads, not a clean script pass. Serial control and the two-success classification have offline coverage only. |
+| CI and recovery | PR checks, opt-in live runner, evidence and ownership checks | Local checks and stub CLIs only. Hosted execution, real permissions, capacity, failure cleanup and cancellation handling still need operator verification. |
+
+**Design tradeoffs.** A single recipe owns each Container App. Independent environment-level routes avoid competing writes to the app, but require a private HTTP listener and explicit exposure approval. Co-location keeps loopback connections portable at the cost of one scaling and identity boundary. Per-resource vaults and storage accounts simplify ownership checks but consume quota and require platform permissions. Deployment completion is separate from application readiness, so the harness checks both provider state and a private response. Preconfigured infrastructure reduces setup and teardown risk but requires exclusive access, pinned modules and an operator-managed caller.
+
+Maintainers should decide whether to accept these ownership boundaries, the supported property subset and the evidence required for promotion. The [roadmap](ROADMAP.md) tracks the open checks and later work.
+
 ## Deferred for later
 
-- **P1: Remaining validation.** Confirm managed Redis certificate enforcement with Microsoft. Keep Voting private pending a verified dependency release. A clean end-to-end [competing updates check](#1c45-competing-updates-to-one-resource) is still outstanding. See [the findings](ROADMAP.md#2-phase-1c45-remaining-validation-findings).
-- **P2: Repeatable automation.** Use the live results to decide which checks belong in opt-in CI. Filter explicitly for ACA so unrelated platforms do not provision resources. Agree on credentials, capacity, timeouts, and cleanup ownership first. Align resource relationships with the [resource-reference proposal](https://github.com/radius-project/resource-types-contrib/pull/508) once the schema is available.
+- **P1: Remaining validation.** Confirm managed Redis certificate enforcement with Microsoft. Capture a clean live [competing updates check and separate serial control](#1c45-competing-updates-to-one-resource). See [the findings](ROADMAP.md#2-phase-1c45-remaining-validation-findings).
+- **P2: Repeatable automation.** Verify the offline workflow on GitHub and the manual workflow on a dedicated test platform. Review cleanup evidence and recovery after interruption. Align resource relationships with the [resource-reference proposal](https://github.com/radius-project/resource-types-contrib/pull/508) once the schema is available.
 - **P2: Portability.** Run the same application definitions on Kubernetes and ACA with platform-specific packs. Compare connection variables, secret handling, state behavior, and cleanup. Document differences rather than promising identical networking or storage. This needs equivalent test infrastructure and agreed pass criteria on both platforms.
 - **P3: Networking.** [Native TCP and port remapping](https://github.com/radius-project/resource-types-contrib/pull/509) would let services such as Redis run separately. Wait for the [delegation design](https://github.com/radius-project/radius/pull/13481) and [Radius runtime and planner](https://github.com/radius-project/radius/pull/13772) to support dispatch alongside independently owned HTTP routes. Evaluate additional Layer 7 filters where ACA supports them. Custom hosts and certificates need clear ownership for DNS verification, renewal, and removal before a route can safely use them.
 - **P3: Additional capabilities.** Terraform parity needs stable resource and ownership contracts. Dapr actors, bindings, and workflows are outside the MVP. Before adding them, confirm managed runtime support and define how to test durable state, delivery, and recovery. Defer Picture Analysis until the team agrees on image availability and the required bindings and backing services.
-- **P4: Exit criteria and production release.** Publish a support matrix by resource, operation, platform, and tested version. Separate live passes, offline-only checks, failures, and unsupported cases. Require reproducible sample runs, verified recovery and cleanup, and owners for unresolved gaps before recommending production use. Agree on versioning and publication for the [production ACA pack](https://github.com/radius-project/radius/issues/13015). Verify a release with the updated application dependencies before replacing the results image pin. Automatic publication still excludes this prototype.
+- **P4: Production release.** Require reproducible sample runs, verified recovery and cleanup, and owners for unresolved gaps before recommending production use. Agree on versioning and publication for the [production ACA pack](https://github.com/radius-project/radius/issues/13015). Automatic publication still excludes this prototype.

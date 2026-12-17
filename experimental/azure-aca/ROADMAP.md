@@ -5,8 +5,8 @@
 | Phase | Priority | Scope |
 | --- | --- | --- |
 | 1C.4.5 | P1 | Resolve the remaining validation findings |
-| 1C.5 | P2 | Automate live Azure validation and diagnostics in CI |
-| 1C exit | P2 | Review the prototype and publish a support matrix |
+| 1C.5 | P2 | Verify hosted offline checks, live Azure validation and diagnostics |
+| 1C exit | P2 | Obtain maintainer review and agree on promotion criteria |
 | 1D | P2 | Verify cross-platform application portability |
 | 1E | P3 | Add native TCP when upstream delegation is available |
 | 1F | P3 | Extend Layer 7 networking |
@@ -23,25 +23,29 @@
 
 ## 3. Phase 1C.5: CI integration
 
-**Goal (F10):** Let contributors run live validation without manual coordination. Keep it opt-in to control Azure costs.
+**Goal (F10):** Let contributors run validation without manual coordination. Keep live checks opt-in to control Azure costs.
+
+### 1C.5.1: GitHub-hosted offline validation
+
+Verify that the [offline ACA workflow](../../.github/workflows/validate-azure-aca.yaml) runs `make test-azure-aca` successfully on a fresh GitHub-hosted runner without Azure credentials or deployments. Record the run and tested commit.
 
 ### 1C.5.2: Live Azure validation
 
-Add a manually triggered GitHub Actions workflow with an explicit `azure-aca` filter and federated authentication. Check subscription, providers, permissions and quotas. Isolate Radius groups and Azure resources, then verify Voting and Radius Dapr privately.
+Have the platform operator review the [manual CI setup](README.md#manual-ci-on-a-dedicated-platform). Verify the trusted runner, federated identities, approved module digests, quotas and private caller. Run both samples privately on a dedicated platform, including the current Voting results image.
 
 ### 1C.5.3: Lifecycle automation
 
-Automate repeat deployments, independent container and route updates, failure recovery, concurrent operations, scaling, cold starts, secret rotation and storage persistence. Check resource ownership before cleanup and verify that cleanup leaves no orphans.
+Exercise the lifecycle workflow live, including recovery, concurrency, scaling, persistence and rotation. Obtain separate approval before testing synthetic routes. Confirm that only run-owned resources are removed.
 
 ### 1C.5.4: Diagnostics and evidence
 
-Capture Radius error codes, correlation IDs, ACA revision health and relevant system events before cleanup. Publish sanitized evidence. Bound waits and retries without replaying uncertain writes.
+Review the hosted evidence on success and failure. Verify redaction, orphan detection and the operator recovery procedure for interrupted runs and uncertain writes.
 
 ## 4. Phase 1C exit: Close the prototype milestone
 
 **Goal:** Obtain maintainer design approval for [radius-project/radius#13377](https://github.com/radius-project/radius/issues/13377).
 
-Provide CI evidence, publish a property-by-property support matrix, consolidate design decisions and tradeoffs, and assign owners to unresolved findings.
+Review the [support matrix and design tradeoffs](README.md#phase-1c-prototype-review) with maintainers. Attach hosted evidence, decide which limitations block promotion and assign owners to unresolved findings.
 
 ## 5. Phase 1D: Cross-platform portability
 

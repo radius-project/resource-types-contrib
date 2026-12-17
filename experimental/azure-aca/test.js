@@ -320,6 +320,16 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     // Let Bicep restore missing types on the first build and reuse its cache on subsequent runs.
     const template = JSON.parse(run('build', copy, '--stdout'));
     if (name === 'azure-aca') {
+      const { bootstrap } = require('./validation/live');
+      const { modules } = require('./validation/platform');
+      const pins = Object.fromEntries(modules.map((key, i) => [key, `sha256:${String(i).repeat(64)}`]));
+      fs.writeFileSync(path.join(dir, 'bootstrap.bicep'), bootstrap(source, pins));
+      const { demo } = JSON.parse(run('build', 'bootstrap.bicep', '--no-restore', '--stdout')).resources;
+      // rad 0.63 injects the shared default pack unless this is a nonempty literal array.
+      assert.equal(demo.import, 'radius');
+      assert.deepEqual(demo.properties.properties.recipePacks, ["[reference('pack').id]"]);
+      assert.equal(demo.properties.properties.bicepSettings, "[parameters('validationSettings')]");
+      assert.deepEqual(demo.dependsOn, ['pack']);
       // rad 0.63 checks defaultValue, but Bicep forbids defaults on nullable parameters (BCP326).
       const missing = Object.keys(template.parameters).filter(key => !Object.hasOwn(template.parameters[key], 'defaultValue') &&
         !Object.hasOwn(options, key));
