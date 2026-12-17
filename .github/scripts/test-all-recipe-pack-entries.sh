@@ -218,7 +218,7 @@ for pack_id in "${packs[@]}"; do
         test_args=("$resource_type_dir" "$workspace_name" "$environment_name")
         if [[ "$resource_type_dir" == "Data/mySqlDatabases" ]]; then
             mysql_test_mode="connection-only"
-            if [[ -z "$test_template" ]] && rtc_recipe_pack_verifies_mysql_transport "$pack_id"; then
+            if rtc_recipe_pack_verifies_mysql_transport "$pack_id" "$test_template"; then
                 mysql_test_mode="verify-transport"
             fi
             test_args+=("$mysql_test_mode")

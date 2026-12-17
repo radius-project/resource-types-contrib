@@ -109,7 +109,12 @@ else
             cat "$error_file" >&2
             exit 1
         fi
-        timeout --kill-after=15s 1200s eksctl delete cluster --name "$name" --region "$RTC_CLOUD_REGION" --wait
+        delete_args=()
+        if [[ "${cleanup_status:-0}" != 0 ]]; then
+            # Only reached after ownership-checked AWS recovery confirmed cloud cleanup.
+            delete_args=(--force)
+        fi
+        timeout --kill-after=15s 1200s eksctl delete cluster --name "$name" --region "$RTC_CLOUD_REGION" --wait "${delete_args[@]}"
         exit "${cleanup_status:-0}"
     fi
 fi

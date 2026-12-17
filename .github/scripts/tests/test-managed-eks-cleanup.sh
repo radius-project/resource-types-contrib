@@ -20,7 +20,7 @@ reset_case() {
     : >"$CALL_LOG"
     mkdir -p "$MOCK_STATE"
     rm -f -- "$MOCK_STATE/lb-deleted" "$MOCK_STATE/disk-deleted" "$MOCK_STATE/nodes-deleted" \
-        "$MOCK_STATE/kube-failed" "$MOCK_STATE/pv-listed"
+        "$MOCK_STATE/kube-failed" "$MOCK_STATE/pv-listed" "$MOCK_STATE/cluster-deleted"
 }
 cat >"$tmp/bin/sleep" <<'EOF'
 #!/bin/bash
@@ -129,6 +129,11 @@ echo "eksctl $*" >>"$CALL_LOG"
 if [[ "$MOCK_CASE" == cluster-delete-failed ]]; then
     exit 1
 fi
+if [[ "$MOCK_CASE" == api-down && " $* " != *" --force "* ]]; then
+    echo "Kubernetes API unavailable; refusing normal eksctl deletion" >&2
+    exit 1
+fi
+touch "$MOCK_STATE/cluster-deleted"
 EOF
 chmod +x "$tmp/bin/"*
 
@@ -139,6 +144,8 @@ for failure in service-stuck namespace-stuck pv-stuck api-down kubeconfig-failed
         fail "$failure did not preserve the failed Kubernetes cleanup status"
     fi
     grep -q '^eksctl delete cluster' "$CALL_LOG" || { cat "$tmp/output"; fail "$failure abandoned cluster cleanup"; }
+    [[ -f "$MOCK_STATE/cluster-deleted" ]] || fail "$failure did not complete eksctl teardown"
+    grep -q '^eksctl delete cluster .*--force$' "$CALL_LOG" || fail "$failure omitted checked recovery force mode"
     grep -q '^aws ec2 delete-volume --volume-id vol-abc123' "$CALL_LOG" || fail "$failure omitted owned disk recovery"
     ! grep -q foreign-vpc-lb "$CALL_LOG" || fail "$failure touched another VPC"
     if [[ "$failure" == pv-stuck ]]; then
@@ -148,6 +155,7 @@ for failure in service-stuck namespace-stuck pv-stuck api-down kubeconfig-failed
 done
 reset_case
 MOCK_CASE=transient run_cleanup >"$tmp/output" 2>&1 || { cat "$tmp/output"; fail "transient cleanup failure was not retried"; }
+! grep -q -- '--force' "$CALL_LOG" || fail "successful Kubernetes cleanup forced cluster deletion"
 [[ "$(grep -c 'kubectl delete service envoy' "$CALL_LOG")" == 2 ]] || fail "transient Service deletion did not retry"
 for failure in foreign-stack foreign-lb foreign-disk changed-disk foreign-workers \
     disk-still-attached lb-inventory-denied disk-inventory-denied lb-delete-failed lb-still-present \

@@ -497,7 +497,29 @@ run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
     fail "expected current Kubernetes MySQL transport tests to pass"
 grep -q 'test-recipe-pack-entry.sh Data/mySqlDatabases kubernetes-ws kubernetes-env verify-transport' "$CALL_LOG" ||
     fail "current Kubernetes MySQL must test both transport policies"
+explicit_pack="$TEST_ROOT/explicit-mysql.bicep"
+cp "$FIXTURE_ROOT/recipe-packs/kubernetes/default.bicep" "$explicit_pack"
+for kind in bicep terraform; do
+    sed -i -E "s/kind: '(bicep|terraform)'/kind: '$kind'/g" "$explicit_pack"
+    mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform"
+    printf 'args = ["--require-secure-transport=ON"]\n' \
+        >"$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf"
+    : >"$CALL_LOG"
+    run_driver kubernetes kubernetes-ws kubernetes-env "$explicit_pack" >/dev/null ||
+        fail "explicit $kind MySQL pack must pass"
+    grep -q 'test-recipe-pack-entry.sh Data/mySqlDatabases kubernetes-ws kubernetes-env verify-transport' "$CALL_LOG" ||
+        fail "explicit $kind MySQL pack must select transport verification"
+done
+rm "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf"
 rm "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
+for kind in bicep terraform; do
+    sed -i -E "s/kind: '(bicep|terraform)'/kind: '$kind'/g" "$explicit_pack"
+    : >"$CALL_LOG"
+    RTC_MANAGED_SOURCE_MODE=published run_driver kubernetes kubernetes-ws kubernetes-env "$explicit_pack" >/dev/null ||
+        fail "older published $kind MySQL pack must retain connection tests"
+    grep -q '^test-recipe-pack-entry.sh Data/mySqlDatabases kubernetes-ws kubernetes-env connection-only$' "$CALL_LOG" ||
+        fail "older published $kind MySQL pack must fall back without transport capability"
+done
 : >"$CALL_LOG"
 run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
     fail "expected legacy pinned PostgreSQL sources to retain the generic test"

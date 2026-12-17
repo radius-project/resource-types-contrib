@@ -311,7 +311,11 @@ for type in Data/postgreSqlDatabases Storage/objectStorage; do
 echo "lifecycle $*" >>"$CALL_LOG"
 exit "${LIFECYCLE_STATUS:-0}"
 EOF
-    chmod +x "$FIXTURE_ROOT/$type/test/test-kubernetes.sh"
+    if [[ "$type" == Storage/objectStorage ]]; then
+        chmod -x "$FIXTURE_ROOT/$type/test/test-kubernetes.sh"
+    else
+        chmod +x "$FIXTURE_ROOT/$type/test/test-kubernetes.sh"
+    fi
     mode=connection-only
     [[ "$type" != Data/postgreSqlDatabases ]] || mode=verify-postgresql-transport
     : >"$CALL_LOG"

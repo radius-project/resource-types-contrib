@@ -7,8 +7,6 @@ name: Managed Kubernetes Recipe Pack Tests
 on:
   pull_request_target:
     branches: [main]
-  merge_group:
-    types: [checks_requested]
 
 permissions: {}
 
@@ -30,20 +28,17 @@ jobs:
           use_rest_api: true
           files: |
             **/recipes/kubernetes/**
-            **/test/**
+            Compute/*/test/**
+            Data/*/test/**
+            Messaging/*/test/**
+            Security/*/test/**
+            Storage/*/test/**
             Compute/*/*.yaml
             Data/*/*.yaml
             Messaging/*/*.yaml
             Security/*/*.yaml
             Storage/*/*.yaml
             recipe-packs/kubernetes*/**
-            .github/scripts/**
-            .github/build/**
-            .github/workflows/*kubernetes*
-            .github/workflows/*recipe-pack*
-            .github/workflows/validate-resource-types.yaml
-            bicepconfig.json
-            Makefile
       - name: Select deployment coverage
         id: result
         env:

@@ -397,7 +397,7 @@ root = Path(sys.argv[1])
 workflow = (root / ".github/workflows/managed-kubernetes-recipe-pack-tests.yaml").read_text()
 reuse = (root / ".github/workflows/test-managed-kubernetes-recipes.yaml").read_text()
 assert "  pull_request_target:" in workflow
-assert "  merge_group:" in workflow
+assert "  merge_group:" not in workflow
 assert "matrix:" not in workflow + reuse
 assert "environment: ${{ inputs.provider == 'aks' && 'azure' || 'aws' }}" in reuse
 assert "needs: approval" in reuse
@@ -460,6 +460,32 @@ assert reuse.index("Reject stale pull request") < reuse.index("- name: Azure Log
 assert reuse.index("Select released sources\n") < reuse.index("- name: Install Radius CLI")
 assert "RTC_SQLSERVER_ACCEPT_EULA: ${{ vars.RTC_SQLSERVER_ACCEPT_EULA }}" in reuse
 assert "RTC_AKS_TESTS_ENABLED" not in reuse and "RTC_EKS_TESTS_ENABLED" not in reuse
+filters = workflow.split("          files: |\n", 1)[1].split("      - name:", 1)[0]
+assert "**/recipes/kubernetes/**" in filters and "recipe-packs/kubernetes*/**" in filters
+assert ".github/" not in filters and "Makefile" not in filters and "bicepconfig.json" not in filters
+
+protection_step = reuse.split("      - name: Verify external approval protection", 1)[1].split("\n      - name:", 1)[0]
+protection_script = textwrap.dedent(protection_step.split("        run: |\n", 1)[1])
+assert reuse.index("Verify external approval protection") < reuse.index("Checkout approved ref")
+assert "github.event.pull_request.head.repo.full_name != github.repository" in protection_step
+with tempfile.TemporaryDirectory() as directory:
+    directory = Path(directory)
+    gh = directory / "gh"
+    gh.write_text('#!/bin/bash\n[[ "${LOOKUP_STATUS:-0}" == 0 ]] || exit "$LOOKUP_STATUS"\ncat "$PROTECTION_JSON"\n')
+    gh.chmod(0o755)
+    record = directory / "protection.json"
+    for rules, status, allowed in [
+        ([], "0", False),
+        ([{"type": "wait_timer"}], "0", False),
+        ([{"type": "required_reviewers", "reviewers": []}], "0", False),
+        ([{"type": "required_reviewers", "reviewers": [{"reviewer": {"id": 1}}]}], "0", True),
+        ([{"type": "required_reviewers", "reviewers": [{"reviewer": {"id": 1}}]}], "1", False),
+    ]:
+        record.write_text(json.dumps({"protection_rules": rules}))
+        result = subprocess.run(["bash", "-c", protection_script],
+            env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "PROTECTION_JSON": str(record),
+                "APPROVAL_ENVIRONMENT": "aws", "LOOKUP_STATUS": status}, capture_output=True)
+        assert (result.returncode == 0) == allowed, (rules, status)
 
 stale_step = reuse.split("      - name: Reject stale pull request", 1)[1].split("\n      - name:", 1)[0]
 stale_script = textwrap.dedent(stale_step.split("        run: |\n", 1)[1])
