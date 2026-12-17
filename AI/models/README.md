@@ -44,6 +44,23 @@ registered `Radius.AI` namespace that includes `modelVersion`. Register the
 updated namespace before deploying the updated pack, then redeploy existing
 applications to apply the default. The pack does not register Resource Types.
 
+### Kubernetes Recipe
+
+The Kubernetes Recipe ([`recipes/kubernetes/terraform`](recipes/kubernetes/terraform)) runs an [Ollama](https://ollama.com) server from the official `ollama/ollama` image in the Environment's namespace and serves an open-weight model on the CPU through Ollama's OpenAI-compatible API. It is meant for development and testing:
+
+- `model` is the name clients send in API requests. Hosted OpenAI model names have no open weights, so when `model` starts with `gpt-` (for example the default `gpt-5-mini`), the Recipe serves `qwen2.5:0.5b` (Qwen2.5 0.5B Instruct, Apache 2.0, about 400 MB) under that name. The open-weight `gpt-oss` family is the exception and is pulled as named. Any other value is pulled as-is from the [Ollama library](https://ollama.com/library), for example `llama3.2:1b`.
+- The model is downloaded when the Pod starts and stored in an `emptyDir` volume, so it is downloaded again whenever the Pod is replaced. The Pod reports ready only after the model is available. The deployment does not wait for this, so a client that starts at the same time should retry until the endpoint responds. If the download still fails after five attempts, the container exits with an error and Kubernetes restarts it.
+- The image is several gigabytes because it bundles GPU runtimes, which this Recipe does not use, so the first deployment on a node takes a few minutes.
+- The first request after the server starts, or after the model has been idle for five minutes, loads the model into memory.
+- Ollama does not authenticate requests. Any Pod that can reach the `Service` can call it.
+
+| Output | Value |
+| --- | --- |
+| `endpoint` | The OpenAI-compatible base URL, `http://<resource-name>.<namespace>.svc.cluster.local:11434/v1`. |
+| `secrets.apiKey` | The placeholder `ollama`. Ollama ignores it, but OpenAI client libraries require a non-empty API key. Delivered through the managed secret. |
+
+The checked-in Kubernetes Recipe Pack, [`recipe-packs/kubernetes/default.bicep`](../../recipe-packs/kubernetes/default.bicep), registers only Bicep Recipes published to GHCR, so it does not reference this Terraform module. To use the module, add a `Radius.AI/models` entry with `kind: 'terraform'` to a Recipe Pack and set its `source` to the location where you host the module, as the repository's CI does when it tests Terraform Recipes.
+
 ## Using the resource type
 
 To pass a version at deployment time, declare an application parameter and use
