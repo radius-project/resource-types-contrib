@@ -138,9 +138,9 @@ resource udpRoute 'gateway.networking.k8s.io/UDPRoute@v1alpha2' = if (routeKind 
   }
 }
 
-// Build HTTP rules
+// TCP routes use matches: []. ARM also evaluates variables for disabled resources.
 var httpRules = [
-  for rule in rules: {
+  for rule in (routeKind == 'HTTP' ? rules : []): {
     matches: [
       {
         path: {
