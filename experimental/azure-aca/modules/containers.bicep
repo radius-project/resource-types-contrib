@@ -31,6 +31,9 @@ param daprConfigurationStore object = {}
 @description('Optional platform binding for an ACA Dapr pub/sub broker that uses Service Bus topics.')
 param daprPubSub object = {}
 
+@description('Approved Dapr Blob output bindings and their scoped consumers.')
+param daprBlobBindings array = []
+
 var props = context.resource.properties
 var appName = 'ca-${context.azure.resourceNameHash}'
 
@@ -211,17 +214,23 @@ var secretStores = filter(links, link => link.resource.type =~ 'Radius.Dapr/secr
 var stateStores = filter(links, link => link.resource.type =~ 'Radius.Dapr/stateStores')
 var configurationStores = filter(links, link => link.resource.type =~ 'Radius.Dapr/configurationStores')
 var brokers = filter(links, link => link.resource.type =~ 'Radius.Dapr/pubSubBrokers')
-var components = concat(secretStores, stateStores, brokers, configurationStores)
+var blobs = filter(links, link => link.resource.type =~ 'Radius.Dapr/blobBindings')
+var components = concat(secretStores, stateStores, brokers, configurationStores, blobs)
 var overrides = items(props.?recipe.?parameters ?? {})
-var platformKeys = ['daprstore', 'daprstatestore', 'daprconfigurationstore', 'daprpubsub', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver']
+var platformKeys = ['daprstore', 'daprstatestore', 'daprconfigurationstore', 'daprpubsub', 'daprblobbindings', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver', 'externalingresscontainerid']
 var enabledAppId = daprSidecar == null ? '' : daprAppId
+var blobIds = map(daprBlobBindings, binding => toLower(binding.bindingId))
+var blobIdentities = length(union(blobIds, [])) != length(blobIds) || !empty(filter(blobs, link => !contains(blobIds, toLower(link.resource.id))))
+  ? fail('Connect only distinct platform-approved Blob bindings.')
+  : flatten(map(daprBlobBindings, binding => componentIdentities(binding, filter(blobs, link => link.resource.id =~ binding.bindingId), enabledAppId, context, acaEnvironmentId)))
 var daprIdentities = !empty(filter(overrides, entry => contains(platformKeys, toLower(entry.key))))
   ? fail('The resource cannot override platform identity, registry or Dapr component parameters.')
   : concat(
       componentIdentities(daprStore, secretStores, enabledAppId, context, acaEnvironmentId),
       componentIdentities(redisBinding(daprStateStore, 'Radius.Dapr/stateStores'), stateStores, enabledAppId, context, acaEnvironmentId),
       componentIdentities(redisBinding(daprConfigurationStore, 'Radius.Dapr/configurationStores'), configurationStores, enabledAppId, context, acaEnvironmentId),
-      componentIdentities(daprPubSub, brokers, enabledAppId, context, acaEnvironmentId)
+      componentIdentities(daprPubSub, brokers, enabledAppId, context, acaEnvironmentId),
+      blobIdentities
     )
 var componentEnv = map(filter(components, link => link.defaults), link => {
   name: toUpper('CONNECTION_${link.alias}_COMPONENTNAME')

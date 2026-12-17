@@ -10,7 +10,7 @@
 | 1D | P2 | Verify cross-platform application portability |
 | 1E | P3 | Add native TCP when upstream delegation is available |
 | 1F | P3 | Extend Layer 7 networking |
-| 1G | P3 | Evaluate extended Dapr capabilities and Picture Analysis |
+| 1G | P3 | Verify Picture Analysis privately and evaluate additional Dapr capabilities |
 | 1H | P3 | Implement Terraform parity |
 | 2 | P4 | Release the production Recipe Pack |
 
@@ -78,11 +78,11 @@ Define DNS ownership, certificate renewal and cleanup for custom and wildcard ho
 
 ### Dapr capabilities
 
-Evaluate Blob storage and other input/output bindings, actors, workflows and resiliency policies beyond the [Dapr MVP](https://github.com/radius-project/radius/issues/13245). Write migration guidance for legacy `Applications.Dapr` resources.
+Decide whether to standardize the experimental Blob binding. Evaluate other input/output bindings, actors, workflows and resiliency policies beyond the [Dapr MVP](https://github.com/radius-project/radius/issues/13245). Write migration guidance for legacy `Applications.Dapr` resources.
 
 ### Picture Analysis
 
-Evaluate [Picture Analysis](https://github.com/fabistb/dapr-picture-analysis) separately. Confirm private image availability, Blob storage bindings, multiple Service Bus topics, Dapr component naming, Cognitive Services integration, managed identities and permissions. Check compatibility with the upstream ACA implementation without adding application-specific exceptions to the pack.
+Obtain authorized Linux AMD64 image digests and a known-positive fixture for [Picture Analysis](README.md#picture-analysis). Run the [private acceptance check](README.md#private-acceptance-and-cleanup) against the [upstream service contracts](https://github.com/fabistb/dapr-picture-analysis). Verify scoped identities, Blob encoding, directional topic access, delivery, isolation and cleanup. Decide how to correlate notifications under concurrency and migrate from Vision 3.2 Categories before retirement.
 
 ## 9. Phase 1H: Terraform parity
 

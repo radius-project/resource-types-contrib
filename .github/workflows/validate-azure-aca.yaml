@@ -8,6 +8,8 @@ on:
     paths:
       - "experimental/azure-aca/**"
       - "Dapr/stateStores/stateStores.yaml"
+      - "Dapr/secretStores/secretStores.yaml"
+      - "Dapr/pubSubBrokers/pubSubBrokers.yaml"
       - ".github/workflows/validate-azure-aca.yaml"
       - ".github/build/environment.mk"
       - ".github/build/test.mk"

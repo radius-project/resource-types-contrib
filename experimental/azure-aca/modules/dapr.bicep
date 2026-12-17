@@ -9,7 +9,7 @@ func validDaprAppId(id string) bool =>
     : false
 
 func bindingId(binding object) string =>
-  binding.?brokerId ?? binding.?storeId ?? fail('Supply a platform-approved Dapr resource ID.')
+  binding.?brokerId ?? binding.?storeId ?? binding.?bindingId ?? fail('Supply a platform-approved Dapr resource ID.')
 
 func consumerInGroup(resourceId string, containerId string) bool =>
   !empty(last(split(containerId, '/'))) && containerId =~ '${first(split(toLower(resourceId), '/providers/'))}/providers/Radius.Compute/containers/${last(split(containerId, '/'))}'
@@ -36,11 +36,15 @@ func redisBinding(binding object, resourceType string) object =>
 
 func prefix(binding object) string =>
   binding.?brokerId != null ? 'ps'
+  : binding.?bindingId != null ? 'blob'
   : binding.?redisName == null ? 'ss'
   : binding.?isConfiguration == true ? 'cfg' : 'st'
 
+@export()
 func componentName(binding object, acaEnvironmentId string) string =>
-  '${prefix(binding)}-${uniqueString(toLower(acaEnvironmentId), toLower(binding.environmentId), toLower(binding.applicationId), toLower(bindingId(binding)))}'
+  binding.?componentName == null
+    ? '${prefix(binding)}-${uniqueString(toLower(acaEnvironmentId), toLower(binding.environmentId), toLower(binding.applicationId), toLower(bindingId(binding)))}'
+    : validDaprAppId(binding.componentName) ? binding.componentName : fail('Invalid reserved Dapr component name.')
 
 @export()
 func approvedComponent(context object, binding object, environmentId string, componentType string) string =>
@@ -50,6 +54,8 @@ func approvedComponent(context object, binding object, environmentId string, com
     ? fail('Only platform-managed ${componentType} v1 is supported.')
   : !empty(context.resource.properties.?metadata ?? {}) || context.resource.properties.?auth != null || context.resource.properties.?actorStateStore != null || !empty(context.resource.properties.?recipe.?parameters ?? {})
     ? fail('The platform-managed component does not accept metadata, auth or recipe overrides.')
+  : (context.resource.properties.?status.?computedValues.?componentName ?? componentName(binding, environmentId)) != componentName(binding, environmentId)
+    ? fail('Do not rename a deployed Dapr component in place.')
   : componentName(binding, environmentId)
 
 func deployedIdentity(binding object, props object, values object, environmentId string, scopes array) string =>
@@ -57,7 +63,9 @@ func deployedIdentity(binding object, props object, values object, environmentId
     ? fail('The component must belong to the approved Radius application and environment.')
   : (values.?acaEnvironmentId ?? '') !~ environmentId || (values.?userAssignedIdentityId ?? '') !~ resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', binding.identityName)
     ? fail('The component must match the approved ACA environment and identity.')
-  : values.?vaultName != binding.?vaultName || values.?redisName != binding.?redisName || values.?namespaceName != binding.?namespaceName || values.?topicName != binding.?topicName
+  : values.?vaultName != binding.?vaultName || values.?redisName != binding.?redisName || values.?namespaceName != binding.?namespaceName || values.?topicName != binding.?topicName || values.?topics != binding.?topics
+    ? fail('The deployed component does not match the approved backing service.')
+  : values.?accountName != binding.?accountName || values.?containerName != binding.?containerName || values.?decodeBase64 != binding.?decodeBase64
     ? fail('The deployed component does not match the approved backing service.')
   : props.?componentName != values.?componentName || values.?componentName != componentName(binding, environmentId)
     ? fail('Missing or mismatched Dapr component name.')

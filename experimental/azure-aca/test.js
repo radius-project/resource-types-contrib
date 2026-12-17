@@ -14,6 +14,69 @@ const acaEnvironmentId = `${scope}/Microsoft.App/managedEnvironments/shared`;
 const options = { acaEnvironmentId, acaLocation: 'eastus', recipeRepository: 'example.invalid/demo', recipeTag: 'v1' };
 const clientId = '11111111-1111-4111-8111-111111111111';
 const defaultsFile = require('./azure-aca.parameters.json');
+const picture = require('./validation/picture');
+
+test('Picture Analysis requires a reserved environment and one matching private submission, not just HTTP 202', async t => {
+  const input = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'picture-fixture-')), 'cat.jpg');
+  t.after(() => fs.rmSync(path.dirname(input), { recursive: true, force: true }));
+  const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  fs.writeFileSync(input, image);
+  const platform = { reservedDaprEnvironmentId: acaEnvironmentId };
+  assert.throws(() => picture.checkIsolation([{ name: 'foreign' }], [], [], platform, true), /Never adopt/);
+  assert.throws(() => picture.checkIsolation([], [], [{}], platform, true), /routes/);
+  const topics = ['message-received', 'notification-received'].map(name => ({ name,
+    properties: { status: 'Active', subscriptionCount: 1, countDetails: { scheduledMessageCount: 0 } } }));
+  const subscription = { status: 'Active', messageCount: 0, countDetails: {
+    activeMessageCount: 0, deadLetterMessageCount: 0, transferMessageCount: 0, transferDeadLetterMessageCount: 0,
+  } };
+  const receivers = name => [{ name: name === 'message-received' ? 'computervision' : 'notification', properties: subscription }];
+  assert.equal(picture.checkQueues(topics, receivers), true);
+  subscription.messageCount = 1;
+  assert.equal(picture.checkQueues(topics, receivers), false);
+  subscription.messageCount = 0;
+  subscription.countDetails.deadLetterMessageCount++;
+  assert.throws(() => picture.checkQueues(topics, receivers), /Dead-lettered/);
+  subscription.countDetails.deadLetterMessageCount--;
+  assert.throws(() => picture.checkQueues(topics, () => [{ name: 'gateway', properties: subscription }]), /expected active/i);
+  const blobs = [[{ name: `${randomUUID()}.jpg`, etag: 'a' }], [{ name: randomUUID(), etag: 'b' }]];
+  const text = Buffer.from('The submitted picture probably contains a cat');
+  const download = name => name === 'file-entry' ? image : text;
+  const host = 'private.invalid';
+  let calls = 0;
+  const post = async (url, { body, method, redirect }) => {
+    calls++;
+    assert.equal(url, `https://${host}/api/v1.0/Gateway`);
+    assert.equal(method, 'POST');
+    assert.equal(redirect, 'error');
+    assert.equal(JSON.parse(body).base64, image.toString('base64'));
+    return new Response(null, { status: 202 });
+  };
+  const fresh = () => {
+    let empty = true;
+    return () => { if (empty) { empty = false; return [[], []]; } return blobs; };
+  };
+  await assert.rejects(picture.verify(input, host, () => blobs, download, post), /empty/);
+  assert.equal(calls, 0);
+  const deadlines = [];
+  await picture.verify(input, host, fresh(), download, post, deadline => {
+    deadlines.push(deadline);
+    return deadlines.length === 2;
+  });
+  assert.equal(calls, 1);
+  assert.equal(deadlines.length, 2);
+  assert.equal(deadlines[0], deadlines[1]);
+  await assert.rejects(picture.verify(input, host, fresh(), download, post, () => {
+    blobs[1][0].etag = 'changed';
+    return true;
+  }), /inventory changed/);
+  await assert.rejects(picture.verify(input, host, fresh(), () => text, post), /Original bytes/);
+  await assert.rejects(picture.verify(input, host, fresh(), () => image, post), /Notification differs/);
+  blobs[1].push({ name: randomUUID() });
+  await assert.rejects(picture.verify(input, host, fresh(), download, post), /Ambiguous/);
+  assert.equal(calls, 5);
+  await assert.rejects(picture.verify(input, host, fresh(), download, async () => { calls++; throw new Error('timeout'); }), /timeout/);
+  assert.equal(calls, 6);
+});
 
 function fixtureRevision({ target, image, marker, mode }) {
   const env = Object.entries({ TARGET: target, MARKER: marker, MODE: mode }).map(([name, value]) => ({ name, value }));
@@ -295,22 +358,25 @@ test('the fixture reports only matching received generations and fails on missin
   assert.equal(run(null, '/live').status, 200);
 });
 
-test('render the ACA pack, recipes and two samples without publishing or deploying', async t => {
+test('render the ACA pack, recipes and three samples without publishing or deploying', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'radius-aca-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const run = (...args) => execFileSync(bicep, args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
-  // The base Radius extension doesn't include Radius.Dapr/stateStores.
-  execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension',
-    '-f', path.resolve(__dirname, '../../Dapr/stateStores/stateStores.yaml'),
-    '--target', path.join(dir, 'stateStores.tgz')], { cwd: dir, stdio: 'pipe' });
-  const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:0.63', stateStores: './stateStores.tgz' };
+  const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:0.63' };
+  for (const type of ['stateStores', 'secretStores', 'pubSubBrokers', 'blobBindings']) {
+    const schema = type === 'blobBindings' ? 'types/blobBindings.yml' : `../../Dapr/${type}/${type}.yaml`;
+    execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension', '-f', path.resolve(__dirname, schema),
+      '--target', path.join(dir, `${type}.tgz`)], { cwd: dir, stdio: 'pipe' });
+    extensions[type] = `./${type}.tgz`;
+  }
   fs.copyFileSync(path.join(__dirname, 'modules/dapr.bicep'), path.join(dir, 'dapr.bicep'));
+  fs.cpSync(path.join(dir, 'dapr.bicep'), path.join(dir, 'modules/dapr.bicep'));
   fs.copyFileSync(path.join(__dirname, 'validation/fixture.js'), path.join(dir, 'fixture.js'));
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
     experimentalFeaturesEnabled: { ociEnabled: true }, extensions,
   }));
-  const components = ['secretstores', 'statestores', 'pubsubbrokers'];
-  for (const file of ['samples/voting', 'samples/radius-dapr', 'frontend-route', 'azure-aca',
+  const components = ['secretstores', 'statestores', 'pubsubbrokers', 'blobbindings'];
+  for (const file of ['samples/voting', 'samples/radius-dapr', 'samples/picture-analysis', 'frontend-route', 'azure-aca',
     'validation/setup', 'validation/workload', 'validation/route', 'modules/containers', 'modules/persistentvolumes',
     'modules/secrets', 'modules/routes', ...components.map(name => `modules/${name}`)]) {
     const name = path.basename(file);
@@ -352,6 +418,11 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     }
     if (name === 'route') assert.equal(template.resources.peer.condition, "[parameters('includePeer')]");
     if (name === 'radius-dapr') assert.equal(template.resources.orders.import, 'stateStores');
+    if (name === 'picture-analysis') {
+      for (const [key, alias] of Object.entries({ files: 'blobBindings', notifications: 'blobBindings', bus: 'pubSubBrokers', vault: 'secretStores' })) {
+        assert.equal(template.resources[key].import, alias);
+      }
+    }
     if (name === 'frontend-route') {
       assert.ok(template.resources.app.existing && template.resources.frontend.existing);
       assert.match(template.resources.frontend.properties.name, /\{0\}-frontend/);
@@ -366,17 +437,24 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
       } else if (components.includes(name)) {
         const { reader, environment, component } = template.resources;
         assert.ok(reader.existing && environment.existing);
-        assert.equal(component.properties.metadata.find(m => m.name === 'azureClientId').value, "[reference('reader').clientId]");
+        assert.match(JSON.stringify(component.properties.metadata), /reference\('reader'\).clientId/);
         synthetic = synthetic.replace('reader.properties.clientId', `'${clientId}'`);
+        if (name === 'blobbindings') {
+          assert.ok(template.resources.account.existing && template.resources.container.existing);
+          assert.match(JSON.stringify(component.properties.metadata), /reference\('container'\).publicAccess/);
+          synthetic = 'param blobAccess string\n' + synthetic.replace('container.properties.publicAccess', 'blobAccess');
+        }
         if (name === 'pubsubbrokers') {
-          const { bus, topic, subscriptions } = template.resources;
-          assert.ok(bus.existing && topic.existing && subscriptions.existing);
+          const { bus, entities, subscriptions } = template.resources;
+          assert.ok(bus.existing && entities.existing && subscriptions.existing);
+          assert.equal(subscriptions.condition, "[not(empty(variables('subscriptionTopics')[copyIndex()]))]");
+          assert.equal(entities.condition, subscriptions.condition);
           assert.match(subscriptions.name, /variables\('scopes'\)\[copyIndex\(\)\]/);
           assert.match(component.properties.copy[0].input, /reference\(format\('subscriptions\[/);
           synthetic = 'param serviceBus object\n' + synthetic
             .replace('bus.sku.name', 'serviceBus.sku')
-            .replace('topic.properties.status', 'serviceBus.topicStatus')
-            .replace('subscriptions[i].properties', 'serviceBus.subscriptions[id]');
+            .replace('entities[i]!.properties.status!', 'serviceBus.topicStatus')
+            .replace('subscriptions[i]!.properties', 'serviceBus.subscriptions[id]');
         }
         if (name === 'statestores') {
           assert.ok(template.resources.redis.existing && template.resources.database.existing);
@@ -596,6 +674,146 @@ test('render the ACA pack, recipes and two samples without publishing or deployi
     assert.deepEqual(result.outputs.result.values.hosts, { frontend: `${deployed.name}.internal.example.invalid` });
     return deployed;
   }
+
+  await t.test('Picture Analysis renders four isolated apps, two scoped Blob bindings and directional Service Bus access', () => {
+    const blobType = 'Radius.Dapr/blobBindings';
+    const env = { GROUP: 'test', SUBSCRIPTION: subscription, AZURE_RG: 'test', ACA_ENV: 'shared', ACR: 'example.azurecr.io',
+      PULL_ID: `${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/pull`, STORAGE_ACCOUNT: 'imagestore',
+      FILE_IDENTITY: 'files', NOTIFICATION_IDENTITY: 'notices', BUS_IDENTITY: 'events', VAULT_IDENTITY: 'reader',
+      BUS_NAMESPACE: 'events-test', VAULT_NAME: 'vision-test' };
+    const inputs = { acrLoginServer: env.ACR, visionAccountName: 'vision-test',
+      images: Object.fromEntries(['gateway', 'computerVision', 'fileService', 'notification']
+        .map((key, index) => [key, `private/${key.toLowerCase()}@sha256:${String(index).repeat(64)}`])) };
+    const [app, ...resources] = sample('picture-analysis', inputs);
+    const approved = picture.bindings(env);
+    for (const binding of [approved.daprStore, approved.daprPubSub, ...approved.daprBlobBindings]) binding.environmentId = environment;
+    assert.equal(approved.daprStore.applicationId, app.id);
+    assert.equal(recipes[blobType], undefined);
+    const config = { ...options, ...cliDefaults, ...approved };
+    const entries = pack(config);
+    const broker = resources.find(r => r.type === brokerType);
+    const subscriptions = { computervision: { status: 'Active' }, notification: { status: 'Active' } };
+    const scoped = withBus(entries, { ...serviceBus, subscriptions });
+    scoped[blobType].parameters.blobAccess = 'None';
+    const symbols = {};
+    const deployedComponents = [];
+    const deployedApps = [];
+    const names = { 'file-entry-storage-binding': 'files', 'notification-storage': 'notifications', messagebus: 'bus',
+      secretstore: 'vault', 'file-service': 'fileService', notification: 'notification', computervision: 'vision', gateway: 'gateway' };
+    for (const r of resources) symbols[names[r.name]] = r;
+    assert.equal(resources.length, 8);
+    for (const component of resources.filter(r => r.type.startsWith('Radius.Dapr/'))) {
+      const result = recipe(component, scoped);
+      const [deployed] = result.predictedResources;
+      // ARM snapshots include the parent in the child name; the ACA list returns the leaf.
+      deployedComponents.push({ ...deployed, name: deployed.name.split('/').pop() });
+      assert.equal(result.predictedResources.length, 1);
+      assert.deepEqual(result.outputs.result.resources, [`${acaEnvironmentId}/daprComponents/${component.name}`]);
+      const values = result.outputs.result.values;
+      const metadata = Object.fromEntries(deployed.properties.metadata.map(m => [m.name, m.value]));
+      assert.equal(values.componentName, component.name);
+      assert.deepEqual(deployed.properties.scopes.toSorted(), component.properties.scopes.toSorted());
+      assert.equal(metadata.azureClientId, clientId);
+      if (component.type === blobType) {
+        const file = component === symbols.files;
+        assert.equal(deployed.properties.componentType, 'bindings.azure.blobstorage');
+        assert.deepEqual(metadata, { accountName: 'imagestore', containerName: file ? 'file-entry' : 'notification-storage',
+          decodeBase64: String(file), disableEntityManagement: 'true', azureClientId: clientId });
+      } else if (component === broker) {
+        assert.equal(metadata.allowedTopics, 'message-received,notification-received');
+        assert.equal(metadata.protectedTopics, metadata.allowedTopics);
+        assert.equal(metadata.publishingScopes, 'computervision=notification-received;gateway=message-received;notification=');
+        assert.equal(metadata.subscriptionScopes, 'computervision=message-received;gateway=;notification=notification-received');
+        assert.equal(metadata.disableEntityManagement, 'true');
+      } else {
+        assert.equal(metadata.vaultName, 'vision-test');
+        assert.deepEqual(deployed.properties.scopes, ['computervision']);
+      }
+      component.properties.componentName = values.componentName;
+      component.properties.status = { computedValues: values };
+    }
+    const roles = { gateway: ['events'], 'file-service': ['files'], computervision: ['events', 'reader'], notification: ['events', 'notices'] };
+    for (const client of resources.filter(r => r.type === web.type)) {
+      client.connections = {};
+      for (const [alias, connection] of Object.entries(client.properties.connections)) {
+        const target = symbols[connection.source.match(/reference\('(\w+)'\)/)[1]];
+        assert.ok(connection.disableDefaultEnvVars);
+        connection.source = target.id;
+        client.connections[alias] = target;
+      }
+      const hash = require('./validation/ownership').suffix({
+        c: { rg: scope.split('/providers')[0] }, appId: app.id, envId: environment, prefix,
+      }, client.type, client.name);
+      const result = recipe(client, scoped, hash);
+      const [aca] = result.predictedResources;
+      const { configuration, template } = aca.properties;
+      const [service] = template.containers;
+      assert.deepEqual(Object.keys(aca.identity.userAssignedIdentities).map(id => id.split('/').pop()).sort(), ['pull', ...roles[client.name]].sort());
+      assert.deepEqual(configuration.identitySettings, [{ identity: env.PULL_ID, lifecycle: 'None' }]);
+      assert.deepEqual(configuration.registries, [{ server: env.ACR, identity: env.PULL_ID }]);
+      assert.deepEqual(configuration.dapr, { enabled: true, appId: client.name, appProtocol: 'http', appPort: 8080 });
+      if (client.name === 'gateway') {
+        assert.equal(configuration.ingress.external, false);
+        assert.equal(configuration.ingress.targetPort, 8080);
+        configuration.ingress.fqdn = `${aca.name}.internal.private.example.azurecontainerapps.io`;
+      } else {
+        assert.equal(configuration.ingress, null);
+        assert.deepEqual(result.outputs.result.values.hosts, {});
+      }
+      assert.equal(template.containers.length, 1);
+      assert.deepEqual(template.scale, { minReplicas: 1, maxReplicas: 1 });
+      assert.deepEqual(service.volumeMounts, []);
+      assert.deepEqual(template.volumes, []);
+      assert.ok(service.image.startsWith(`${env.ACR}/private/`));
+      assert.deepEqual(service.probes.map(p => [p.type, p.httpGet.path, p.httpGet.port]),
+        [['Readiness', '/health', 8080], ['Liveness', '/health', 8080]]);
+      assert.deepEqual(Object.fromEntries(service.env.map(v => [v.name, v.value])), { ASPNETCORE_HTTP_PORTS: '8080',
+        ...(client === symbols.vision ? { COGNITIVE_SERVICE_URL: 'https://vision-test.cognitiveservices.azure.com/' } : {}) });
+      assert.deepEqual(result.outputs.result.resources, [aca.id]);
+      deployedApps.push({ ...aca, properties: { ...aca.properties, provisioningState: 'Succeeded',
+        latestRevisionName: `${aca.name}--first`, latestReadyRevisionName: `${aca.name}--first` } });
+    }
+    const inspect = () => picture.checkIsolation(deployedComponents, deployedApps, [], approved, false, () => clientId);
+    assert.match(inspect(), /^ca-[a-f0-9]{16}\.internal\./);
+    const topicScope = deployedComponents.find(c => c.name === 'messagebus').properties.metadata.find(m => m.name === 'publishingScopes');
+    const original = topicScope.value;
+    topicScope.value = 'notification=message-received';
+    assert.throws(inspect, /Component settings/);
+    topicScope.value = original;
+    const worker = deployedApps.find(a => a.properties.configuration.dapr.appId === 'file-service');
+    worker.identity.userAssignedIdentities[`${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/reader`] = {};
+    assert.throws(inspect, /owned, ready/);
+    delete worker.identity.userAssignedIdentities[`${scope}/Microsoft.ManagedIdentity/userAssignedIdentities/reader`];
+    worker.properties.configuration.ingress = { external: true };
+    assert.throws(inspect, /listener/);
+    assert.throws(() => sample('picture-analysis', { ...inputs, images: { ...inputs.images, gateway: 'repo:latest' } }), /SHA-256/);
+    assert.throws(() => sample('picture-analysis', { ...inputs, visionAccountName: 'https://example.invalid' }), /Vision account/);
+    assert.throws(() => pack({ ...config, reservedDaprEnvironmentId: '' }), /reserved private/);
+    assert.throws(() => pack({ ...config, allowHttpRoutes: true }), /reserved private/);
+    assert.throws(() => pack({ ...config, daprStore: { ...approved.daprStore, componentName: 'messagebus' } }), /distinct/);
+    assert.throws(() => pack({ ...config, daprBlobBindings: [approved.daprBlobBindings[0], approved.daprBlobBindings[0]] }), /distinct/);
+    assert.throws(() => picture.bindings({ ...env, BUS_IDENTITY: env.FILE_IDENTITY }), /distinct/);
+    const invalid = structuredClone(scoped);
+    invalid[blobType].parameters.blobAccess = 'Blob';
+    assert.throws(() => recipe(symbols.files, invalid), /private Blob/);
+    for (const [object, key, value, target, error] of [
+      [symbols.files.properties, 'scopes', ['gateway'], symbols.files, /distinct Dapr scopes/],
+      [symbols.files.properties, 'recipe', { parameters: { daprBlobBindings: [] } }, symbols.files, /overrides/],
+      [symbols.files.properties.status.computedValues, 'decodeBase64', false, symbols.fileService, /backing service/],
+      [symbols.files.properties.status.computedValues, 'componentName', 'other', symbols.files, /rename/],
+      [symbols.notification.properties, 'recipe', { parameters: { daprBlobBindings: [] } }, symbols.notification, /override/],
+      [symbols.gateway.properties, 'recipe', { parameters: { externalIngressContainerId: symbols.gateway.id } }, symbols.gateway, /override/],
+      [subscriptions.notification, 'status', 'Disabled', broker, /active, non-session/],
+      [scoped[brokerType].parameters.daprPubSub, 'topicName', 'extra', broker, /either topicName/],
+      [scoped[brokerType].parameters.daprPubSub.topics['message-received'], 'publishers', ['other'], broker, /distinct approved/],
+    ]) {
+      const saved = object[key];
+      object[key] = value;
+      assert.throws(() => recipe(target, scoped), error);
+      if (saved === undefined) delete object[key];
+      else object[key] = saved;
+    }
+  });
 
   await t.test('Voting uses one replica and one HTTP entry point, with database credentials limited to three containers', () => {
     const [app, dbSecret, target] = sample('voting', { postgresPassword: token });

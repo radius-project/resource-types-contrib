@@ -1,3 +1,4 @@
+import { componentName } from './modules/dapr.bicep'
 extension radius
 
 @description('OCI registry and repository prefix for the published modules. Omit br: and the trailing slash.')
@@ -24,6 +25,9 @@ param acrLoginServer string = ''
 @description('Full ARM ID of an existing user-assigned identity with pull access to the workload registry.')
 param acrPullIdentityId string = ''
 
+@description('Confirm exclusive ownership of this full ACA environment ID before reserving literal Dapr component names.')
+param reservedDaprEnvironmentId string = ''
+
 @sealed()
 type StoreBinding = {
   environmentId: string
@@ -32,6 +36,7 @@ type StoreBinding = {
   consumers: { *: string }
   vaultName: string
   identityName: string
+  componentName: string?
 }
 
 @description('Optional platform binding for one Dapr secret store. Map each Dapr app ID to its approved Radius container ID.')
@@ -54,21 +59,61 @@ param daprStateStore RedisBinding?
 param daprConfigurationStore RedisBinding?
 
 @sealed()
+type TopicAccess = {
+  publishers: string[]
+  subscribers: string[]
+}
+
+@sealed()
 type BrokerBinding = {
   environmentId: string
   applicationId: string
   brokerId: string
   consumers: { *: string }
   namespaceName: string
-  topicName: string
+  topicName: string?
+  topics: { *: TopicAccess }?
   identityName: string
+  componentName: string?
 }
 
-@description('Optional pub/sub binding. Specify an existing, dedicated Service Bus topic and the approved consumers.')
+@description('Optional Service Bus binding. Use either topicName or a map of existing topics to publishers and subscribers.')
 param daprPubSub BrokerBinding?
 
+@sealed()
+type BlobBinding = {
+  environmentId: string
+  applicationId: string
+  bindingId: string
+  consumers: { *: string }
+  accountName: string
+  containerName: string
+  identityName: string
+  decodeBase64: bool
+  componentName: string?
+}
+
+@description('Optional platform bindings to existing private Blob containers, one per Radius binding ID.')
+param daprBlobBindings BlobBinding[] = []
+
+var components = concat(
+  daprBlobBindings,
+  daprStore == null ? [] : [daprStore],
+  daprPubSub == null ? [] : [daprPubSub],
+  daprStateStore == null ? [] : [daprStateStore],
+  daprConfigurationStore == null ? [] : [union(daprConfigurationStore!, { isConfiguration: true })]
+)
+var names = map(components, entry => componentName(entry, acaEnvironmentId))
+var blobIds = map(daprBlobBindings, entry => toLower(entry.bindingId))
+var literalNames = !empty(filter(components, entry => entry.?componentName != null))
+var packName = literalNames && (reservedDaprEnvironmentId !~ acaEnvironmentId || empty(acaEnvironmentId) || allowHttpRoutes || !empty(externalIngressContainerId))
+  ? fail('Explicit Dapr names require a reserved private ACA environment without routes or external ingress.')
+  : length(union(names, [])) != length(names) || length(union(blobIds, [])) != length(blobIds)
+    ? fail('Dapr component names and Blob binding IDs must be distinct.')
+    : 'azure-aca'
+
 resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
-  name: 'azure-aca'
+  name: packName
   properties: {
     recipes: {
       'Radius.Compute/containers': {
@@ -81,6 +126,7 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           ...(daprStateStore != null ? { daprStateStore: daprStateStore } : {})
           ...(daprConfigurationStore != null ? { daprConfigurationStore: daprConfigurationStore } : {})
           ...(daprPubSub != null ? { daprPubSub: daprPubSub } : {})
+          ...(!empty(daprBlobBindings) ? { daprBlobBindings: daprBlobBindings } : {})
           acrLoginServer: empty(acrLoginServer) == empty(acrPullIdentityId)
             ? acrLoginServer
             : fail('Supply acrLoginServer and acrPullIdentityId together.')
@@ -150,6 +196,16 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           parameters: {
             acaEnvironmentId: acaEnvironmentId
             daprPubSub: daprPubSub
+          }
+        }
+      } : {})
+      ...(!empty(daprBlobBindings) ? {
+        'Radius.Dapr/blobBindings': {
+          kind: 'bicep'
+          source: '${recipeRepository}/blobbindings:${recipeTag}'
+          parameters: {
+            acaEnvironmentId: acaEnvironmentId
+            daprBlobBindings: daprBlobBindings
           }
         }
       } : {})

@@ -51,6 +51,7 @@ async function prepare(c) {
     fs.cpSync(path.join(appRoot, file), path.join(dir, file), { recursive: true });
   }
   const pack = fs.readFileSync(path.join(appRoot, 'azure-aca.bicep'), 'utf8');
+  fs.cpSync(path.join(appRoot, 'modules/dapr.bicep'), path.join(dir, 'modules/dapr.bicep'));
   fs.writeFileSync(path.join(dir, 'azure-aca.bicep'), bootstrap(pack, c.digests));
   fs.chmodSync(process.env.ACA_PROBE, 0o700);
   await command('rad', ['bicep', 'publish-extension', '-f', path.resolve(appRoot, '../../Dapr/stateStores/stateStores.yaml'),

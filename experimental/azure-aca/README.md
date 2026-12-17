@@ -1,9 +1,10 @@
 # Experimental Azure Container Apps Recipe Pack
 
-The [pack](azure-aca.bicep) maps Radius resources to an existing Azure Container Apps (ACA) environment. Choose one sample and use a new Radius group for it. You can run either sample on its own without building a custom image or exposing a public endpoint.
+The [pack](azure-aca.bicep) maps Radius resources to an existing Azure Container Apps (ACA) environment. Choose one sample and use a new Radius group for it. None requires public ingress. Voting and Radius Dapr use published images. Picture Analysis requires four private images and a dedicated environment.
 
 - [Docker Voting](#docker-voting): Cast a vote and watch the results update over Socket.IO. The app, Redis, and PostgreSQL run in one disposable replica.
 - [Radius Dapr](#radius-dapr): Submit an order through the .NET frontend. A separate Node service reads it back from Azure Managed Redis.
+- [Picture Analysis](#picture-analysis): Submit an image through a private gateway and check the original bytes and the asynchronous notification in two Blob containers.
 
 To check the pack locally, start with [Offline validation](#offline-validation). To deploy a sample, check the [Prerequisites](#prerequisites), then follow [Publish and register](#publish-and-register). Keep Voting private. For Radius Dapr, the [optional frontend route](#optional-frontend-route) is a separate resource you can add or remove without changing the workloads.
 
@@ -21,7 +22,8 @@ You can also enable these Dapr components:
 - [Dapr secret stores](modules/secretstores.bicep): A scoped `secretstores.azure.keyvault` v1 component uses an existing Azure Key Vault and user-assigned identity.
 - [Dapr state stores](modules/statestores.bicep): A scoped `state.redis` v1 component uses an existing Azure Managed Redis instance with Microsoft Entra authentication.
 - [Dapr configuration stores](modules/statestores.bicep): A separate `configuration.redis` v1 component reads configuration from an existing Azure Managed Redis instance. Both Redis mappings use the same recipe artifact.
-- [Dapr pub/sub brokers](modules/pubsubbrokers.bicep): A scoped `pubsub.azure.servicebus.topics` v1 component uses one existing Azure Service Bus topic and its subscriptions.
+- [Dapr pub/sub brokers](modules/pubsubbrokers.bicep): A scoped `pubsub.azure.servicebus.topics` v1 component uses existing Azure Service Bus topics and subscriptions.
+- [Dapr Blob bindings](modules/blobbindings.bicep): Each `bindings.azure.blobstorage` v1 output binding uses an existing private container and a user-assigned identity. This is not a filesystem mount.
 
 Declare dependencies in `connections`. The default environment variables depend on what you connect to:
 
@@ -152,7 +154,7 @@ For HTTP probes, use an absolute path and either `http` or `https`. The default 
 
 All apps are internal by default. [ACA environment routes can expose internal apps](https://learn.microsoft.com/azure/container-apps/rule-based-routing) without changing their ingress settings. In an internet-facing environment, anyone can use the route without signing in. Enable `allowHttpRoutes` only if you trust route authors to decide which apps to expose.
 
-Neither sample uses direct ingress. For a standalone workload, you can expose one container directly by setting `externalIngressContainerId` to its full Radius container ID. Do not combine it with `allowHttpRoutes`.
+None of the samples uses direct external ingress. For a standalone workload, you can expose one container directly by setting `externalIngressContainerId` to its full Radius container ID. Do not combine it with `allowHttpRoutes`.
 
 Deploy the target containers before their routes. A route destination is not a Radius connection. The recipe looks up the existing Radius container in the route's group and checks the full ID, application, environment, container name, and port. It verifies the managed environment's internal domain before reading the ACA app name from `properties.hosts[containerName]`. It does not derive the target from a hash of the route ID or rename existing Container Apps.
 
@@ -176,9 +178,9 @@ make test-azure-aca
 
 Installation downloads public tools from GitHub. If you already have `rad` 0.63.0 but not its Bicep compiler, run `rad bicep download` to install Bicep 0.46.1. The first build restores the public `ghcr.io/radius-project/bicep-types-radius:0.63` extension if it is missing. To rerun without network access, keep the tools and Bicep cache in the same home directory and run only `make test-azure-aca`.
 
-The [test suite](test.js) packages the [Dapr state store schema](../../Dapr/stateStores/stateStores.yaml) as a temporary local extension and compiles both samples, the shared route, the pack, the recipes and the [validation fixtures](#live-validation). It checks recipe contracts, computed outputs, CLI parameters and invalid configurations. Snapshots cover repeated runs, image-only and route-only updates, independent owners, listener changes and recovery. Probe tests use local substitutes. Nothing is published or deployed, and no workload images are pulled.
+The [test suite](test.js) packages local extensions for the Dapr state store, secret store, broker and experimental Blob binding. It compiles all three samples, the shared route, the pack, the recipes and the [validation fixtures](#live-validation). It checks recipe contracts, computed outputs, CLI parameters and invalid configurations. Snapshots cover repeated runs, image-only and route-only updates, independent owners, listener changes and recovery. Probe tests use local substitutes. Nothing is published or deployed, and no workload images are pulled.
 
-The [PR workflow](../../.github/workflows/validate-azure-aca.yaml) runs this target on pull requests to `main` that change the ACA prototype, the state store schema, or the validation setup. It does not run live Azure checks. The target includes [offline tests of the manual runner](validation/live.test.js) with stub CLIs. To run just those tests on Linux, use `node --test experimental/azure-aca/validation/live.test.js`.
+The [PR workflow](../../.github/workflows/validate-azure-aca.yaml) runs this target on pull requests to `main` that change the ACA prototype, the Dapr schemas it uses, or the validation setup. It does not run live Azure checks. The target includes [offline tests of the manual runner](validation/live.test.js) with stub CLIs. To run just those tests on Linux, use `node --test experimental/azure-aca/validation/live.test.js`.
 
 ## Prerequisites
 
@@ -188,7 +190,7 @@ Use matching versions of the Radius CLI and control plane that support Recipe Pa
 
 Choose an existing, disposable ACA test environment that supports Consumption. It must use the **same subscription and Azure resource group** as the provider. Use only synthetic data. Azure charges apply.
 
-Allow image pulls from GHCR and Docker Hub. The Radius provisioning identity needs permission to manage Container Apps and the resources your sample uses. Neither sample needs Azure Files.
+Allow image pulls from the registries your sample uses. The Radius provisioning identity needs permission to manage Container Apps and the resources your sample uses. None of the three samples needs Azure Files.
 
 For the optional route, the recipe needs read access to the Radius containers and managed environment, plus permission to create, update, and delete `httpRouteConfigs` in that environment. Your Azure CLI must support `az containerapp env http-route-config list`.
 
@@ -253,7 +255,7 @@ Include all the bindings you need in one deployment. The helper replaces the pac
 
 ### Reusing Dapr bindings
 
-Each binding approves one Radius component resource. Use full Radius IDs for `environmentId`, `applicationId`, and `storeId` (or `brokerId`). In `consumers`, map each approved Dapr app ID to the full ID of its Radius container in the same group.
+Each binding approves one Radius component resource. Use full Radius IDs for `environmentId`, `applicationId`, and `storeId`, `brokerId` or `bindingId`. In `consumers`, map each approved Dapr app ID to the full ID of its Radius container in the same group.
 
 Set the component's `scopes` to exactly those app IDs. The list cannot be empty. Each approved consumer needs an enabled sidecar and one connection to each component that lists its app ID.
 
@@ -261,9 +263,12 @@ Before you enable a binding, publish its module with the pack tag. Supply the na
 
 - `daprStore`: The `secretstores` module uses `vaultName` and `identityName`. Grant the identity access only to the Key Vault secrets it needs.
 - `daprStateStore` and `daprConfigurationStore`: The `statestores` module uses `redisName` and `identityName` for both Redis stores. Each store has a distinct component name. Give the configuration store separate read-only permissions, including `PING`, `INFO`, and `GET` on the intended keys.
-- `daprPubSub`: The `pubsubbrokers` module uses `namespaceName`, `topicName`, and `identityName`. First, create one dedicated, active topic in a Standard or Premium Service Bus namespace. For each app ID in scope, including publishers, create one active subscription with sessions and forwarding disabled. Grant only the required data sender and receiver roles. Entity management is disabled.
+- `daprPubSub`: Use `namespaceName` and `identityName` with a Standard or Premium Service Bus namespace. The original `topicName` mode requires an active subscription for every scoped app, including publishers. Alternatively, set `topics` to a map of literal topic names to `publishers` and `subscribers` arrays. Each app may publish to multiple topics and subscribe to at most one. Only subscribers need subscriptions, named after their app IDs. Keep sessions, forwarding and entity management off. The recipe sets both [directional scopes](https://docs.dapr.io/developing-applications/building-blocks/pubsub/pubsub-scopes/) for every app, including empty directions, and protects each allowed topic.
+- `daprBlobBindings`: Supply one entry per `Radius.Dapr/blobBindings` resource with `accountName`, `containerName`, `identityName` and `decodeBase64`. The default is an empty array, so existing CLI parameter files need no change. Each entry must resolve to a preexisting private container. The recipe does not create containers, list account keys or grant access.
 
 Reserve the Dapr app IDs and generated component names across the ACA environment. Scopes do not isolate tenants. Restrict who can change bindings, workloads, and identities.
+
+Names are hashed by default. A platform operator may set `componentName` for a broker, secret store or Blob binding only in a reserved private environment. Set `reservedDaprEnvironmentId` to the exact `acaEnvironmentId`, disable routes and leave `externalIngressContainerId` empty. Names must be distinct lowercase Dapr labels. Do not rename a deployed component. The reservation is an operator assertion, not a lock: check for existing names first and keep one writer throughout the run. ARM can update an existing child with the same name.
 
 The recipe owns only the component it creates. Do not adopt existing components or change bindings while consumers depend on them. Applications cannot override provider metadata, authentication, or platform bindings.
 
@@ -347,9 +352,72 @@ Open the frontend from inside ACA or through the optional route. Enter a unique,
 
 Submit one order at a time. The upstream service updates a single list without protecting it from concurrent writes. It does not set an expiration time, so the data stays in Redis after you delete the sample. Use an isolated Redis instance or key space.
 
+## Picture Analysis
+
+This independent [sample](samples/picture-analysis.bicep) targets the .NET service contracts in [Picture Analysis at `aa5eba9`](https://github.com/fabistb/dapr-picture-analysis/tree/aa5eba9dfe3f8068eb64fd30e1e61eb963eda504). It does not include application source or images. Use only images you are authorized to run. **Offline coverage only:** the private images, Azure services and managed runtime have not been exercised together here. This sample is not part of the manual two-sample CI workflow.
+
+Each service runs in a separate Container App with one replica, a managed Dapr sidecar, port 8080 and HTTP probes on `/health`. Only `gateway` has a listener, and it is internal. The other services receive calls from their sidecars. The connections establish deployment dependencies without injecting unused host or component variables.
+
+| Dapr app ID | Service contract | Component access |
+| --- | --- | --- |
+| `gateway` | Accept the upload, invoke `file-service`, then publish `message-received` | `messagebus`, publish only |
+| `file-service` | Create and read the GUID-named original in `file-entry` | `file-entry-storage-binding`, `decodeBase64=true` |
+| `computervision` | Subscribe to `message-received`, fetch the original through `file-service`, read `cognitive-service-key` and call Vision | `secretstore` and `messagebus`; publish `notification-received` |
+| `notification` | Subscribe to `notification-received` and write the notification text | `messagebus`, subscribe only, and `notification-storage` targeting the container of the same name with `decodeBase64=false` |
+
+### Prepare a dedicated environment
+
+Use [Publish and register](#publish-and-register) in a fresh Radius group. Reserve a separate empty ACA environment and an isolated Service Bus namespace. Use the same provider resource group for the managed identities, storage account, vault and namespace. Before deployment, have the operator verify the following:
+
+- `ACR` is the approved `*.azurecr.io` login server. `PULL_ID` is a dedicated [pull identity](#private-workload-images) ARM ID. Supply `GATEWAY_IMAGE`, `FILE_IMAGE`, `VISION_IMAGE` and `NOTIFICATION_IMAGE` as Linux AMD64 `repository@sha256:digest` values relative to that registry. Use the .NET Gateway, FileService, Computervision and NotificationDotnet builds. Do not use tags.
+- `STORAGE_ACCOUNT` has two empty, private Blob containers. Grant `FILE_IDENTITY` blob read and write on `file-entry` only. Grant `NOTIFICATION_IDENTITY` blob write on `notification-storage` only. Use container-scoped data roles with no management or account key permissions. No mount or shared volume is needed.
+- `BUS_NAMESPACE` has only `message-received` with subscription `computervision` and `notification-received` with subscription `notification`. Use active, non-session subscriptions with no forwarding and a rule that delivers the events. Grant `BUS_IDENTITY` Data Sender on these two topics and Data Receiver on these two subscriptions only. The component uses one identity across its three scoped apps. Dapr enforces direction, but the identity itself has the union of these rights. Do not treat this as isolation between untrusted services.
+- `VAULT_NAME` contains `cognitive-service-key` for `VISION_ACCOUNT`. Grant `VAULT_IDENTITY` read access to just that secret. Only `computervision` receives this identity. `COGNITIVE_SERVICE_URL` is the HTTPS endpoint derived from the account name. Never put the key in a parameter, image or log.
+- Use five distinct identities. The four `*_IDENTITY` variables above are names, not IDs. Give the provisioning identity read access to the existing entities and identities, permission to assign those identities, and permission to manage only the test apps and Dapr components. The operator must also be able to check app, route, component and Service Bus inventories.
+
+Register the missing types only in the isolated Radius installation. Check `rad resource-type list` first. For each missing type use `rad resource-type create -f` with the corresponding schema below. The [Blob schema](types/blobBindings.yml) is local to this prototype, not a released namespace. Use one approved recipe tag for the base modules and `blobbindings`, `pubsubbrokers` and `secretstores`. The following commands assume those modules are already available and the setup shell is in `experimental/azure-aca`.
+
+```bash
+for type in secretStores pubSubBrokers; do
+  rad bicep publish-extension -f "../../Dapr/$type/$type.yaml" --target "./$type-extension.tgz"
+done
+rad bicep publish-extension -f types/blobBindings.yml --target ./blobBindings-extension.tgz
+bash ../../.github/scripts/update-bicepconfig.sh
+unset ALLOW_HTTP_ROUTES
+export GROUP="$group" SUBSCRIPTION AZURE_RG ACA_ENV ACR PULL_ID
+export STORAGE_ACCOUNT FILE_IDENTITY NOTIFICATION_IDENTITY BUS_NAMESPACE BUS_IDENTITY VAULT_NAME VAULT_IDENTITY
+(
+  params=$(mktemp)
+  trap 'rm -f "$params"' EXIT
+  node validation/picture.js prepare > "$params"
+  register_pack -p "@$params"
+)
+jq -n --arg gateway "$GATEWAY_IMAGE" --arg fileService "$FILE_IMAGE" \
+  --arg computerVision "$VISION_IMAGE" --arg notification "$NOTIFICATION_IMAGE" \
+  '{gateway:$gateway, fileService:$fileService, computerVision:$computerVision, notification:$notification}' |
+  rad deploy samples/picture-analysis.bicep -g "$group" -e demo \
+    -p acrLoginServer="$ACR" -p visionAccountName="$VISION_ACCOUNT" -p images=@/dev/stdin
+```
+
+`prepare` checks for an empty managed environment, no routes, exactly the two expected subscriptions and empty queues before it emits the pack bindings. Stop on conflicts, partial lists or uncertain writes. Do not adopt resources, reuse a previous environment or run two deployments concurrently.
+
+### Private acceptance and cleanup
+
+1. Record the four managed app IDs and four managed environment component IDs from the new group's Radius outputs. Match the application, environment, identities, component names and scopes above. Require each latest revision to be healthy, with its intended image and replica ready. Verify that the three workers have no ingress and that no route exists. Confirm the active and dead-letter queues are empty, there are no scheduled or in-flight messages, and no other client can submit work.
+2. Use a private caller with Node.js 24, Azure CLI, the `validation` directory, read-only access to app, identity, component and Service Bus inventories, and Storage Blob Data Reader on just the two containers. Pass the same nonsecret environment settings, not deployment credentials. Choose a known-positive JPEG or PNG under 1 MiB. The upstream service checks the **first** category whose name contains `cat`, ignoring case, and publishes only if its score is strictly greater than `0.5`. An arbitrary cat photo is not a reliable fixture.
+3. Run `node validation/picture.js verify /path/to/known-positive.jpg` once. The [probe](validation/picture.js) checks the expected app IDs for the Radius group, component metadata, identities, scopes, private listener and empty containers. It posts `fileName` and `base64` once to the private `/api/v1.0/Gateway` endpoint and requires an empty `202`. It allows three minutes for one new GUID-named original with identical bytes and one UUID-named notification containing exactly `The submitted picture probably contains a cat`. It waits for delivery counters to drain within the same deadline, checks that neither blob version changed and rechecks isolation. Dead letters, extra outputs, stale data, a timeout or a response mismatch fail the check.
+4. Record the time, revisions, output counts and error categories, not image bytes, credentials or raw logs. On failure, check sidecar readiness, component scopes, subscription delivery and dead letters, Blob encoding, secret access and the Vision response category. Never retry an uncertain submission. A `202` alone is not proof of analysis.
+5. After verifying ownership, delete only the four recorded Radius containers in order: `gateway`, `computervision`, `notification`, `file-service`. Wait for each recorded Azure ID to disappear. Remove the two `Radius.Dapr/blobBindings`, the `Radius.Dapr/pubSubBrokers` and `Radius.Dapr/secretStores` resources individually. Verify each recorded component is gone before removing the empty application and following the final [group cleanup](#clean-up) step. Leave the environment, account, containers, namespace, subscriptions, vault, Vision service, identities and grants intact. The data owner should remove only the two confirmed test blobs by name and ETag if authorized. Never empty a container or purge a queue.
+
+### Gaps and limits
+
+The previous pack could not represent two Blob bindings, reserve literal component names or distinguish a publisher from a subscriber. These were missing capabilities, not observed ACA failures. The integration adds them without a public route, Cosmos DB, actors or a new workload runtime. The .NET code still reads a Key Vault secret; a managed identity for the vault does not replace the Vision API key.
+
+The notification does not carry the source GUID. Isolation and exact output checks provide evidence for a single run, not proof of correlation under concurrent traffic. The service also uses Vision 3.2 Categories via SDK 7.0.1. Confirm regional API availability and plan for the [September 25, 2028 retirement](https://learn.microsoft.com/azure/ai-services/computer-vision/migration-options). Real image compatibility, service permissions, managed Dapr behavior and end-to-end delivery remain unverified. No live defect is inferred from those gaps.
+
 ## Optional frontend route
 
-Skip this step for Voting and for private Dapr checks. For an approved Dapr route, set `ALLOW_HTTP_ROUTES=true` before registering the pack. Wait for the frontend to be ready, then deploy the [separate route](frontend-route.bicep). **Anyone can write through an internet-facing route without signing in.** Remove it as soon as you finish testing.
+Skip this step for Voting, Picture Analysis and private Dapr checks. For an approved Radius Dapr route, set `ALLOW_HTTP_ROUTES=true` before registering the pack. Wait for the frontend to be ready, then deploy the [separate route](frontend-route.bicep). **Anyone can write through an internet-facing route without signing in.** Remove it as soon as you finish testing.
 
 The route targets only the `frontend` listener on port 8080 of the existing `<applicationName>-frontend` resource. Each route has its own HTTPS hostname and forwards `/` unchanged, including paths for framework assets, Socket.IO, and SignalR. The route does not change the app's direct ingress settings.
 
@@ -399,7 +467,7 @@ An uncertain mutation, unexpected owner, incomplete inventory, job cancellation 
 
 ## Live validation
 
-The following commands are the operator walkthrough, separate from [manual CI](#manual-ci-on-a-dedicated-platform). Run them only in a disposable environment you control. They incur charges and change or delete test resources. They require no third sample. The fixtures under `validation/` exercise individual recipe behaviors. A passing offline test or a successful deployment does not prove that a live check passed.
+The following commands are the operator walkthrough, separate from [manual CI](#manual-ci-on-a-dedicated-platform) and [Picture Analysis](#picture-analysis). Run them only in a disposable environment you control. They incur charges and change or delete test resources. The fixtures under `validation/` exercise individual recipe behaviors. A passing offline test or a successful deployment does not prove that a live check passed.
 
 Use separate, fresh Radius groups for Voting, Dapr, and the fixtures. Run `rad` and `az` commands from `experimental/azure-aca` in the setup shell. Run [verify.js](validation/verify.js) with Node.js 24 from a caller that can reach the private HTTPS hosts, such as a manual ACA Job in the same environment. Copy the script into the caller, not the provisioning credentials. For the Dapr checks, install `playwright` and its matching Chromium in the caller image. Use a new browser process for each check. Stop on a nonzero exit or timeout. Never repeat a write whose outcome is uncertain.
 
@@ -672,6 +740,7 @@ The prototype is ready for design review, not production approval. The evidence 
 | `Radius.Compute/persistentVolumes` | `sizeInGib`, `ReadWriteMany`, SMB bindings | Live: distinct markers persisted on two shares. Historical overlapping deletion reconciled without an orphan. Deletion order is not guaranteed by the recipe. |
 | `Radius.Dapr/stateStores` | Scoped `state.redis`, managed identity, encrypted single endpoint | Live: a fresh browser read the order after a backend revision change. Certificate enforcement remains open for both Redis components. |
 | `Radius.Dapr/secretStores`, `configurationStores`, `pubSubBrokers` | Approved Key Vault, Redis and Service Bus bindings, application scopes and consumer checks | Separate Phase 1B operator runs on managed Dapr `1.16.4-msft.18` passed Key Vault allow and deny checks, Redis value and missing-key reads, and correlated Service Bus publish and delivery. These checks are outside the two-sample CI run and do not prove Redis certificate enforcement. |
+| Picture Analysis | `Radius.Dapr/blobBindings`, explicit component names, two topics and per-app directions, private ACR images | Offline contracts only. No private image, Vision, Blob or live delivery result for this sample. The two-sample manual CI workflow does not exercise it. |
 | Same-resource updates | One complete image and marker per accepted write, independent peer | Live conflict confirmed by follow-up reads, not a clean script pass. Serial control and the two-success classification have offline coverage only. |
 | CI and recovery | PR checks, opt-in live runner, evidence and ownership checks | Local checks and stub CLIs only. Hosted execution, real permissions, capacity, failure cleanup and cancellation handling still need operator verification. |
 
@@ -685,5 +754,5 @@ Maintainers should decide whether to accept these ownership boundaries, the supp
 - **P2: Repeatable automation.** Verify the offline workflow on GitHub and the manual workflow on a dedicated test platform. Review cleanup evidence and recovery after interruption. Align resource relationships with the [resource-reference proposal](https://github.com/radius-project/resource-types-contrib/pull/508) once the schema is available.
 - **P2: Portability.** Run the same application definitions on Kubernetes and ACA with platform-specific packs. Compare connection variables, secret handling, state behavior, and cleanup. Document differences rather than promising identical networking or storage. This needs equivalent test infrastructure and agreed pass criteria on both platforms.
 - **P3: Networking.** [Native TCP and port remapping](https://github.com/radius-project/resource-types-contrib/pull/509) would let services such as Redis run separately. Wait for the [delegation design](https://github.com/radius-project/radius/pull/13481) and [Radius runtime and planner](https://github.com/radius-project/radius/pull/13772) to support dispatch alongside independently owned HTTP routes. Evaluate additional Layer 7 filters where ACA supports them. Custom hosts and certificates need clear ownership for DNS verification, renewal, and removal before a route can safely use them.
-- **P3: Additional capabilities.** Terraform parity needs stable resource and ownership contracts. Dapr actors, bindings, and workflows are outside the MVP. Before adding them, confirm managed runtime support and define how to test durable state, delivery, and recovery. Defer Picture Analysis until the team agrees on image availability and the required bindings and backing services.
+- **P3: Additional capabilities.** Terraform parity needs stable resource and ownership contracts. Dapr actors, other bindings and workflows need managed runtime support and recovery tests. Run [Picture Analysis](#picture-analysis) privately once approved images, service access and a known-positive fixture are available.
 - **P4: Production release.** Require reproducible sample runs, verified recovery and cleanup, and owners for unresolved gaps before recommending production use. Agree on versioning and publication for the [production ACA pack](https://github.com/radius-project/radius/issues/13015). Automatic publication still excludes this prototype.
