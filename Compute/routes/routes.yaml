@@ -72,8 +72,11 @@ types:
       registration and an accepting Containers recipe registration allow the
       referenced Container's recipe to provision the route configuration and
       return this Route's read-only `listener`. Only that target receives this
-      Route as a delegating input. Ordinary, nondelegated Route recipes continue
-      to provision routes separately.
+      Route as a delegating input. A pack can use `delegateWhen` to delegate
+      explicit TCP Routes while keeping HTTP Routes (including an omitted kind)
+      independent. Only delegates must resolve to a single owner. A single
+      read-only listener cannot represent multiple TCP endpoints. Use a
+      separate TCP Route for each endpoint, with `matches: []` on every rule.
 
       Multiple rules can be included in Routes.
       ```bicep

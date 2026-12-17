@@ -54,9 +54,9 @@ types:
       existing `rules[].destinationContainer.resourceId` reference. No duplicate
       route list is required in this Container's properties.
       With a delegation-capable Radius runtime, a Containers recipe registration
-      can opt in using `acceptsDelegationFrom: ['Radius.Compute/routes']` when the
-      Routes recipe registration uses `kind: 'delegated'` and
-      `delegatesTo: 'Radius.Compute/containers'`. The target recipe receives only its
+      can opt in using `acceptsDelegationFrom: ['Radius.Compute/routes']`. A pack
+      can delegate all Routes or use `delegateWhen` to select only TCP Routes.
+      The target recipe receives only its
       related delegating Routes in `context.resource.incomingReferences`, outside
       `context.resource.properties`. It owns the platform resources and returns
       each Route's read-only `listener` through `result.delegatedOutputs`.
