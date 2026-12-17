@@ -8,14 +8,14 @@ Developer documentation is embedded in the Resource Type definition YAML file. D
 
 A list of available Recipes for this Resource Type, including links to the Bicep and Terraform templates:
 
-|Platform| IaC Language| Recipe Name | Stage |
-|---|---|---|---|
+| Platform | IaC Language | Recipe Name | Stage |
+| --- | --- | --- | --- |
 | TODO | TODO | TODO | Alpha |
 
 ## Recipe Input Properties
 
 | Radius Property | Kubernetes Property |
-|---|---|
+| --- | --- |
 | context.resource.properties.containers | PodSpec.containers |
 | context.resource.properties.containers.image | PodSpec.containers.image |
 | context.resource.properties.containers.cmd | PodSpec.containers.cmd |
@@ -31,6 +31,7 @@ A list of available Recipes for this Resource Type, including links to the Bicep
 | context.resource.properties.containers.resources.limits.cpu | PodSpec.containers.resources.limits.cpu |
 | context.resource.properties.containers.resources.limits.memoryInMib | PodSpec.containers.resources.limits.memory |
 | context.resource.properties.containers.ports.* | PodSpec.containers.ports.* |
+| context.resource.properties.containers.ports.*.appProtocol | Service.spec.ports.*.appProtocol |
 | context.resource.properties.containers.volumeMounts | PodSpec.containers.volumeMounts |
 | context.resource.properties.containers.volumeMounts.volumeName | PodSpec.containers.volumeMounts.name |
 | context.resource.properties.containers.volumeMounts.mountPath | PodSpec.containers.volumeMounts.mountPath |
@@ -48,6 +49,8 @@ A list of available Recipes for this Resource Type, including links to the Bicep
 | context.resource.properties.autoScaling.* | HorizontalPodAutoscalerSpec.* |
 | context.resource.properties.extensions | Dapr extension for Radius |
 | context.resource.properties.platformOptions | Kubernetes Deployment and Pod override properties |
+
+`protocol` identifies the transport (`TCP` by default). The optional `appProtocol` describes the application protocol, such as `http` or `redis`. Both Kubernetes Recipes put this hint on the Service port, not the Pod port. It does not grant permission to expose the port.
 
 ### Connections and secrets
 
@@ -71,7 +74,7 @@ Note: The Azure ACI recipe names its Azure resources (virtual network, load bala
 ## Recipe Output Properties
 
 | Radius Property | Kubernetes Property | Notes |
-|---|---|---|
+| --- | --- | --- |
 | context.resource.properties.hosts | Service in-cluster DNS names | Read-only. Map of container name to that container's Kubernetes Service DNS name (`<container-resource-name>-<container-name>.<namespace>`). The name is cluster-domain-independent, so it resolves regardless of the cluster's configured DNS domain. Populated for every container that exposes a port, so a multi-container resource publishes all of its Service hosts. Peers reference `<peer>.properties.hosts.<containerName>`. |
 
 For the Azure ACI recipe, `hosts` maps the first regular container that exposes a port to the public IP address of the recipe's load balancer. The load balancer forwards only that container's first port, so other containers are not included.
