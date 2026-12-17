@@ -40,6 +40,7 @@ types:
               ports: {
                 web: {
                   containerPort: 3000
+                  appProtocol: 'http'
                 }
               }
             }
@@ -213,7 +214,7 @@ types:
                             description: (Optional) The maximum amount of memory which can be used by the container in MiB.
                   ports:
                     type: object
-                    description: (Optional) Network ports exposed by the container. A network endpoint is created for each port. For L7 ingress create a Routes resource.
+                    description: (Optional) Ports the workload listens on. The platform Recipe determines how to expose them. Use a Route to request ingress.
                     additionalProperties:
                       type: object
                       properties:
@@ -224,6 +225,9 @@ types:
                           type: string
                           enum: [TCP, UDP]
                           description: (Optional) The protocol. If not specified, `TCP` is assumed.
+                        appProtocol:
+                          type: string
+                          description: (Optional) Application protocol spoken on this port, for example `http` or `redis`. This describes the workload, not permission to expose it. The transport is specified separately by `protocol`.
                       required: [containerPort]
                   volumeMounts:
                     type: array
