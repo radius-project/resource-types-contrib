@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Cleanup Managed Kubernetes
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  aks:
+    if: github.repository == 'radius-project/resource-types-contrib'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      pull-requests: read
+    with:
+      provider: aks
+      version: edge
+      cleanup-only: true
+    secrets: inherit
+
+  eks:
+    if: github.repository == 'radius-project/resource-types-contrib'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      pull-requests: read
+    with:
+      provider: eks
+      version: edge
+      cleanup-only: true
+    secrets: inherit

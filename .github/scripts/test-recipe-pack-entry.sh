@@ -33,7 +33,7 @@ RESOURCE_TYPE_PATH="${1:-}"
 WORKSPACE_NAME="${2:-}"
 ENVIRONMENT_NAME="${3:-}"
 TEST_MODE="${4:-connection-only}"
-RECIPE_KIND="${5:-bicep}"
+RECIPE_KIND="${5:-${RTC_RECIPE_PACK_TEST_KIND:-bicep}}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/lib-recipe-test.sh
@@ -121,6 +121,9 @@ elif [[ "$RESOURCE_TYPE" == "Radius.Data/postgreSqlDatabases" && "$TEST_MODE" ==
     fi
     exec "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" \
         "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" "$RECIPE_KIND"
+elif [[ "$RESOURCE_TYPE" == "Radius.Storage/objectStorage" && "${RTC_TEST_PLATFORM:-}" == kubernetes ]]; then
+    exec bash "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" \
+        "$RECIPE_KIND"
 elif [[ "$RESOURCE_TYPE" == "Radius.Data/mySqlDatabases" && "$TEST_MODE" == "verify-transport" ]]; then
     for tls_policy in required optional; do
         echo "==> Testing MySQL transport policy: $tls_policy"

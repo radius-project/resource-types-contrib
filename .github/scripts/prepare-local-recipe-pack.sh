@@ -118,7 +118,7 @@ while IFS=$'\t' read -r resource_type source; do
         exit 1
     fi
     # Use the same local registry path as build-bicep-recipe.sh.
-    local_source="reciperegistry:5000/radius-recipes/$resource_dir/$platform/bicep/$(basename "$recipe_files" .bicep):latest"
+    local_source="${RTC_RECIPE_REGISTRY:-reciperegistry:5000}/radius-recipes/$resource_dir/$platform/bicep/$(basename "$recipe_files" .bicep):latest"
     local_source="${local_source,,}"
     (
         cd "$RTC_REPO_ROOT"
