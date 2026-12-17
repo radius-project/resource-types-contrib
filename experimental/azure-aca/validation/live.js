@@ -57,10 +57,12 @@ async function prepare(c) {
   fs.chmodSync(process.env.ACA_PROBE, 0o700);
   await command('rad', ['bicep', 'publish-extension', '-f', path.resolve(appRoot, '../../Dapr/stateStores/stateStores.yaml'),
     '--target', path.join(dir, 'stateStores.tgz')], { json: false, cwd: dir });
+  if (c.tcp) await command('rad', ['bicep', 'publish-extension', '-f', path.resolve(appRoot, '../../Compute/containers/containers.yaml'),
+    '--target', path.join(dir, 'containers.tgz')], { json: false, cwd: dir });
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
     experimentalFeaturesEnabled: { ociEnabled: true },
     extensions: { radius: c.tcp ? `br:ghcr.io/radius-project/bicep-types-radius@${c.delegation.extensionDigest}` :
-      'br:ghcr.io/radius-project/bicep-types-radius:0.63', stateStores: './stateStores.tgz' },
+      'br:ghcr.io/radius-project/bicep-types-radius:0.63', stateStores: './stateStores.tgz', ...(c.tcp ? { containers: './containers.tgz' } : {}) },
   }));
   const sample = fs.readFileSync(path.join(dir, 'samples/radius-dapr.bicep'), 'utf8');
   const revised = sample.replace('env: { DAPR_HTTP_PORT:', `env: { CHECK_REVISION: { value: '${c.order}' }, DAPR_HTTP_PORT:`);
@@ -76,14 +78,11 @@ async function register(run) {
     validationSubscription: process.env.SUBSCRIPTION, validationGroup: c.group, validationSettings: c.bicepSettingsId,
   };
   if (['aca-check', 'aca-tcp'].includes(run.app)) Object.assign(parametersForPack, { acrLoginServer: c.registry, acrPullIdentityId: c.pullId });
-  if (run.app === 'aca-tcp') parametersForPack.tcpIngress = [{
-    environmentId: envId, applicationId: appId, containerId: `${prefix}/${containers}/tcp-server`,
-    ports: [
-      { containerName: 'cache', targetPort: 6379, exposedPort: 16379 },
-      { containerName: 'cache', targetPort: 6380, exposedPort: 16380 },
-      { containerName: 'queue', targetPort: 9000 },
-    ],
-  }];
+  if (run.app === 'aca-tcp') parametersForPack.tcpIngress = [
+    { targetPort: 6379, exposedPort: 16379 },
+    { targetPort: 6380, exposedPort: 16380 },
+    { targetPort: 9000 },
+  ];
   if (run.app === 'dapr') parametersForPack.daprStateStore = {
     environmentId: envId, applicationId: appId, storeId: `${prefix}/Radius.Dapr/stateStores/orders`,
     consumers: { 'dapr-backend': `${prefix}/${containers}/dapr-backend` }, redisName: c.redis, identityName: c.stateIdentity,

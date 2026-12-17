@@ -1,4 +1,5 @@
 extension radius
+extension containers
 
 @description('Radius environment ID supplied by rad deploy.')
 param environment string
@@ -14,7 +15,7 @@ resource app 'Radius.Core/applications@2025-08-01-preview' = {
   properties: { environment: environment }
 }
 
-resource server 'Radius.Compute/containers@2025-08-01-preview' = {
+resource server 'containers:Radius.Compute/containers@2025-08-01-preview' = {
   name: 'tcp-server'
   properties: {
     environment: environment
@@ -63,7 +64,7 @@ resource queue 'Radius.Compute/routes@2025-08-01-preview' = {
   }
 }
 
-resource primary 'Radius.Compute/containers@2025-08-01-preview' = {
+resource primary 'containers:Radius.Compute/containers@2025-08-01-preview' = {
   name: 'primary'
   properties: {
     environment: environment
@@ -73,7 +74,7 @@ resource primary 'Radius.Compute/containers@2025-08-01-preview' = {
         image: image
         command: ['node', '-e']
         args: ['require("node:http").createServer((q,r)=>r.end("primary tcp none\\n")).listen(8080)']
-        ports: { http: { containerPort: 8080 } }
+        ports: { http: { containerPort: 8080, appProtocol: 'http' } }
         env: {
           MARKER: { value: 'tcp' }
           CACHE_HOST: { value: cache.properties.listener.hostname }
@@ -84,7 +85,7 @@ resource primary 'Radius.Compute/containers@2025-08-01-preview' = {
   }
 }
 
-resource peer 'Radius.Compute/containers@2025-08-01-preview' = {
+resource peer 'containers:Radius.Compute/containers@2025-08-01-preview' = {
   name: 'peer'
   properties: {
     environment: environment
@@ -94,7 +95,7 @@ resource peer 'Radius.Compute/containers@2025-08-01-preview' = {
         image: image
         command: ['node', '-e']
         args: ['require("node:http").createServer((q,r)=>r.end("peer tcp none\\n")).listen(8080)']
-        ports: { http: { containerPort: 8080 } }
+        ports: { http: { containerPort: 8080, appProtocol: 'http' } }
         env: { MARKER: { value: 'tcp' } }
       }
     }

@@ -40,7 +40,7 @@ For a background worker or a service that only makes outbound requests, omit `po
 
 A headless app needs at least one replica. It can scale based on CPU or memory use, but not HTTP concurrency. You cannot target it with a route or `externalIngressContainerId`. If you connect to a headless app, set `disableDefaultEnvVars: true` on the connection. The default host variable requires a current endpoint, even if an earlier revision had one.
 
-For HTTP, declare one TCP `containerPort` from 1 to 65535 on one regular container. ACA creates private ingress even without a route. Only the listener's original Radius key appears in `hosts`, and only that container can receive traffic from a route.
+For HTTP, declare one TCP `containerPort` from 1 to 65535 on one regular container. With [private TCP enabled](#internal-tcp-delegation), also set `appProtocol: 'http'` on that port. Without the policy, an omitted `appProtocol` still means HTTP. ACA creates private HTTP ingress even without a route. Only that port can receive traffic from an HTTP route.
 
 Before you remove the port, remove or redirect any routes that use it and update the consumers. Removing the port clears ingress on the same app. Removing just the route leaves the listener in place.
 
@@ -166,32 +166,40 @@ Paths must be absolute and literal. The recipe rejects custom hostnames, non-HTT
 
 ### Internal TCP delegation
 
-Leave `tcpIngress` empty on released Radius. To test TCP, use a fresh group with a matching CLI, Core and Dynamic RP, UCP, and generated Bicep types from [radius-project/radius#13772](https://github.com/radius-project/radius/pull/13772). Register the [route schema](../../Compute/routes/routes.yaml) with the typed destination from [#508](https://github.com/radius-project/resource-types-contrib/pull/508). Verify that the saved pack contains both `delegateWhen` and `acceptsDelegationFrom` before deploying workloads. The draft rejects delegation under enforced component authorization because one operation cannot authorize changes to several resources. Do not disable authorization to run this experiment.
+Leave `tcpIngress` empty on released Radius. The experiment requires a fresh group, a matching local build of the CLI, Core, Dynamic RP, UCP and Bicep types, and a deployment engine with preflight support. The server-side changes build on [radius-project/radius#13772](https://github.com/radius-project/radius/pull/13772). Check that the registered [container schema](../../Compute/containers/containers.yaml) has `ports.*.appProtocol`, the [route schema](../../Compute/routes/routes.yaml) has the typed destination from [#508](https://github.com/radius-project/resource-types-contrib/pull/508), and the saved pack contains both `delegateWhen` and `acceptsDelegationFrom`.
+
+**Authorization limit:** UCP checks the owner and logical writes during protected preflight, but a single-resource execution record still cannot authorize a whole group. Grouped provisioning is unavailable with enforced component authorization or a configured user policy on the unbound path. Do not disable authorization to run the experiment.
 
 One pack registers `Radius.Compute/routes` once. Only `kind: 'TCP'` selects the destination's container recipe. HTTP and omitted kinds still use the independent HTTP recipe. Do not attach the TCP-only pack from [#509](https://github.com/radius-project/resource-types-contrib/pull/509) alongside this pack.
 
-The operator supplies the full Radius IDs and allowed ports. This example matches the [TCP fixture](validation/tcp.bicep) in a group named `test`. Replace the group in all three IDs for your run.
+**Platform engineer:** Set the allowed private target ports once on the pack. Only specify `exposedPort` to remap a port. This policy covers both the [TCP fixture](validation/tcp.bicep) and any number of instances of the [portable application](validation/portable.bicep) without naming an application, container or route. Keep `allowHttpRoutes` off unless you separately approve HTTP exposure.
 
 ```bicep
-param tcpIngress = [{
-  environmentId: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/demo'
-  applicationId: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/applications/aca-tcp'
-  containerId: '/planes/radius/local/resourceGroups/test/providers/Radius.Compute/containers/tcp-server'
-  ports: [
-    { containerName: 'cache', targetPort: 6379, exposedPort: 16379 }
-    { containerName: 'cache', targetPort: 6380, exposedPort: 16380 }
-    { containerName: 'queue', targetPort: 9000 }
-  ]
-}]
+param tcpIngress = [
+  { targetPort: 6379, exposedPort: 16379 }
+  { targetPort: 6380, exposedPort: 16380 }
+  { targetPort: 9000 }
+]
 ```
 
-A policy entry allows a port but does not open it. Each TCP route needs `matches: []`, no hostnames, and the same regular workload and declared TCP port in every rule. Use a separate route for each endpoint. Radius sends the container recipe all active contributions, including an explicit empty list after the last removal. It rejects unsupported rules instead of applying a subset. The app is the only Azure resource the container recipe writes. Each route returns a `listener` with the app's internal FQDN, the exposed port and protocol `TCP`, but owns no Azure resources.
+**Application developer:** Describe what each port serves. `protocol` is the transport, not the application protocol. With the policy enabled, only `appProtocol: 'http'` selects the private HTTP listener. Mark existing HTTP ports before enabling the policy. Other TCP ports stay closed until a route selects them.
 
-The exposed port defaults to the target port. Use unique target and exposed ports from 1 to 65535. Do not use 36985, expose 80 or 443, or use 3500 or 50001 with Dapr. Keep at least one replica. The lowest active target port becomes the primary TCP listener. ACA allows [five additional TCP ports](https://learn.microsoft.com/azure/container-apps/ingress-overview#additional-tcp-ports). Routes to the same endpoint share one mapping. Removing the last route leaves the app headless. Keep the policy in place so a single remaining workload port is not mistaken for HTTP.
+```bicep
+ports: {
+  web: { containerPort: 8080, appProtocol: 'http' }
+  events: { containerPort: 9000, protocol: 'TCP' }
+}
+```
 
-For an app serving both protocols, add `httpPrimary: { containerName: 'web', targetPort: 8080 }` to its binding and declare that HTTP workload and port. The primary stays private HTTP, with up to five other TCP mappings. An HTTP route may target only that primary. Removing all TCP routes leaves HTTP intact. External TCP, UDP and TLS routes are not supported.
+The two fixtures use `extension containers` for this schema. The offline and manual runners configure it automatically. To compile the fixtures yourself from `experimental/azure-aca`, run `rad bicep publish-extension -f ../../Compute/containers/containers.yaml --target ./containers-extension.tgz` and add `"containers": "./containers-extension.tgz"` beside `radius` in the `extensions` section of `bicepconfig.json`.
 
-Read `route.properties.listener.hostname` and `.port` in consumers. Redeploy consumers that copied a changed endpoint. A [route-only deployment](validation/tcp-route.bicep) must reference the existing container. Delete and recreate a route to move it to a different owner or change between HTTP and TCP. Remove delegates before deleting the owner or downgrading the runtime. Internal ingress limits traffic to the ACA environment, not to the Radius application.
+Each TCP route needs `matches: []`, no hostnames, and the same regular workload and declared TCP port in every rule. Use one route per endpoint. Unsupported rules fail the entire route. UCP resolves the group from the deployment engine's preflight and the registered schemas and recipes. The container recipe receives all active contributions, including `[]` after the last removal. It alone writes the Container App. Each route returns a `listener` with the internal FQDN, exposed port and protocol `TCP`, but owns no Azure resources.
+
+Use one policy entry per target port. Two apps can reuse the same private exposed port, but distinct active endpoints on one app cannot. Ports must be between 1 and 65535. Do not use 36985, expose 80 or 443, or use 3500 or 50001 with Dapr. Keep at least one replica. Internal ingress limits traffic to the ACA environment, not to the Radius application.
+
+The private HTTP listener stays primary if present. Otherwise the lowest active TCP target port is primary. ACA allows [five additional TCP ports](https://learn.microsoft.com/azure/container-apps/ingress-overview#additional-tcp-ports). Routes to the same endpoint share one mapping. Deleting the final TCP route leaves HTTP intact or makes a TCP-only app headless. External TCP, UDP and TLS routes are not supported.
+
+Read `route.properties.listener.hostname` and `.port` in consumers. Redeploy consumers that copied a changed endpoint. A [route-only deployment](validation/tcp-route.bicep) must reference the existing container. Use `rad app graph <application>` to check which resource provisions a route, the recipe, and the current listener or a recorded failure code. A preflight rejection has no saved graph entry. Delete and recreate a route to move it to a different owner or change between HTTP and TCP. An incremental deployment does not delete omitted routes. Remove delegates before deleting the owner or downgrading the runtime.
 
 ## Offline validation
 
@@ -207,11 +215,13 @@ make test-azure-aca
 
 Installation downloads public tools from GitHub. If you already have `rad` 0.63.0 but not its Bicep compiler, run `rad bicep download` to install Bicep 0.46.1. The first build restores the public `ghcr.io/radius-project/bicep-types-radius:0.63` extension if it is missing. To rerun without network access, keep the tools and Bicep cache in the same home directory and run only `make test-azure-aca`.
 
-The [test suite](test.js) packages local extensions for the Dapr state store, secret store, broker and experimental Blob binding. It compiles all three samples, the shared route, the pack, the recipes and the [validation fixtures](#live-validation). It checks recipe contracts, computed outputs, CLI parameters and invalid configurations. Snapshots cover repeated runs, image-only and route-only updates, independent owners, listener changes and recovery. Probe tests use local substitutes. Nothing is published or deployed, and no workload images are pulled.
+The [test suite](test.js) packages local extensions for containers, the Dapr state store, secret store, broker and experimental Blob binding. It compiles all three samples, the shared route, the pack, the recipes and the [validation fixtures](#live-validation). It checks recipe contracts, computed outputs, CLI parameters and invalid configurations. Snapshots cover repeated runs, image-only and route-only updates, independent owners, listener changes and recovery. Probe tests use local substitutes. Nothing is published or deployed, and no workload images are pulled.
+
+The [portable fixture](validation/portable.bicep) uses the same application model twice with different names and a single policy. The suite supplies resolved IDs to both sets of recipes. Kubernetes renders a `ClusterIP` Service with the HTTP hint and a `TCPRoute` pointing at port 9000. ACA renders one app with private HTTP and one additional TCP port. These are rendering checks, not a live Gateway or Azure traffic test.
 
 Use `ACA_RADIUS_EXTENSION=/path/to/radius.tgz make test-azure-aca` to repeat the checks with a local extension built from the delegation branch. The default check uses released types. A successful template snapshot does not prove that a released server understands delegation.
 
-The [PR workflow](../../.github/workflows/validate-azure-aca.yaml) runs this target on pull requests to `main` that change the ACA prototype, the Dapr schemas it uses, or the validation setup. It does not run live Azure checks. The target includes [offline tests of the manual runner](validation/live.test.js) with stub CLIs. To run just those tests on Linux, use `node --test experimental/azure-aca/validation/live.test.js`.
+The [PR workflow](../../.github/workflows/validate-azure-aca.yaml) runs this target on pull requests to `main` that change the ACA prototype, the schemas or Kubernetes Bicep recipes it uses, or the validation setup. It does not run live Azure checks. The target includes [offline tests of the manual runner](validation/live.test.js) with stub CLIs. To run just those tests on Linux, use `node --test experimental/azure-aca/validation/live.test.js`.
 
 ## Prerequisites
 
@@ -489,7 +499,7 @@ Set `ACA_CONFIG` to one JSON object in the protected environment. These are nons
 
 After the workflow is on the default branch, choose **Actions → Test Azure ACA → Run workflow** on protected `main` and enter `azure-aca` for `platform`. Keep `fixture_routes` off unless the operator explicitly approves temporary public status endpoints. Both the input and `allowFixtureRoutes` must be true. Skipped routes are recorded as skipped. Neither sample gets a public route.
 
-Choose `native_tcp` only on the matching experimental installation, instead of the released-runtime scenarios. The runner checks the build pins and destination annotation, then deploys two TCP routes to one owner through `rad deploy`. It checks the consumer, repeats the deployment, changes the owner image, moves one route, removes both routes in order and recreates them. The private job checks reply bytes on active ports and rejects unexpected traffic on removed ports. With separate HTTP approval, the runner also checks two HTTP children, `/peer` path boundaries and a route-only edit. Verify one initial owner invocation and one corresponding Azure write in the provider and deployment records. An unchanged revision alone does not prove the write count.
+Choose `native_tcp` only on the matching experimental installation, instead of the released-runtime scenarios. The runner checks the build pins, destination annotation and `appProtocol` schema, then deploys two TCP routes to one owner through `rad deploy`. It checks the consumer, repeats the deployment, changes the owner image, moves one route, removes both routes in order and recreates them. The private job checks reply bytes on active ports and rejects unexpected traffic on removed ports. With separate HTTP approval, the runner also checks two HTTP children, `/peer` path boundaries and a route-only edit. Verify one initial owner invocation and one corresponding Azure write in the provider and deployment records. An unchanged revision alone does not prove the write count.
 
 The [runner](validation/live.js) uses separate random Radius groups for Voting, Dapr and the fixtures, one at a time. Each group must be absent before creation. It deploys `demo` and its pack together with an explicit reference to that pack. This avoids creating or updating the shared default pack. The runner verifies the private vote transition and reads the same order in a fresh browser after the first backend revision drains. As in the manual sample, the synthetic order remains in Redis. The runner never flushes Redis.
 

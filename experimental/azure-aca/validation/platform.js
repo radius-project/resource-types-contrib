@@ -215,6 +215,10 @@ async function preflight(c) {
     const schema = route.APIVersions?.['2025-08-01-preview']?.Schema;
     check(eq(schema?.properties?.rules?.items?.properties?.destinationContainer?.properties?.resourceId?.['x-radius-resource-reference'],
       'Radius.Compute/containers'), 'Missing typed route destination.');
+    const container = await rad('resource-type', 'show', 'Radius.Compute/containers');
+    const workload = container.APIVersions?.['2025-08-01-preview']?.Schema?.properties?.containers?.additionalProperties;
+    check(workload?.properties?.ports?.additionalProperties?.properties?.appProtocol?.type === 'string',
+      'Missing application protocol on container ports.');
     record('TCP prerequisites verified', { build: c.delegation.commit, engine: c.delegation.engineDigest, extension: c.delegation.extensionDigest });
   }
   for (const ns of ['Microsoft.App', 'Microsoft.Cache', 'Microsoft.Storage', 'Microsoft.KeyVault', 'Microsoft.ManagedIdentity', 'Microsoft.ContainerRegistry']) {

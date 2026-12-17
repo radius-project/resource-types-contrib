@@ -1,4 +1,4 @@
-import { TcpBinding, tcpBindingFor } from './ingress.bicep'
+import { TcpPort, workloadPorts } from './ingress.bicep'
 extension radius
 
 @description('Radius HTTP route context.')
@@ -10,11 +10,13 @@ param acaEnvironmentId string
 @description('Allow environment-level HTTP routes, which can expose internal apps.')
 param allowHttpRoutes bool = false
 
-@description('Platform-approved TCP targets that must not be exposed as HTTP backends.')
-param tcpIngress TcpBinding[] = []
+@description('A nonempty private TCP policy requires explicit HTTP port intent.')
+param tcpIngress TcpPort[] = []
 
 var props = context.resource.properties
-var rules = allowHttpRoutes && (props.?kind ?? 'HTTP') == 'HTTP' && empty(props.?hostnames ?? []) && !empty(props.?rules ?? [])
+var rules = !empty(filter(items(props.?recipe.?parameters ?? {}), p => contains(['allowhttproutes', 'acaenvironmentid', 'tcpingress'], toLower(p.key))))
+  ? fail('A route cannot override the environment ingress policy.')
+  : allowHttpRoutes && (props.?kind ?? 'HTTP') == 'HTTP' && empty(props.?hostnames ?? []) && !empty(props.?rules ?? [])
   ? props.rules
   : fail('ACA requires allowHttpRoutes, HTTP rules and no custom hostnames.')
 
@@ -30,13 +32,10 @@ func normalize(path string, origin string) string =>
 
 // ACA stops at the first match, so sort each path separately even when a rule has several paths.
 var origins = map(rules, (rule, index) => 'Route ${context.resource.id} rules[${index}]')
-var bindings = map(rules, rule => tcpBindingFor(tcpIngress, rule.destinationContainer.resourceId, context.application.id, context.environment.id))
 var entries = flatten(map(rules, (rule, index) => map(!empty(rule.?matches ?? []) ? rule.matches : fail('${origins[index]} requires matches.'), match => {
   order: index
   path: normalize(pathPrefix(match, origins[index]), origins[index])
-  destination: !empty(bindings[index]) && bindings[index].?httpPrimary == null
-    ? fail('${origins[index]} cannot expose a TCP-only app through an HTTP route.')
-    : rule.destinationContainer
+  destination: rule.destinationContainer
 })))
 var ordered = sort(entries, (a, b) => length(a.path) == length(b.path) ? a.order < b.order : length(a.path) > length(b.path))
 var targetIds = map(ordered, entry => entry.destination.resourceId)
@@ -58,20 +57,12 @@ func appName(host string, domain string, origin string) string =>
     ? first(split(host, '.'))
     : fail('${origin} requires an internal ACA host in the configured managed environment.')
 
-func validatePort(ports array, port int) bool =>
-  length(ports) == 1 && ports[?0].?value.?containerPort == port && (ports[?0].?value.?protocol ?? 'TCP') == 'TCP'
+func matchesContainer(listeners array, dest object) bool =>
+  length(listeners) == 1 && listeners[?0].?containerName == dest.containerName && listeners[?0].?targetPort == dest.containerPort && listeners[?0].?transport == 'TCP'
 
-func matchesContainer(listeners array, dest object, binding object) bool =>
-  !empty(binding)
-    ? binding.httpPrimary.containerName == dest.containerName && binding.httpPrimary.targetPort == dest.containerPort && !empty(filter(listeners, item =>
-        item.key == dest.containerName && item.value.?initContainer != true && validatePort(filter(items(item.value.ports), p => p.value.containerPort == dest.containerPort), dest.containerPort)))
-  : length(listeners) == 1 && listeners[?0].?value.?initContainer != true && listeners[?0].?key == dest.containerName
-    ? validatePort(items(listeners[0].value.ports), dest.containerPort)
-    : false
-
-func resolveApp(dest object, id string, target object, application string, environmentId string, domain string, origin string, binding object) string =>
+func resolveApp(dest object, id string, target object, application string, environmentId string, domain string, origin string, explicitHttp bool) string =>
   id =~ dest.resourceId && target.application =~ application && target.environment =~ environmentId
-    ? matchesContainer(filter(items(target.containers), item => !empty(item.value.?ports ?? {})), dest, binding)
+    ? matchesContainer(filter(workloadPorts(items(target.containers), explicitHttp), p => p.http), dest)
       ? appName(target.?hosts[?dest.containerName] ?? '', domain, origin)
       : fail('${origin} must match the container name and HTTP port.')
     : fail('${origin} must be in this Radius group, application and environment.')
@@ -96,7 +87,7 @@ resource route 'Microsoft.App/managedEnvironments/httpRouteConfigs@2025-07-01' =
             context.environment.id,
             environment.properties.defaultDomain,
             origins[entry.order],
-            bindings[entry.order]
+            !empty(tcpIngress)
           )
         }
       ]

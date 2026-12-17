@@ -57,7 +57,7 @@ Run Voting and Radius Dapr on Kubernetes and AKS. Compare their application defi
 
 **Goal:** Support workloads that require direct TCP communication and independent scaling.
 
-The [experimental Bicep pack](README.md#internal-tcp-delegation) selects native internal TCP by route kind. The destination owns ingress and port mappings. HTTP routes still own independent environment children. Snapshots cover separate workloads and an explicit HTTP primary with up to five additional TCP ports.
+The [experimental Bicep pack](README.md#internal-tcp-delegation) selects native internal TCP by route kind. The environment allows target ports and optional remaps, while the workload identifies HTTP with `appProtocol`. The destination owns ingress and port mappings. HTTP routes still own independent environment children. Snapshots cover two applications under one policy, the [same declarations on Kubernetes](validation/portable.bicep), and mixed ingress with up to five additional TCP ports.
 
 Before promotion, verify authorized grouped operations, one initial app write, private FQDN traffic, peer isolation, retries, and empty Radius and Azure inventories after cleanup. Use the `native_tcp` workflow input for the separate-app fixture and obtain separate approval for HTTP exposure. Verify mixed ingress on Azure independently. External TCP and Terraform parity remain separate work.
 

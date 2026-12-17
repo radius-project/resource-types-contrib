@@ -1,5 +1,5 @@
 import { componentName } from './modules/dapr.bicep'
-import { TcpBinding, validTcpBinding } from './modules/ingress.bicep'
+import { TcpPort, validTcpPolicy } from './modules/ingress.bicep'
 extension radius
 
 @description('OCI registry and repository prefix for the published modules. Omit br: and the trailing slash.')
@@ -20,8 +20,8 @@ param allowHttpRoutes bool = false
 @description('Full Radius container ID to expose directly. Use only for a standalone workload without routes.')
 param externalIngressContainerId string = ''
 
-@description('Opt-in internal TCP targets and port remaps. Requires a Radius runtime with conditional delegation.')
-param tcpIngress TcpBinding[] = []
+@description('Allowed private TCP target ports and optional remaps for all apps in this environment. An empty list disables delegation.')
+param tcpIngress TcpPort[] = []
 
 @description('Optional ACR login server for workload images, without a scheme or repository path.')
 param acrLoginServer string = ''
@@ -110,7 +110,6 @@ var components = concat(
 var names = map(components, entry => componentName(entry, acaEnvironmentId))
 var blobIds = map(daprBlobBindings, entry => toLower(entry.bindingId))
 var literalNames = !empty(filter(components, entry => entry.?componentName != null))
-var tcpTargetIds = map(tcpIngress, binding => toLower(binding.containerId))
 // Keep the released registration shape when TCP is off. The opt-in fields require the matching Core build.
 var containerDelegation object = empty(tcpIngress) ? {} : { acceptsDelegationFrom: ['Radius.Compute/routes'] }
 var routeDelegation object = empty(tcpIngress) ? {} : {
@@ -118,8 +117,8 @@ var routeDelegation object = empty(tcpIngress) ? {} : {
 }
 var packName = literalNames && (reservedDaprEnvironmentId !~ acaEnvironmentId || empty(acaEnvironmentId) || allowHttpRoutes || !empty(externalIngressContainerId) || !empty(tcpIngress))
   ? fail('Explicit Dapr names require a reserved private ACA environment without routes or external ingress.')
-  : length(union(tcpTargetIds, [])) != length(tcpTargetIds) || contains(tcpTargetIds, toLower(externalIngressContainerId)) || !empty(filter(tcpIngress, binding => !validTcpBinding(binding)))
-    ? fail('TCP targets must be distinct, internal and scoped by full Radius IDs. Use unique non-reserved ports separate from the HTTP primary.')
+  : !validTcpPolicy(tcpIngress)
+    ? fail('Private TCP requires unique targets and non-reserved ports in the range 1-65535.')
   : length(union(names, [])) != length(names) || length(union(blobIds, [])) != length(blobIds)
     ? fail('Dapr component names and Blob binding IDs must be distinct.')
     : 'azure-aca'

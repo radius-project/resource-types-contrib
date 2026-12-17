@@ -1,5 +1,5 @@
 import { componentIdentities, redisBinding, validDaprAppId, validLabelCharacters } from './dapr.bicep'
-import { TcpBinding, tcpBindingFor, tcpEndpoint, tcpMappings } from './ingress.bicep'
+import { TcpPort, validTcpPolicy, workloadPorts, tcpEndpoint, tcpMappings } from './ingress.bicep'
 
 @description('Radius container context and resolved connections.')
 @secure()
@@ -14,8 +14,8 @@ param acaLocation string
 @description('Full Radius container ID to expose through direct external ingress. Leave it empty to keep all apps internal.')
 param externalIngressContainerId string = ''
 
-@description('Platform-approved internal TCP workloads and exposed ports.')
-param tcpIngress TcpBinding[] = []
+@description('Environment allowlist of internal TCP ports and optional remaps.')
+param tcpIngress TcpPort[] = []
 
 @description('Optional ACR login server for workload images, without a scheme or repository path.')
 param acrLoginServer string = ''
@@ -53,28 +53,22 @@ var regular = filter(workloads, item => item.value.?initContainer != true)
 var init = filter(workloads, item => item.value.?initContainer == true)
 var invalidInit = filter(init, item => !empty(item.value.?ports ?? {}) || item.value.?readinessProbe != null || item.value.?livenessProbe != null)
 
-func httpListeners(containers array) array =>
-  filter(containers, item => item.value.?initContainer != true && !empty(items(item.value.?ports ?? {})))
-
-var binding = empty(tcpIngress) ? {} : tcpBindingFor(tcpIngress, context.resource.id, context.application.id, context.environment.id)
-var httpPrimary = binding.?httpPrimary
 var incoming = empty(tcpIngress)
   ? (empty(context.resource.?incomingReferences ?? []) ? [] : fail('TCP delegation is not enabled.'))
+  : !validTcpPolicy(tcpIngress) ? fail('Private TCP requires unique targets and non-reserved ports.')
   : context.resource.?incomingReferences ?? fail('An accepting recipe requires incomingReferences, including [] when there are no routes.')
-var listeners = empty(binding) ? httpListeners(workloads)
-  : httpPrimary == null ? [] : filter(regular, workload => workload.key == httpPrimary.containerName)
+var declaredPorts = workloadPorts(regular, !empty(tcpIngress))
+var listeners = filter(declaredPorts, p => p.http)
+var tcpPorts = filter(declaredPorts, p => !p.http)
 var owner = empty(regular) ? fail('ACA requires at least one regular container.')
   : !empty(invalidInit) ? fail('Init containers cannot declare ports or probes.')
-  : httpPrimary != null && empty(listeners) ? fail('The HTTP primary must identify a regular workload.')
   : length(listeners) > 1 ? fail('Declare at most one HTTP port across all regular containers.')
+  : !empty(filter(declaredPorts, p => p.transport != 'TCP')) ? fail('ACA requires one HTTP port or private TCP ports using TCP, not UDP.')
+  : !empty(tcpPorts) && empty(tcpIngress) ? fail('Private TCP ports require the environment TCP policy.')
   : listeners[?0]
-var ports = filter(items(owner.?value.?ports ?? {}), entry => httpPrimary == null || entry.value.containerPort == httpPrimary.targetPort)
-var port = owner == null ? null
-  : length(ports) != 1 || (ports[?0].?value.?protocol ?? 'TCP') != 'TCP'
-    ? fail('ACA requires one HTTP port using TCP.')
-    : ports[0].value.?containerPort ?? fail('A declared HTTP port requires containerPort.')
+var port = owner.?targetPort
 var external = !empty(externalIngressContainerId) && externalIngressContainerId =~ context.resource.id
-  ? (empty(binding) ? true : fail('Delegated TCP ingress must be internal.'))
+  ? (empty(tcpPorts) && empty(incoming) ? true : fail('Delegated TCP ingress must be internal.'))
   : false
 
 var extensions = props.?extensions ?? {}
@@ -86,14 +80,14 @@ var daprAppId = daprSidecar.?appId ?? appName
 var daprAppPort = daprSidecar.?appPort ?? port
 var reservedPorts = [3500, 50001]
 
-var tcpPorts = !empty(binding) ? flatten(map(regular, workload => map(items(workload.value.?ports ?? {}), entry =>
-  (entry.value.?protocol ?? 'TCP') == 'TCP' ? { containerName: workload.key, targetPort: entry.value.containerPort }
-    : fail('A TCP app cannot declare UDP ports.')))) : []
-var declaredTcp = union(tcpPorts, [])
-var endpoints = map(incoming, route => tcpEndpoint(route, binding, declaredTcp))
-var mappings = length(union(map(declaredTcp, p => p.targetPort), [])) != length(declaredTcp)
+var endpoints = map(incoming, route => tcpEndpoint(route, {
+  id: context.resource.id
+  application: context.application.id
+  environment: context.environment.id
+}, tcpIngress, tcpPorts))
+var mappings = length(union(map(declaredPorts, p => p.targetPort), [])) != length(union(declaredPorts, []))
   ? fail('Regular workloads cannot share a TCP target port.')
-  : tcpMappings(union(endpoints, []), daprSidecar == null ? [] : reservedPorts, httpPrimary != null)
+  : tcpMappings(union(endpoints, []), daprSidecar == null ? [] : reservedPorts, owner != null)
 var tcpHosts = union(map(endpoints, endpoint => endpoint.containerName), [])
 
 // Explicitly disable Dapr on the next deployment if the app no longer declares the extension.
@@ -145,7 +139,7 @@ var rules = autoscaling == null ? []
   : replicas == 0 && kinds != ['custom']
     ? fail('Only HTTP concurrency can scale to zero. CPU and memory need at least one replica.')
     : map(metrics, metric => scaleRule(metric))
-var scale = !empty(binding) && replicas == 0 ? fail('A TCP workload requires at least one replica.')
+var scale = !empty(tcpPorts) && replicas == 0 ? fail('A TCP workload requires at least one replica.')
   : replicas < 0 || ceiling < 1 || ceiling > 1000 || replicas > ceiling
   ? fail('ACA requires 0 <= replicas <= maxReplicas and a maximum of 1 to 1000.')
   : {
@@ -241,7 +235,7 @@ var brokers = filter(links, link => link.resource.type =~ 'Radius.Dapr/pubSubBro
 var blobs = filter(links, link => link.resource.type =~ 'Radius.Dapr/blobBindings')
 var components = concat(secretStores, stateStores, brokers, configurationStores, blobs)
 var overrides = items(props.?recipe.?parameters ?? {})
-var platformKeys = ['daprstore', 'daprstatestore', 'daprconfigurationstore', 'daprpubsub', 'daprblobbindings', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver', 'externalingresscontainerid']
+var platformKeys = ['daprstore', 'daprstatestore', 'daprconfigurationstore', 'daprpubsub', 'daprblobbindings', 'acaenvironmentid', 'acrpullidentityid', 'acrloginserver', 'externalingresscontainerid', 'tcpingress']
 var enabledAppId = daprSidecar == null ? '' : daprAppId
 var blobIds = map(daprBlobBindings, binding => toLower(binding.bindingId))
 var blobIdentities = length(union(blobIds, [])) != length(blobIds) || !empty(filter(blobs, link => !contains(blobIds, toLower(link.resource.id))))
@@ -302,7 +296,7 @@ var diskEnv = flatten(map(filter(disks, disk => disk.defaults), disk => map(filt
 
 // After a listener is removed, a peer may still report hosts from the previous revision.
 func peerHosts(properties object) object =>
-  properties.?containers != null && empty(httpListeners(items(properties.?containers ?? {})))
+  properties.?containers != null && empty(workloadPorts(items(properties.?containers ?? {}), false))
     ? {}
     : (properties.?hosts ?? properties.?status.?computedValues.?hosts ?? {})
 
@@ -437,7 +431,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
         allowInsecure: false
         transport: 'auto'
         targetPort: port >= 1 && port <= 65535 ? port : fail('The HTTP port must be between 1 and 65535.')
-        ...(httpPrimary != null ? { additionalPortMappings: mappings } : {})
+        ...(!empty(tcpIngress) || !empty(incoming) ? { additionalPortMappings: mappings } : {})
       } : !empty(mappings) ? {
         transport: 'tcp'
         external: external
@@ -466,7 +460,7 @@ output result object = {
   resources: [app.id]
   values: {
     legacyRef: legacyRef
-    hosts: toObject(union(tcpHosts, owner == null ? [] : [owner.key]), key => key, key => ingressHost)
+    hosts: toObject(union(tcpHosts, owner == null ? [] : [owner.containerName]), key => key, key => ingressHost)
   }
   ...(!empty(tcpIngress) ? {
     delegatedOutputs: map(incoming, (route, i) => {
