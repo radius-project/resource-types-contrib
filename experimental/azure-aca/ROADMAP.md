@@ -20,7 +20,6 @@
 | --- | --- | --- |
 | F01 | P1 | Capture a clean live [same-resource race and separate serial control](README.md#1c45-competing-updates-to-one-resource). Verify both serial revisions, the final private response and peer isolation. Record a race conflict or two accepted replacements as observed. |
 | F02 | P1 | Obtain Microsoft confirmation that both `state.redis` and `configuration.redis` validate the Redis server certificate chain and hostname for the deployed ACA build. Check the implementation, not just [API compatibility](https://learn.microsoft.com/azure/container-apps/dapr-overview#versioning). |
-| F05 | P1 | Resolve the Voting results image dependency findings upstream. Verify the released image and its behavior before changing the digest. Keep Voting private until then. |
 
 ## 3. Phase 1C.5: CI integration
 

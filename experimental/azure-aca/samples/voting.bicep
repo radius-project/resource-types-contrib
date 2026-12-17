@@ -90,7 +90,7 @@ CADDY
         }
       }
       result: {
-        image: 'ghcr.io/radius-project/samples/voting-app-result@sha256:5aa00da633fe0b1c4b6dfff621181f86d8f274a49ec72d64b2374d982af6d809'
+        image: 'ghcr.io/radius-project/samples/voting-app-result@sha256:683c901908cc052e2e8ffba9a3c7c56b25975a0b20a5b407b1820ffba1cf3667'
         env: {
           ...postgres
           PORT: { value: '4000' }
