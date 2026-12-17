@@ -26,17 +26,8 @@ param containerAppsDefaultMemoryInMib int = 512
 
 var properties = context.resource.properties
 var containers = items(properties.containers)
-var incoming = context.resource.?incomingReferences ?? []
+var incoming = context.resource.?incomingReferences ?? fail('ACA TCP recipe: missing incomingReferences. Supply an explicit empty array to clear ingress.')
 var regularContainers = filter(containers, container => container.value.?initContainer != true)
-var rules = flatten(map(
-  incoming,
-  route =>
-    map(route.properties.rules, rule => {
-      routeId: route.id
-      destination: rule.destinationContainer
-      matches: rule.matches
-    })
-))
 var declaredPorts = flatten(map(
   regularContainers,
   container =>
@@ -46,29 +37,22 @@ var declaredPorts = flatten(map(
       protocol: port.value.?protocol ?? 'TCP'
     })
 ))
-var targetPorts = sort(union([], map(rules, rule => rule.destination.containerPort)), (left, right) => left < right)
+var destinations = flatten(map(incoming, route =>
+  route.type != 'Radius.Compute/routes' || route.properties.?kind != 'TCP' || !empty(route.properties.?hostnames ?? []) || empty(route.properties.rules)
+    ? fail('ACA TCP recipe: route ${route.id} requires TCP rules without hostnames.')
+    : map(route.properties.rules, (rule, index) =>
+        !empty(rule.matches) ? fail('ACA TCP recipe: route ${route.id} rules[${index}] must have empty matches.')
+        : rule.destinationContainer.resourceId !~ context.resource.id ? fail('ACA TCP recipe: route ${route.id} rules[${index}] targets a different resource.')
+        : rule.destinationContainer.containerName != route.properties.rules[0].destinationContainer.containerName || rule.destinationContainer.containerPort != route.properties.rules[0].destinationContainer.containerPort
+          ? fail('ACA TCP recipe: route ${route.id} rules[${index}] selects a different endpoint.')
+        : !contains(declaredPorts, { containerName: rule.destinationContainer.containerName, port: rule.destinationContainer.containerPort, protocol: 'TCP' })
+          ? fail('ACA TCP recipe: route ${route.id} rules[${index}] requires a declared regular workload TCP port.')
+        : rule.destinationContainer
+      )
+))
+var targetPorts = sort(union([], map(destinations, dest => dest.containerPort)), (left, right) => left < right)
 var requestedExposedPorts = map(targetPorts, port => containerAppsExposedPorts[?string(port)] ?? port)
 var exposedPorts = map(requestedExposedPorts, port => int(port))
-var invalidRoutes = filter(
-  incoming,
-  route =>
-    route.type != 'Radius.Compute/routes' || (route.properties.?kind ?? 'HTTP') != 'TCP' || !empty(route.properties.?hostnames ?? []) || empty(route.properties.rules) || length(union(
-      [],
-      map(
-        route.properties.rules,
-        rule => '${rule.destinationContainer.containerName}:${rule.destinationContainer.containerPort}'
-      )
-    )) != 1
-)
-var invalidRules = filter(
-  rules,
-  rule =>
-    !empty(rule.matches) || toLower(rule.destination.resourceId) != toLower(context.resource.id) || empty(filter(
-      declaredPorts,
-      port =>
-        port.containerName == rule.destination.containerName && port.port == rule.destination.containerPort && port.protocol == 'TCP'
-    ))
-)
 
 var connections = context.resource.?connections ?? {}
 var connectionDefinitions = properties.?connections ?? {}
@@ -114,13 +98,13 @@ var validPorts = length(targetPorts) <= 6 && length(union([], exposedPorts)) == 
   port => port < 1 || port > 65535 || port == 36985
 )) && empty(filter(
   exposedPorts,
-  port => containerAppsExternalIngress && (port == 80 || port == 443)
+  port => port == 80 || port == 443
 )) && empty(filter(
   declaredPorts,
   port =>
     length(union([], map(filter(declaredPorts, other => other.port == port.port), other => other.containerName))) > 1
 )) && empty(filter(declaredPorts, port => port.protocol != 'TCP'))
-var validation = empty(invalidRoutes) && empty(invalidRules) && validPorts && !empty(regularContainers) && length(union(
+var validation = validPorts && !empty(regularContainers) && length(union(
   [],
   map(containers, container => toLower(container.key))
 )) == length(containers) && empty(invalidContainers) && empty(invalidConnections) && !unsupportedWorkload && (properties.?replicas ?? 1) >= 1 && empty(filter(
@@ -207,12 +191,12 @@ output result object = {
     hosts: reduce(
       filter(
         regularContainers,
-        container => !empty(filter(rules, rule => rule.destination.containerName == container.key))
+        container => !empty(filter(destinations, dest => dest.containerName == container.key))
       ),
       {},
       (acc, container) =>
         union(acc, {
-          '${container.key}': containerAppsExternalIngress ? app.properties.configuration.ingress.fqdn : app.name
+          '${container.key}': app.properties.configuration.ingress.fqdn
         })
     )
   }
@@ -221,11 +205,8 @@ output result object = {
     revision: route.revision
     values: {
       listener: {
-        hostname: containerAppsExternalIngress ? app.properties.configuration.ingress.fqdn : app.name
-        port: exposedPorts[indexOf(
-          targetPorts,
-          min(map(route.properties.rules, rule => rule.destinationContainer.containerPort))
-        )]
+        hostname: app.properties.configuration.ingress.fqdn
+        port: exposedPorts[indexOf(targetPorts, route.properties.rules[0].destinationContainer.containerPort)]
         protocol: 'TCP'
       }
     }

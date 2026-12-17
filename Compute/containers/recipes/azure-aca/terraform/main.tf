@@ -15,12 +15,14 @@ terraform {
 locals {
   properties = var.context.resource.properties
   containers = local.properties.containers
-  incoming   = try(var.context.resource.incomingReferences, [])
+  incoming   = try(var.context.resource.incomingReferences, null)[*]
   name       = "aca-${substr(sha256(lower(var.context.resource.id)), 0, 20)}"
   regular    = { for name, container in local.containers : name => container if !try(container.initContainer, false) }
   rules = flatten([
     for route in local.incoming : [
-      for rule in route.properties.rules : {
+      for index, rule in route.properties.rules : {
+        origin      = "route ${route.id} rules[${index}]"
+        first       = route.properties.rules[0].destinationContainer
         destination = rule.destinationContainer
         matches     = rule.matches
       }
@@ -43,20 +45,21 @@ locals {
     route.type == "Radius.Compute/routes" &&
     try(route.properties.kind, "HTTP") == "TCP" &&
     length(try(route.properties.hostnames, [])) == 0 &&
-    length(route.properties.rules) > 0 &&
-    length(distinct([for rule in route.properties.rules : "${rule.destinationContainer.containerName}:${rule.destinationContainer.containerPort}"])) == 1
+    length(route.properties.rules) > 0
   ])
-  valid_rules = alltrue([
+  rule_errors = compact([
     for rule in local.rules :
-    length(rule.matches) == 0 &&
-    lower(rule.destination.resourceId) == lower(var.context.resource.id) &&
-    anytrue([for port in local.declared_ports : port.container_name == rule.destination.containerName && port.port == rule.destination.containerPort && port.protocol == "TCP"])
+    length(rule.matches) != 0 ? "${rule.origin} must have empty matches." :
+    lower(rule.destination.resourceId) != lower(var.context.resource.id) ? "${rule.origin} targets a different resource." :
+    rule.destination.containerName != rule.first.containerName || rule.destination.containerPort != rule.first.containerPort ? "${rule.origin} selects a different endpoint." :
+    anytrue([for port in local.declared_ports : port.container_name == rule.destination.containerName && port.port == rule.destination.containerPort && port.protocol == "TCP"]) ? "" :
+    "${rule.origin} requires a declared regular workload TCP port."
   ])
   valid_ports = (
     length(local.target_ports) <= 6 &&
     length(distinct(local.exposed_ports)) == length(local.exposed_ports) &&
     alltrue([for port in concat(local.target_ports, local.exposed_ports) : port >= 1 && port <= 65535 && floor(port) == port && port != 36985]) &&
-    alltrue([for port in local.exposed_ports : !var.containerAppsExternalIngress || !contains([80, 443], port)]) &&
+    alltrue([for port in local.exposed_ports : !contains([80, 443], port)]) &&
     alltrue([for port in local.declared_ports : length(distinct([for other in local.declared_ports : other.container_name if other.port == port.port])) == 1 && port.protocol == "TCP"])
   )
   connections = {
@@ -171,7 +174,15 @@ resource "azapi_resource" "workload" {
 
   lifecycle {
     precondition {
-      condition     = local.valid_routes && local.valid_rules && local.valid_ports
+      condition     = try(var.context.resource.incomingReferences != null, false)
+      error_message = "ACA TCP requires incomingReferences. Supply an explicit empty array to clear ingress."
+    }
+    precondition {
+      condition     = length(local.rule_errors) == 0
+      error_message = "ACA TCP: ${join(" ", local.rule_errors)}"
+    }
+    precondition {
+      condition     = local.valid_routes && local.valid_ports
       error_message = "ACA TCP requires unconditional TCP routes, all rules of each route selecting the same declared workload/port, at most six unique ports and no port conflicts. HTTP/TLS/UDP and host/match conditions are unsupported."
     }
     precondition {
@@ -190,7 +201,7 @@ output "result" {
     resources = [azapi_resource.workload.id]
     values = {
       hosts = {
-        for name in keys(local.regular) : name => var.containerAppsExternalIngress ? azapi_resource.workload.output.properties.configuration.ingress.fqdn : local.name
+        for name in keys(local.regular) : name => azapi_resource.workload.output.properties.configuration.ingress.fqdn
         if anytrue([for rule in local.rules : rule.destination.containerName == name])
       }
     }
@@ -200,8 +211,8 @@ output "result" {
         revision = route.revision
         values = {
           listener = {
-            hostname = var.containerAppsExternalIngress ? azapi_resource.workload.output.properties.configuration.ingress.fqdn : local.name
-            port     = local.exposed_ports[index(local.target_ports, min([for rule in route.properties.rules : rule.destinationContainer.containerPort]...))]
+            hostname = azapi_resource.workload.output.properties.configuration.ingress.fqdn
+            port     = local.exposed_ports[index(local.target_ports, route.properties.rules[0].destinationContainer.containerPort)]
             protocol = "TCP"
           }
         }

@@ -73,7 +73,8 @@ valid('six_ports', input => {
   input.resource.incomingReferences = [1000, 2000, 3000, 4000, 5000, 6000].map(port => route(port));
 });
 valid('last_route_deleted', input => { input.resource.incomingReferences = []; }, { containerAppsExposedPorts: { 6379: 16379 } });
-valid('ordinary_target_without_routes', input => { delete input.resource.incomingReferences; });
+invalid('missing_delegation_context', input => { delete input.resource.incomingReferences; });
+invalid('null_delegation_context', input => { input.resource.incomingReferences = null; });
 valid('exposed_port_mapping', () => {}, { containerAppsExposedPorts: { 6379: 16379, 9000: 19000 } });
 valid('external_target_port80_is_allowed', input => {
   input.resource.properties.containers.cache.ports.web = { containerPort: 80 };
@@ -126,6 +127,7 @@ invalid('seventh_port', input => {
 invalid('duplicate_exposed_port', () => {}, { containerAppsExposedPorts: { 6379: 10000, 9000: 10000 } });
 invalid('reserved_exposed_port', () => {}, { containerAppsExposedPorts: { 6379: 36985 } });
 invalid('external_reserved_port', () => {}, { containerAppsExternalIngress: true, containerAppsExposedPorts: { 6379: 443 } });
+invalid('internal_reserved_port', () => {}, { containerAppsExposedPorts: { 6379: 80 } });
 invalid('fractional_exposed_port', () => {}, { containerAppsExposedPorts: { 6379: 16379.5 } });
 invalid('secret_env_reference', input => { input.resource.properties.containers.cache.env.PASSWORD = { valueFrom: { secretKeyRef: { secretName: 'secret', key: 'password' } } }; });
 invalid('active_secret_connection', input => { input.resource.connections.cache.secrets = { password: { source: 'secret', key: 'password' } }; });
@@ -164,6 +166,9 @@ ${Object.entries(fixture.parameters).map(([key, value]) => `param ${key} = ${lit
           ? /function 'int'.*provided value is of type 'Float'/i
           : /ACA TCP recipe/;
         assert.match(`${result.stdout}\n${result.stderr}`, expectedError, fixture.name);
+        if (fixture.name.startsWith('second_rule_') || fixture.name === 'one_route_multiple_endpoints') {
+          assert.match(`${result.stdout}\n${result.stderr}`, /route-9000 rules\[1\]/, fixture.name);
+        }
         continue;
       }
       succeeds(result);
@@ -187,7 +192,7 @@ ${Object.entries(fixture.parameters).map(([key, value]) => `param ${key} = ${lit
         ]);
         assert.equal(app.properties.template.initContainers[0].name, 'setup');
       }
-      if (fixture.name === 'last_route_deleted' || fixture.name === 'ordinary_target_without_routes') {
+      if (fixture.name === 'last_route_deleted') {
         assert.equal(app.properties.configuration.ingress, null);
       } else {
         const ingress = app.properties.configuration.ingress;
@@ -235,7 +240,7 @@ ${cases.map(fixture => `run "${fixture.name}" {
     error_message = "Must return one result per incoming member."
   }
   ${fixture.input.resource.incomingReferences?.length ? `assert {
-    condition = alltrue([for index, member in output.result.delegatedOutputs : member.id == var.context.resource.incomingReferences[index].id && member.revision == var.context.resource.incomingReferences[index].revision && member.values.listener.protocol == "TCP" && member.values.listener.port == lookup(var.containerAppsExposedPorts, tostring(min([for rule in var.context.resource.incomingReferences[index].properties.rules : rule.destinationContainer.containerPort]...)), min([for rule in var.context.resource.incomingReferences[index].properties.rules : rule.destinationContainer.containerPort]...)) && member.values.listener.hostname == (var.containerAppsExternalIngress ? "fixture.azurecontainerapps.io" : azapi_resource.workload.name)])
+    condition = alltrue([for index, member in output.result.delegatedOutputs : member.id == var.context.resource.incomingReferences[index].id && member.revision == var.context.resource.incomingReferences[index].revision && member.values.listener.protocol == "TCP" && member.values.listener.port == lookup(var.containerAppsExposedPorts, tostring(var.context.resource.incomingReferences[index].properties.rules[0].destinationContainer.containerPort), var.context.resource.incomingReferences[index].properties.rules[0].destinationContainer.containerPort) && member.values.listener.hostname == "fixture.azurecontainerapps.io"])
     error_message = "Preserve delegate IDs/revisions and return the actual exposed listener port/host."
   }` : `assert {
     condition = azapi_resource.workload.body.properties.configuration.ingress == null && length(output.result.values.hosts) == 0

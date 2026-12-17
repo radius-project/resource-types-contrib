@@ -7,35 +7,17 @@ Its environment-level HTTP routing selects Container Apps, not different
 workload ports in the same Radius Containers group. Supporting the full
 Radius HTTP path/header/method/query contract requires a separate design.
 
-These [Bicep](bicep/azure-aca-containers.bicep) and
-[Terraform](terraform/main.tf) recipes implement the approved relationship
-contract in [radius-project/radius#13481](https://github.com/radius-project/radius/pull/13481).
-They require an unreleased delegation-capable Radius runtime and compatible
-recipe-pack Bicep definitions. The type annotation alone does not enable this
-feature. Terraform additionally requires Radius's normal Azure credential
-configuration to include the AzAPI provider, not only AzureRM. No CLI cache,
-plaintext recipe credential, or pod-environment workaround is supported.
-Use a runtime that excludes read-only Terraform data sources from managed
-cleanup inventory; the existing environment must never become target-owned.
-Normal template-driven group planning is a separate Radius dependency;
-direct recipe deployment or `provisionGroup` validation is not proof that
-`rad deploy` planning works.
+These [Bicep](bicep/azure-aca-containers.bicep) and [Terraform](terraform/main.tf) recipes exercise the proposed relationship contract in [radius-project/radius#13481](https://github.com/radius-project/radius/pull/13481). They require an unreleased delegation-capable runtime and matching Recipe Pack Bicep definitions. Direct recipe deployment or `provisionGroup` validation does not establish support through `rad deploy`.
+
+Terraform requires supported Azure credentials for AzAPI as well as AzureRM and a runtime that excludes read-only data sources from cleanup inventory. Do not use CLI caches or plaintext recipe credentials. The existing managed environment must never become target-owned.
 
 ## Ownership and lifecycle
 
-Register Containers with `acceptsDelegationFrom: ['Radius.Compute/routes']`
-and Routes with `kind: 'delegated'` and flat
-`delegatesTo: 'Radius.Compute/containers'`. There is no route recipe source,
-selector or all-application route scan. Radius resolves the existing typed
-`rules[].destinationContainer.resourceId` relationship and supplies only
-related Routes through `context.resource.incomingReferences`.
+This TCP-only example delegates all Routes with `kind: 'delegated'` and `delegatesTo: 'Radius.Compute/containers'`. The target accepts `Radius.Compute/routes`. Do not use that registration in a pack with independent HTTP routes. Such a pack needs a normal HTTP source with a `delegateWhen` condition on the resource's `kind` equal to `TCP`, and a container recipe that preserves HTTP ingress.
 
-One target recipe owns the entire `Microsoft.App/containerApps` resource.
-Delegates own no platform resources or Terraform state. Each result preserves
-every incoming Route ID and revision and returns a TCP `listener`. The target's
-`hosts` map contains only workloads currently exposed by Routes. Internal
-listeners use the ACA app name; external listeners use its Azure-assigned FQDN.
-The listener port is the **exposed** port, not necessarily the destination port.
+Radius resolves the typed `rules[].destinationContainer.resourceId` relationship. It supplies only related Routes through `context.resource.incomingReferences`. A missing or null list is an error, not a request to remove ingress. Only an explicit empty array clears the final mapping.
+
+One target recipe owns the entire `Microsoft.App/containerApps` resource. Delegates own no platform resources or Terraform state. Each result preserves every incoming Route ID and revision and returns a TCP `listener` with the Azure-assigned FQDN and **exposed** port. The target's `hosts` map contains only workloads currently exposed by Routes. Test the returned hostname from an in-environment client, not just the app's short name.
 
 The app name is derived from the case-normalized Radius target ID, not route
 names or ports. Route additions, updates, deletion and recreation preserve the
@@ -67,15 +49,9 @@ cannot be represented by native TCP ingress plus the schema's single listener,
 so it fails rather than silently losing rules. Cross-target ownership remains
 the runtime's validation responsibility.
 
-ACA supports one main TCP port plus five additional ports: at most **six
-distinct destination ports per target**. Ports must be integers in 1-65535;
-36985 is reserved by ACA. External ingress additionally reserves **exposed**
-ports 80/443; targeting workload port 80 and exposing it as 8080 is allowed.
-Exposed ports must be distinct within this app. Workload containers share an
-ACA network namespace, so different regular workloads cannot declare the same
-port; a workload can declare aliases for its own port. UDP declarations and
-Routes to init containers or undeclared ports fail. Lowercased workload names
-must be unique and must meet Azure's container naming rules.
+ACA supports one main TCP port plus five additional ports: at most **six distinct destination ports per target**. Ports must be integers in 1-65535. Exclude 36985 and reserve **exposed** ports 80/443 for both internal and external ingress. Targeting workload port 80 and exposing it as 8080 is allowed. See [ACA ingress settings](https://learn.microsoft.com/azure/container-apps/ingress-how-to#ingress-settings).
+
+Exposed ports must be distinct within this app. Workloads share a network namespace, so different regular workloads cannot declare the same port. A workload can declare aliases for its own port. UDP declarations and Routes to init containers or undeclared ports fail. Lowercased workload names must be unique and must meet Azure's container naming rules.
 
 | Input | Behavior |
 | --- | --- |
