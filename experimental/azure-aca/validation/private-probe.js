@@ -24,17 +24,27 @@ async function caller(c) {
 
 async function runProbe(c, app, revision, mode, args) {
   check(/^ca-[a-f0-9]{16}$/.test(app) && revision.startsWith(`${app}--`) && /^[a-z0-9-]+$/.test(revision) &&
-    ['fixture', 'voting', 'dapr-submit', 'dapr-read'].includes(mode), 'Invalid private probe inputs.');
+    (['fixture', 'voting', 'dapr-submit', 'dapr-read'].includes(mode) ||
+      (mode === 'tcp' && c.tcp && ['6379,9000', '6380,9000', '9000', ''].includes(args.join(',')))), 'Invalid private probe inputs.');
   await caller(c);
   const id = `${c.base}/Microsoft.App/containerApps/${app}`;
   const resource = await get(id);
   const { configuration, latestRevisionName, latestReadyRevisionName, environmentId } = resource.properties;
   const host = `${app}.internal.${c.domain}`;
-  check(eq(resource.id, id) &&
-    eq(environmentId, c.environmentId) && configuration.ingress?.external === false && configuration.ingress.allowInsecure === false &&
-    configuration.ingress.fqdn === host && configuration.ingress.targetPort === 8080 &&
+  check(eq(resource.id, id) && eq(environmentId, c.environmentId) &&
     latestRevisionName === revision && latestReadyRevisionName === revision, 'Private probe target changed.');
-  const argv = ['/opt/check/validation/verify.js', mode, `https://${host}/`, ...args];
+  const ingress = configuration.ingress;
+  if (mode === 'tcp') {
+    const mappings = ingress ? [ingress, ...(ingress.additionalPortMappings ?? [])] : [];
+    check((args.length ? ingress?.transport === 'tcp' && ingress.fqdn === host : ingress == null) &&
+      mappings.length === args.length && mappings.every((entry, i) => entry.external === false &&
+        entry.targetPort === Number(args[i]) && entry.exposedPort === (args[i] === '9000' ? 9000 : Number(args[i]) + 10000)),
+    'TCP mapping or private target changed.');
+  } else {
+    check(ingress?.external === false && ingress.allowInsecure === false && ingress.fqdn === host &&
+      ingress.targetPort === 8080, 'Private probe target changed.');
+  }
+  const argv = ['/opt/check/validation/verify.js', mode, `${mode === 'tcp' ? 'tcp' : 'https'}://${host}/`, ...args];
   const body = { containers: [{ name: 'check', image: c.probeImage, command: ['node'], args: argv, resources: { cpu: 1, memory: '2Gi' } }] };
   // One start only, including for Voting and order submission. A timeout is not a safe retry.
   const run = await az('rest', '--method', 'post', '--url', `${c.jobId}/start?api-version=${api}`,

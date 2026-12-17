@@ -1,4 +1,5 @@
 import { componentIdentities, redisBinding, validDaprAppId, validLabelCharacters } from './dapr.bicep'
+import { TcpBinding, tcpBindingFor, tcpEndpoint, tcpMappings } from './ingress.bicep'
 
 @description('Radius container context and resolved connections.')
 @secure()
@@ -12,6 +13,9 @@ param acaLocation string
 
 @description('Full Radius container ID to expose through direct external ingress. Leave it empty to keep all apps internal.')
 param externalIngressContainerId string = ''
+
+@description('Platform-approved internal TCP workloads and exposed ports.')
+param tcpIngress TcpBinding[] = []
 
 @description('Optional ACR login server for workload images, without a scheme or repository path.')
 param acrLoginServer string = ''
@@ -52,17 +56,26 @@ var invalidInit = filter(init, item => !empty(item.value.?ports ?? {}) || item.v
 func httpListeners(containers array) array =>
   filter(containers, item => item.value.?initContainer != true && !empty(items(item.value.?ports ?? {})))
 
-var listeners = httpListeners(workloads)
+var binding = empty(tcpIngress) ? {} : tcpBindingFor(tcpIngress, context.resource.id, context.application.id, context.environment.id)
+var httpPrimary = binding.?httpPrimary
+var incoming = empty(tcpIngress)
+  ? (empty(context.resource.?incomingReferences ?? []) ? [] : fail('TCP delegation is not enabled.'))
+  : context.resource.?incomingReferences ?? fail('An accepting recipe requires incomingReferences, including [] when there are no routes.')
+var listeners = empty(binding) ? httpListeners(workloads)
+  : httpPrimary == null ? [] : filter(regular, workload => workload.key == httpPrimary.containerName)
 var owner = empty(regular) ? fail('ACA requires at least one regular container.')
   : !empty(invalidInit) ? fail('Init containers cannot declare ports or probes.')
+  : httpPrimary != null && empty(listeners) ? fail('The HTTP primary must identify a regular workload.')
   : length(listeners) > 1 ? fail('Declare at most one HTTP port across all regular containers.')
   : listeners[?0]
-var ports = items(owner.?value.?ports ?? {})
+var ports = filter(items(owner.?value.?ports ?? {}), entry => httpPrimary == null || entry.value.containerPort == httpPrimary.targetPort)
 var port = owner == null ? null
   : length(ports) != 1 || (ports[?0].?value.?protocol ?? 'TCP') != 'TCP'
     ? fail('ACA requires one HTTP port using TCP.')
     : ports[0].value.?containerPort ?? fail('A declared HTTP port requires containerPort.')
 var external = !empty(externalIngressContainerId) && externalIngressContainerId =~ context.resource.id
+  ? (empty(binding) ? true : fail('Delegated TCP ingress must be internal.'))
+  : false
 
 var extensions = props.?extensions ?? {}
 var daprSidecar = empty(filter(items(extensions), entry => entry.key != 'daprSidecar'))
@@ -72,6 +85,16 @@ var unsupportedSettings = filter(items(daprSidecar ?? {}), setting => !contains(
 var daprAppId = daprSidecar.?appId ?? appName
 var daprAppPort = daprSidecar.?appPort ?? port
 var reservedPorts = [3500, 50001]
+
+var tcpPorts = !empty(binding) ? flatten(map(regular, workload => map(items(workload.value.?ports ?? {}), entry =>
+  (entry.value.?protocol ?? 'TCP') == 'TCP' ? { containerName: workload.key, targetPort: entry.value.containerPort }
+    : fail('A TCP app cannot declare UDP ports.')))) : []
+var declaredTcp = union(tcpPorts, [])
+var endpoints = map(incoming, route => tcpEndpoint(route, binding, declaredTcp))
+var mappings = length(union(map(declaredTcp, p => p.targetPort), [])) != length(declaredTcp)
+  ? fail('Regular workloads cannot share a TCP target port.')
+  : tcpMappings(union(endpoints, []), daprSidecar == null ? [] : reservedPorts, httpPrimary != null)
+var tcpHosts = union(map(endpoints, endpoint => endpoint.containerName), [])
 
 // Explicitly disable Dapr on the next deployment if the app no longer declares the extension.
 var dapr = daprSidecar == null ? { enabled: false }
@@ -122,7 +145,8 @@ var rules = autoscaling == null ? []
   : replicas == 0 && kinds != ['custom']
     ? fail('Only HTTP concurrency can scale to zero. CPU and memory need at least one replica.')
     : map(metrics, metric => scaleRule(metric))
-var scale = replicas < 0 || ceiling < 1 || ceiling > 1000 || replicas > ceiling
+var scale = !empty(binding) && replicas == 0 ? fail('A TCP workload requires at least one replica.')
+  : replicas < 0 || ceiling < 1 || ceiling > 1000 || replicas > ceiling
   ? fail('ACA requires 0 <= replicas <= maxReplicas and a maximum of 1 to 1000.')
   : {
       minReplicas: replicas
@@ -408,12 +432,19 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       dapr: dapr
       registries: pullFromAcr ? [{ server: server, identity: pullIdentity }] : []
       identitySettings: contains(identities, pullIdentity) ? [{ identity: pullIdentity, lifecycle: 'None' }] : []
-      ingress: port == null ? (external ? fail('Direct external ingress requires an HTTP listener.') : null) : {
+      ingress: port != null ? {
         external: external
         allowInsecure: false
         transport: 'auto'
         targetPort: port >= 1 && port <= 65535 ? port : fail('The HTTP port must be between 1 and 65535.')
-      }
+        ...(httpPrimary != null ? { additionalPortMappings: mappings } : {})
+      } : !empty(mappings) ? {
+        transport: 'tcp'
+        external: external
+        targetPort: mappings[0].targetPort
+        exposedPort: mappings[0].exposedPort
+        additionalPortMappings: skip(mappings, 1)
+      } : external ? fail('Direct external ingress requires an HTTP listener.') : null
       secrets: length(union(secretNames, [])) == length(secretNames) && length(union(refs, [])) == length(refs)
         ? appSecrets
         : fail('Ambiguous secret names or references.')
@@ -429,12 +460,21 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
   }
 }
 
+var ingressHost = owner == null && empty(mappings) ? '' : app.properties.configuration.ingress.fqdn
+
 output result object = {
   resources: [app.id]
   values: {
     legacyRef: legacyRef
-    hosts: owner == null ? {} : {
-      '${owner.key}': app.properties.configuration.ingress.fqdn
-    }
+    hosts: toObject(union(tcpHosts, owner == null ? [] : [owner.key]), key => key, key => ingressHost)
   }
+  ...(!empty(tcpIngress) ? {
+    delegatedOutputs: map(incoming, (route, i) => {
+      id: route.id
+      revision: route.revision
+      values: {
+        listener: { hostname: ingressHost, port: endpoints[i].exposedPort, protocol: 'TCP' }
+      }
+    })
+  } : {})
 }

@@ -81,8 +81,35 @@ async function order(url, id, submit) {
   }
 }
 
+async function verifyTcp(host, active) {
+  if (!/^ca-[a-f0-9]{16}\.internal\.[a-z0-9.-]+\.azurecontainerapps\.io$/.test(host) ||
+      !['6379,9000', '6380,9000', '9000', ''].includes(active.join(','))) throw new Error('Expected private TCP fixture.');
+  for (const port of [6379, 6380, 9000]) {
+    const expected = active.includes(String(port));
+    const marker = port === 9000 ? 'queue-9000' : `cache-${port}`;
+    await new Promise((resolve, reject) => {
+      const socket = require('node:net').createConnection({ host, port: port === 9000 ? port : port + 10000 });
+      let value = '';
+      socket.setTimeout(10000, () => socket.destroy(new Error('TCP fixture timeout.')));
+      socket.setEncoding('utf8');
+      socket.on('data', chunk => {
+        value += chunk;
+        if (!expected || !marker.startsWith(value)) socket.destroy(new Error('Unexpected TCP response.'));
+      });
+      socket.once('end', () => expected && value === marker ? resolve() : reject(new Error('TCP fixture mismatch.')));
+      socket.once('error', err => {
+        if (!expected && !value && (['ECONNREFUSED', 'ECONNRESET'].includes(err.code) ||
+          (!active.length && err.code === 'ENOTFOUND'))) resolve();
+        else reject(err);
+      });
+    });
+  }
+  console.log('TCP fixture verified');
+}
+
 async function verify([mode, address, ...args]) {
   const url = new URL(address);
+  if (mode === 'tcp' && address === `tcp://${url.hostname}/`) return verifyTcp(url.hostname, args);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('Expected HTTPS');
   if (mode === 'fixture' && args.length === 3) {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(90000) });

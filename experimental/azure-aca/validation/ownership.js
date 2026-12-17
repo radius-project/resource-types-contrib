@@ -14,6 +14,8 @@ const allowed = {
   dapr: [[containers, 'dapr-frontend'], [containers, 'dapr-backend'], [stores, 'orders']],
   'aca-check': [[routes, 'check-one'], [routes, 'check-two'], [containers, 'primary'], [containers, 'peer'],
     [volumes, 'check-left'], [volumes, 'check-right'], [secrets, 'check-keys']],
+  'aca-tcp': [[routes, 'check-one'], [routes, 'check-two'], [routes, 'cache'], [routes, 'queue'],
+    [containers, 'primary'], [containers, 'peer'], [containers, 'tcp-server']],
 };
 
 function sameSet(actual, expected) {
@@ -32,15 +34,29 @@ function managed(run, resource) {
   const { base, environmentId } = run.c;
   check(run.planned.has(name) && allowed[run.app].some(([t, n]) => type === t && name === n) &&
     eq(id, `${run.prefix}/${type}/${name}`) && eq(p.application, run.appId) && eq(p.environment, run.envId) &&
-    p.provisioningState === 'Succeeded' && p.status?.outputResources?.length &&
-    p.status.outputResources.every(o => o.radiusManaged === true && typeof o.id === 'string'),
+    p.provisioningState === 'Succeeded',
   'Unexpected Radius owner, output or provisioning state.');
+  if (run.app === 'aca-tcp' && type === routes && ['cache', 'queue'].includes(name)) {
+    const targetId = `${run.prefix}/${containers}/tcp-server`;
+    const dest = p.rules?.[0]?.destinationContainer;
+    const port = dest?.containerPort;
+    const host = `ca-${suffix(run, containers, 'tcp-server')}.internal.${run.c.domain}`;
+    check(run.c.tcp && p.kind === 'TCP' && eq(p.status?.delegationTarget, targetId) &&
+      (p.status.outputResources === undefined || (Array.isArray(p.status.outputResources) && !p.status.outputResources.length)) &&
+      p.rules?.length === 1 && Array.isArray(p.rules[0].matches) && p.rules[0].matches.length === 0 &&
+      eq(dest?.resourceId, targetId) && dest.containerName === name && (name === 'cache' ? [6379, 6380].includes(port) : port === 9000) &&
+      p.listener?.protocol === 'TCP' && p.listener.hostname === host && p.listener.port === (name === 'cache' ? port + 10000 : port),
+    'Unexpected TCP delegate, owner, listener or native inventory.');
+    return { type, name, ids: [], properties: p };
+  }
+  check(p.status?.outputResources?.length && p.status.outputResources.every(o => o.radiusManaged === true && typeof o.id === 'string'),
+    'Unexpected Radius owner, output or provisioning state.');
   const ids = [...new Set(p.status.outputResources.map(o => o.id.toLowerCase()))];
   const hash = suffix(run, type, name);
   let expected;
   if (type === containers) expected = [`${base}/Microsoft.App/containerApps/ca-${hash}`];
   if (type === routes) {
-    check(run.c.routes, 'Unapproved route.');
+    check(run.c.routes && (p.kind ?? 'HTTP') === 'HTTP', 'Unapproved route.');
     expected = [`${environmentId}/httpRouteConfigs/route${hash}`];
   }
   if (type === volumes) expected = Object.values(require('./files').ids(hash));
@@ -108,8 +124,13 @@ class Run {
 
   async write(args, input) {
     check(this.created && !this.uncertain, 'Unconfirmed ownership or previous write.');
+    // resource create accepts a full ID, not --group. Never let it default to the workspace group.
+    const byId = args[0] === 'resource' && args[1] === 'create';
+    if (byId) check(this.app === 'aca-tcp' && [...this.owned.values()].some(r =>
+      r.type === args[2] && args[3] === `${this.prefix}/${r.type}/${r.name}`), 'Unconfirmed direct update target.');
     this.uncertain = true;
-    await command('rad', [...args, ...this.scope], { input, cwd: this.c.dir, json: false, timeout: 300000 });
+    const scope = byId ? ['-w', this.c.workspace] : this.scope;
+    await command('rad', [...args, ...scope], { input, cwd: this.c.dir, json: false, timeout: 300000 });
     this.uncertain = false;
   }
 
@@ -139,6 +160,11 @@ class Run {
     const resources = await rad('resource', 'list', '-g', this.group, '-e', 'demo');
     const next = resources.map(r => managed(this, r));
     check(sameSet(next.map(r => r.name), [...this.planned]), 'Unexpected or missing Radius workloads.');
+    if (this.app === 'aca-tcp' && this.planned.has('tcp-server')) {
+      const owner = next.find(r => r.name === 'tcp-server');
+      const members = next.filter(r => !r.ids.length).map(r => `${this.prefix}/${routes}/${r.name}`);
+      check(sameSet((owner.properties.status.delegatedResources ?? []).map(r => r.id), members), 'Unexpected TCP group membership.');
+    }
     this.owned = new Map(next.map(r => [r.name, r]));
     for (const r of next.filter(r => r.type === secrets)) {
       const reader = await get(`${this.c.base}/Microsoft.ManagedIdentity/userAssignedIdentities/id-${r.hash}`, '2023-01-31');
@@ -151,7 +177,7 @@ class Run {
   async inventory() {
     const expected = [...this.baseline];
     for (const r of this.owned.values()) {
-      expected.push(r.id);
+      if (r.ids.length) expected.push(r.id);
       if (r.type === secrets) expected.push(`${this.c.base}/Microsoft.ManagedIdentity/userAssignedIdentities/id-${r.hash}`);
       if (r.type === volumes) expected.push(`${this.c.environmentId}/storages/files-${r.hash}`);
     }

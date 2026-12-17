@@ -21,7 +21,7 @@ async function read(tool, args, deadline, text = false) {
   const timeout = Math.min(30000, deadline - Date.now());
   if (timeout <= 0) throw new Error('Observation deadline exceeded.');
   try {
-    const { stdout } = await execute(tool, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
+    const { stdout } = await execute(tool, args, { env: process.env, timeout, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
     return text ? stdout : JSON.parse(stdout);
   } catch (error) {
     const reason = error.killed ? 'timeout' : error instanceof SyntaxError ? 'invalid JSON' : `exit ${error.code}`;

@@ -13,6 +13,10 @@ on:
         description: Allow temporary public routes to the synthetic status fixtures only
         type: boolean
         default: false
+      native_tcp:
+        description: Run the internal TCP fixture instead of the released-runtime scenarios
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -63,6 +67,7 @@ jobs:
           RECIPE_PLATFORM_FILTER: ${{ inputs.platform }}
           ACA_CONFIG: ${{ vars.ACA_CONFIG }}
           ACA_FIXTURE_ROUTES: ${{ inputs.fixture_routes }}
+          ACA_FIXTURE_TCP: ${{ inputs.native_tcp }}
           ACA_EVIDENCE: ${{ runner.temp }}/aca-evidence.jsonl
         run: node experimental/azure-aca/validation/live.js --live
 

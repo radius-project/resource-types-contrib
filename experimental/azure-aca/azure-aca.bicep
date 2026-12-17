@@ -1,4 +1,5 @@
 import { componentName } from './modules/dapr.bicep'
+import { TcpBinding, validTcpBinding } from './modules/ingress.bicep'
 extension radius
 
 @description('OCI registry and repository prefix for the published modules. Omit br: and the trailing slash.')
@@ -18,6 +19,9 @@ param allowHttpRoutes bool = false
 
 @description('Full Radius container ID to expose directly. Use only for a standalone workload without routes.')
 param externalIngressContainerId string = ''
+
+@description('Opt-in internal TCP targets and port remaps. Requires a Radius runtime with conditional delegation.')
+param tcpIngress TcpBinding[] = []
 
 @description('Optional ACR login server for workload images, without a scheme or repository path.')
 param acrLoginServer string = ''
@@ -106,8 +110,16 @@ var components = concat(
 var names = map(components, entry => componentName(entry, acaEnvironmentId))
 var blobIds = map(daprBlobBindings, entry => toLower(entry.bindingId))
 var literalNames = !empty(filter(components, entry => entry.?componentName != null))
-var packName = literalNames && (reservedDaprEnvironmentId !~ acaEnvironmentId || empty(acaEnvironmentId) || allowHttpRoutes || !empty(externalIngressContainerId))
+var tcpTargetIds = map(tcpIngress, binding => toLower(binding.containerId))
+// Keep the released registration shape when TCP is off. The opt-in fields require the matching Core build.
+var containerDelegation object = empty(tcpIngress) ? {} : { acceptsDelegationFrom: ['Radius.Compute/routes'] }
+var routeDelegation object = empty(tcpIngress) ? {} : {
+  delegateWhen: { property: 'kind', equals: 'TCP', delegatesTo: 'Radius.Compute/containers' }
+}
+var packName = literalNames && (reservedDaprEnvironmentId !~ acaEnvironmentId || empty(acaEnvironmentId) || allowHttpRoutes || !empty(externalIngressContainerId) || !empty(tcpIngress))
   ? fail('Explicit Dapr names require a reserved private ACA environment without routes or external ingress.')
+  : length(union(tcpTargetIds, [])) != length(tcpTargetIds) || contains(tcpTargetIds, toLower(externalIngressContainerId)) || !empty(filter(tcpIngress, binding => !validTcpBinding(binding)))
+    ? fail('TCP targets must be distinct, internal and scoped by full Radius IDs. Use unique non-reserved ports separate from the HTTP primary.')
   : length(union(names, [])) != length(names) || length(union(blobIds, [])) != length(blobIds)
     ? fail('Dapr component names and Blob binding IDs must be distinct.')
     : 'azure-aca'
@@ -119,9 +131,11 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
       'Radius.Compute/containers': {
         kind: 'bicep'
         source: '${recipeRepository}/containers:${recipeTag}'
+        ...containerDelegation
         parameters: {
           acaEnvironmentId: acaEnvironmentId
           acaLocation: acaLocation
+          ...(!empty(tcpIngress) ? { tcpIngress: tcpIngress } : {})
           ...(daprStore != null ? { daprStore: daprStore } : {})
           ...(daprStateStore != null ? { daprStateStore: daprStateStore } : {})
           ...(daprConfigurationStore != null ? { daprConfigurationStore: daprConfigurationStore } : {})
@@ -139,9 +153,11 @@ resource pack 'Radius.Core/recipePacks@2025-08-01-preview' = {
       'Radius.Compute/routes': {
         kind: 'bicep'
         source: '${recipeRepository}/routes:${recipeTag}'
+        ...routeDelegation
         parameters: {
           acaEnvironmentId: acaEnvironmentId
           allowHttpRoutes: allowHttpRoutes
+          ...(!empty(tcpIngress) ? { tcpIngress: tcpIngress } : {})
         }
       }
       'Radius.Security/secrets': {

@@ -52,13 +52,15 @@ async function prepare(c) {
   }
   const pack = fs.readFileSync(path.join(appRoot, 'azure-aca.bicep'), 'utf8');
   fs.cpSync(path.join(appRoot, 'modules/dapr.bicep'), path.join(dir, 'modules/dapr.bicep'));
+  fs.cpSync(path.join(appRoot, 'modules/ingress.bicep'), path.join(dir, 'modules/ingress.bicep'));
   fs.writeFileSync(path.join(dir, 'azure-aca.bicep'), bootstrap(pack, c.digests));
   fs.chmodSync(process.env.ACA_PROBE, 0o700);
   await command('rad', ['bicep', 'publish-extension', '-f', path.resolve(appRoot, '../../Dapr/stateStores/stateStores.yaml'),
     '--target', path.join(dir, 'stateStores.tgz')], { json: false, cwd: dir });
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
     experimentalFeaturesEnabled: { ociEnabled: true },
-    extensions: { radius: 'br:ghcr.io/radius-project/bicep-types-radius:0.63', stateStores: './stateStores.tgz' },
+    extensions: { radius: c.tcp ? `br:ghcr.io/radius-project/bicep-types-radius@${c.delegation.extensionDigest}` :
+      'br:ghcr.io/radius-project/bicep-types-radius:0.63', stateStores: './stateStores.tgz' },
   }));
   const sample = fs.readFileSync(path.join(dir, 'samples/radius-dapr.bicep'), 'utf8');
   const revised = sample.replace('env: { DAPR_HTTP_PORT:', `env: { CHECK_REVISION: { value: '${c.order}' }, DAPR_HTTP_PORT:`);
@@ -70,10 +72,18 @@ async function register(run) {
   const { c, prefix, appId, envId } = run;
   const parametersForPack = {
     recipeRepository: c.repository, recipeTag: c.tag, acaEnvironmentId: c.environmentId,
-    acaLocation: c.region, allowHttpRoutes: run.app === 'aca-check' && c.routes,
+    acaLocation: c.region, allowHttpRoutes: ['aca-check', 'aca-tcp'].includes(run.app) && c.routes,
     validationSubscription: process.env.SUBSCRIPTION, validationGroup: c.group, validationSettings: c.bicepSettingsId,
   };
-  if (run.app === 'aca-check') Object.assign(parametersForPack, { acrLoginServer: c.registry, acrPullIdentityId: c.pullId });
+  if (['aca-check', 'aca-tcp'].includes(run.app)) Object.assign(parametersForPack, { acrLoginServer: c.registry, acrPullIdentityId: c.pullId });
+  if (run.app === 'aca-tcp') parametersForPack.tcpIngress = [{
+    environmentId: envId, applicationId: appId, containerId: `${prefix}/${containers}/tcp-server`,
+    ports: [
+      { containerName: 'cache', targetPort: 6379, exposedPort: 16379 },
+      { containerName: 'cache', targetPort: 6380, exposedPort: 16380 },
+      { containerName: 'queue', targetPort: 9000 },
+    ],
+  }];
   if (run.app === 'dapr') parametersForPack.daprStateStore = {
     environmentId: envId, applicationId: appId, storeId: `${prefix}/Radius.Dapr/stateStores/orders`,
     consumers: { 'dapr-backend': `${prefix}/${containers}/dapr-backend` }, redisName: c.redis, identityName: c.stateIdentity,
@@ -96,6 +106,13 @@ async function register(run) {
     eq(recipes[routes].parameters.acaEnvironmentId, c.environmentId) &&
     !recipes[containers].parameters.externalIngressContainerId &&
     recipes[routes].parameters.allowHttpRoutes === parametersForPack.allowHttpRoutes, 'Wrong pack or exposure policy.');
+  if (run.app === 'aca-tcp') {
+    const condition = recipes[routes].delegateWhen;
+    check(c.tcp && condition?.property === 'kind' && condition.equals === 'TCP' && condition.delegatesTo === containers &&
+      sameSet(recipes[containers].acceptsDelegationFrom ?? [], [routes]) &&
+      [containers, routes].every(type => require('node:util').isDeepStrictEqual(recipes[type].parameters.tcpIngress, parametersForPack.tcpIngress)),
+    'Radius did not preserve conditional delegation and operator policy.');
+  }
 }
 
 async function deploy(run, file, names, values = {}) {
@@ -195,6 +212,85 @@ async function inspectRoute(run, name, pathPrefix, peer = false) {
       { json: false, cwd: run.c.dir, timeout: 95000 });
   }
   record('fixture route verified', { name, pathPrefix, peer });
+}
+
+async function tcpLifecycle(run) {
+  const { c } = run;
+  const names = ['tcp-server', 'cache', 'queue', 'primary', 'peer'];
+  if (c.routes) names.push('check-one', 'check-two');
+  else record('fixture routes skipped', { reason: 'not opted in' });
+  const deployAll = () => deploy(run, 'validation/tcp', names, { image: c.imageA, allowHttpRoutes: c.routes });
+  await deployAll();
+  const id = run.owned.get('tcp-server').id;
+  const host = `${id.split('/').pop()}.internal.${c.domain}`;
+  let revision = (await get(id)).properties.latestRevisionName;
+  let image = c.imageA;
+  let secondPath = '/';
+  const consumer = await get(run.owned.get('primary').id);
+  const peer = await get(run.owned.get('peer').id);
+  const env = consumer.properties.template.containers.find(item => item.name === 'web').env;
+  check(env.some(e => e.name === 'CACHE_HOST' && e.value === host) && env.some(e => e.name === 'CACHE_PORT' && e.value === '16379'),
+    'The consumer did not receive the computed TCP listener.');
+  const inspect = async (ports, expectedImage = image) => {
+    const owner = run.owned.get('tcp-server');
+    check(eq(owner.id, id) && sameSet(Object.keys(owner.properties.hosts), ports.map(p => p === 9000 ? 'queue' : 'cache')) &&
+      Object.values(owner.properties.hosts).every(v => v === host), 'TCP owner or hosts changed.');
+    await wait('ready private TCP workload', async () => {
+      const result = await get(id);
+      const p = result.properties;
+      check(eq(result.id, id) && eq(p.environmentId ?? p.managedEnvironmentId, c.environmentId) &&
+        p.template.containers.length === 2 && p.template.containers.every(v => v.image === expectedImage),
+      'Unexpected TCP owner, environment or image.');
+      if (!p.latestRevisionName || p.provisioningState !== 'Succeeded' || p.latestReadyRevisionName !== p.latestRevisionName) return false;
+      check((image === expectedImage) === (revision === p.latestRevisionName), 'Unexpected TCP revision transition.');
+      revision = p.latestRevisionName;
+      image = expectedImage;
+      return true;
+    });
+    for (const sibling of [peer, consumer]) {
+      const p = (await get(sibling.id)).properties;
+      check(p.latestRevisionName === sibling.properties.latestRevisionName && p.latestReadyRevisionName === p.latestRevisionName,
+        'A TCP-only change affected an HTTP peer.');
+    }
+    await runProbe(c, id.split('/').pop(), revision, 'tcp', ports.map(String));
+    if (c.routes) {
+      await inspectRoute(run, 'check-one', '/', true);
+      await inspectRoute(run, 'check-two', secondPath);
+    }
+  };
+  const replace = async (name, inputs) => {
+    const { type } = run.owned.get(name);
+    await run.write(['resource', 'create', type, `${run.prefix}/${type}/${name}`, '-f', '/dev/stdin'],
+      JSON.stringify({ properties: { application: run.appId, environment: run.envId, ...inputs } }));
+    await run.capture();
+    check(await run.inventory(), 'A direct update changed the managed inventory.');
+  };
+  await inspect([6379, 9000]);
+  await deployAll();
+  await inspect([6379, 9000]);
+  const workloads = structuredClone(run.owned.get('tcp-server').properties.containers);
+  check(sameSet(Object.keys(workloads), ['cache', 'queue']), 'Unexpected TCP workload names.');
+  for (const item of Object.values(workloads)) item.image = c.imageB;
+  await replace('tcp-server', { replicas: 1, containers: workloads });
+  await inspect([6379, 9000], c.imageB);
+  await deploy(run, 'validation/tcp-route', ['cache'], { cachePort: 6380 });
+  await inspect([6380, 9000]);
+  if (c.routes) {
+    secondPath = '/alternate';
+    await replace('check-two', { rules: [{ matches: [{ httpPath: secondPath }], destinationContainer: {
+      resourceId: `${run.prefix}/${containers}/primary`, containerName: 'web', containerPort: 8080,
+    } }] });
+    await inspect([6380, 9000]);
+  }
+  await run.remove('cache');
+  await run.capture();
+  await inspect([9000]);
+  await run.remove('queue');
+  await run.capture();
+  await inspect([]);
+  secondPath = '/';
+  await deployAll();
+  await inspect([6379, 9000], c.imageA);
 }
 
 async function lifecycle(run) {
@@ -391,15 +487,16 @@ async function main() {
   Object.assign(process.env, { WORKSPACE: c.workspace, AZURE_RG: c.group, ACA_ENV: c.environment,
     SUBSCRIPTION: process.env.AZURE_SUBSCRIPTION_ID, ACA_PROBE: path.join(c.dir, 'validation/private-probe.js') });
   try {
-    record('manual run', { commit: process.env.GITHUB_SHA, routes: c.routes });
+    record('manual run', { commit: process.env.GITHUB_SHA, routes: c.routes, tcp: c.tcp });
     await preflight(c);
     await caller(c);
     process.env.ACA_DOMAIN = c.domain;
     await prepare(c);
-    for (const app of ['voting', 'dapr', 'aca-check']) {
+    for (const app of c.tcp ? ['aca-tcp'] : ['voting', 'dapr', 'aca-check']) {
       await scenario(new Run(c, app), async run => {
         await register(run);
-        if (app === 'aca-check') await lifecycle(run);
+        if (app === 'aca-tcp') await tcpLifecycle(run);
+        else if (app === 'aca-check') await lifecycle(run);
         else await samples(run);
       });
     }

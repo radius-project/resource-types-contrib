@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { randomUUID } = require('node:crypto');
-const { Run, containers, managed, suffix } = require('./ownership');
+const { Run, containers, routes, managed, suffix } = require('./ownership');
 const { capacity, command, config, requireActions, target } = require('./platform');
 const { runProbe } = require('./private-probe');
 const { bootstrap, scenario, register, samples } = require('./live');
@@ -102,6 +102,80 @@ test('a wrong signed-in identity fails before any Radius access', async t => {
   await assert.rejects(target(f.run.c), /caller/);
   f.done();
   assert.equal(f.lines('calls').length, 1);
+});
+
+test('TCP requires approved build pins, the expected logical owner and no route-owned Azure resource', t => {
+  assert.throws(() => config({ ...env, ACA_FIXTURE_TCP: 'true' }), /approved Radius build/);
+  const delegation = { commit: 'a'.repeat(40), dynamicRpDigest: hash(1), extensionDigest: hash(2),
+    applicationsRpDigest: hash(3), ucpDigest: hash(4), engineDigest: hash(5) };
+  assert.throws(() => config({ ...env, ACA_FIXTURE_TCP: 'true',
+    ACA_CONFIG: JSON.stringify({ ...settings, delegation: { ...delegation, engineDigest: 'latest' } }) }), /approved Radius build/);
+  const c = config({ ...env, ACA_FIXTURE_TCP: 'true', ACA_CONFIG: JSON.stringify({ ...settings, delegation }) });
+  assert.equal(c.tcp, true);
+  assert.equal(c.routes, false);
+  const { run } = fixture(t, 'aca-tcp');
+  run.c.tcp = true;
+  run.planned.add('cache');
+  const targetId = `${run.prefix}/${containers}/tcp-server`;
+  const hostname = `ca-${suffix(run, containers, 'tcp-server')}.internal.${run.c.domain}`;
+  const route = { id: `${run.prefix}/${routes}/cache`, type: routes, name: 'cache', properties: {
+    application: run.appId, environment: run.envId, provisioningState: 'Succeeded', kind: 'TCP',
+    rules: [{ matches: [], destinationContainer: { resourceId: targetId, containerName: 'cache', containerPort: 6379 } }],
+    status: { delegationTarget: targetId }, listener: { hostname, port: 16379, protocol: 'TCP' },
+  } };
+  assert.deepEqual(managed(run, route).ids, []);
+  for (const mutate of [
+    p => { p.listener.port = 6379; },
+    p => { p.listener.hostname = 'wrong'; },
+    p => { p.status.delegationTarget += '-other'; },
+    p => { p.status.outputResources = [{ radiusManaged: true, id: run.c.environmentId }]; },
+    p => { p.rules[0].matches = [{ httpPath: '/' }]; },
+  ]) {
+    const invalid = structuredClone(route);
+    mutate(invalid.properties);
+    assert.throws(() => managed(run, invalid), /TCP delegate/);
+  }
+});
+
+test('direct TCP updates require the full ID from this run and never use a workspace default group', async t => {
+  const f = fixture(t, 'aca-tcp');
+  const { run } = f;
+  run.created = true;
+  run.owned.set('tcp-server', { type: containers, name: 'tcp-server' });
+  const id = `${run.prefix}/${containers}/tcp-server`;
+  const update = target => run.write(['resource', 'create', containers, target, '-f', '/dev/stdin'], '{}');
+  await assert.rejects(update('tcp-server'), /direct update target/);
+  await assert.rejects(update(id.replace(run.group, 'other')), /direct update target/);
+  f.queue([`rad resource create ${containers} ${id}`, 'updated']);
+  await update(id);
+  assert.deepEqual(f.lines('calls'), [['rad', 'resource', 'create', containers, id, '-f', '/dev/stdin', '-w', settings.workspace]]);
+  f.done();
+});
+
+test('the TCP probe rejects external additional mappings and verifies the exact private job arguments', async t => {
+  const f = fixture(t, 'aca-tcp');
+  const { c } = f.run;
+  c.tcp = true;
+  const app = 'ca-0123456789abcdef';
+  const revision = `${app}--one`;
+  const host = `${app}.internal.${c.domain}`;
+  const extra = { external: true, targetPort: 9000, exposedPort: 9000 };
+  const resource = { id: `${c.base}/Microsoft.App/containerApps/${app}`, properties: {
+    environmentId: c.environmentId, latestRevisionName: revision, latestReadyRevisionName: revision,
+    configuration: { ingress: { external: false, fqdn: host, transport: 'tcp', targetPort: 6379, exposedPort: 16379,
+      additionalPortMappings: [extra] } },
+  } };
+  const inspect = () => runProbe(c, app, revision, 'tcp', ['6379', '9000']);
+  f.queue(read(job(c)), f.empty, read(resource));
+  await assert.rejects(inspect, /TCP mapping/);
+  f.done();
+  extra.external = false;
+  const container = { command: ['node'], image: c.probeImage, args: ['/opt/check/validation/verify.js', 'tcp', `tcp://${host}/`, '6379', '9000'] };
+  f.queue(read(job(c)), f.empty, read(resource), ['az rest --method post', { name: 'probe-tcp' }],
+    read({ name: 'probe-tcp', properties: { status: 'Succeeded', template: { containers: [container] } } }));
+  await inspect();
+  f.done();
+  assert.equal(f.lines('calls').filter(args => args.includes('post')).length, 1);
 });
 
 test('a failed lookup, existing group or failed create never arms cleanup', async t => {

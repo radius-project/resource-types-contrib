@@ -172,6 +172,7 @@ types:
                     properties:
                       resourceId:
                         type: string
+                        x-radius-resource-reference: Radius.Compute/containers
                         description: (Required) The Radius Container resource ID.
                       containerName:
                         type: string

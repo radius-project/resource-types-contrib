@@ -13,7 +13,7 @@ This prototype implements part of [radius-project/radius#13377](https://github.c
 ## Scope
 
 - [Containers](modules/containers.bicep): Each `Radius.Compute/containers` resource owns one Container App with one or more regular Linux containers. You can add init containers, one HTTP listener, and ACA-managed Dapr. Use a fixed replica count or autoscaling. The recipe does not support resource limits, a working directory, or platform options.
-- [Routes](modules/routes.bicep): Each `Radius.Compute/routes` resource owns only one child resource, `Microsoft.App/managedEnvironments/httpRouteConfigs`. It listens for HTTPS on port 443. Different rules can target different Container Apps.
+- [Routes](modules/routes.bicep): Each HTTP route owns one `Microsoft.App/managedEnvironments/httpRouteConfigs` child that listens for HTTPS on port 443. Different rules can target different Container Apps. [Internal TCP](#internal-tcp-delegation) is an opt-in experiment that requires an unreleased Radius build.
 - [Secrets](modules/secrets.bicep): Each generic Radius secret has its own vault and one or more nonempty string keys. Its user-assigned identity has the **Key Vault Secrets User** role for the whole vault, not individual keys. ACA resolves URLs without a version. The recipe does not support base64, secret volumes, or registry credentials.
 - [Persistent volumes](modules/persistentvolumes.bicep): Each volume requires a positive `sizeInGib` and gets one `ReadWriteMany` SMB share. A container can mount multiple shares. The recipe passes the storage account key directly to the environment storage binding. Use a trusted test environment because other workloads in it can reference that binding.
 
@@ -156,13 +156,42 @@ All apps are internal by default. [ACA environment routes can expose internal ap
 
 None of the samples uses direct external ingress. For a standalone workload, you can expose one container directly by setting `externalIngressContainerId` to its full Radius container ID. Do not combine it with `allowHttpRoutes`.
 
-Deploy the target containers before their routes. A route destination is not a Radius connection. The recipe looks up the existing Radius container in the route's group and checks the full ID, application, environment, container name, and port. It verifies the managed environment's internal domain before reading the ACA app name from `properties.hosts[containerName]`. It does not derive the target from a hash of the route ID or rename existing Container Apps.
+Deploy the target containers before their HTTP routes. A route destination is not a Radius connection. The recipe looks up the existing Radius container in the route's group and checks the full ID, application, environment, container name, and port. It verifies the managed environment's internal domain before reading the ACA app name from `properties.hosts[containerName]`. It does not derive the target from a hash of the route ID or rename existing Container Apps.
 
-Multiple routes can target the same app. Each route owns only its `httpRouteConfigs` child. The container recipe owns only the app, not its routes or connected resources. As long as `context.azure.resourceNameHash` stays the same, changing an image or a route rule leaves the corresponding Azure resource ID unchanged.
+Multiple HTTP routes can target the same app. Each owns only its `httpRouteConfigs` child. The container recipe owns only the app, not its HTTP routes or connected resources. As long as `context.azure.resourceNameHash` stays the same, changing an image or a route rule leaves the corresponding Azure resource ID unchanged.
 
-The recipe supports only HTTP rules with path matches. The default `kind` is HTTP, and the default `httpPath` is `/`. More specific paths take priority. Ties follow the order in which you declare the rules. For example, `/shop` matches `/shop` and `/shop/items`, but not `/shopping`. Paths are case-sensitive, and ACA forwards them unchanged.
+The HTTP recipe supports path matches. The default `kind` is HTTP, and the default `httpPath` is `/`. More specific paths take priority. Ties follow the order in which you declare the rules. For example, `/shop` matches `/shop` and `/shop/items`, but not `/shopping`. Paths are case-sensitive, and ACA forwards them unchanged.
 
 Paths must be absolute and literal. The recipe rejects custom hostnames, non-HTTP kinds, empty rules or match lists, and filters based on methods, headers, or query parameters.
+
+### Internal TCP delegation
+
+Leave `tcpIngress` empty on released Radius. To test TCP, use a fresh group with a matching CLI, Core and Dynamic RP, UCP, and generated Bicep types from [radius-project/radius#13772](https://github.com/radius-project/radius/pull/13772). Register the [route schema](../../Compute/routes/routes.yaml) with the typed destination from [#508](https://github.com/radius-project/resource-types-contrib/pull/508). Verify that the saved pack contains both `delegateWhen` and `acceptsDelegationFrom` before deploying workloads. The draft rejects delegation under enforced component authorization because one operation cannot authorize changes to several resources. Do not disable authorization to run this experiment.
+
+One pack registers `Radius.Compute/routes` once. Only `kind: 'TCP'` selects the destination's container recipe. HTTP and omitted kinds still use the independent HTTP recipe. Do not attach the TCP-only pack from [#509](https://github.com/radius-project/resource-types-contrib/pull/509) alongside this pack.
+
+The operator supplies the full Radius IDs and allowed ports. This example matches the [TCP fixture](validation/tcp.bicep) in a group named `test`. Replace the group in all three IDs for your run.
+
+```bicep
+param tcpIngress = [{
+  environmentId: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/demo'
+  applicationId: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/applications/aca-tcp'
+  containerId: '/planes/radius/local/resourceGroups/test/providers/Radius.Compute/containers/tcp-server'
+  ports: [
+    { containerName: 'cache', targetPort: 6379, exposedPort: 16379 }
+    { containerName: 'cache', targetPort: 6380, exposedPort: 16380 }
+    { containerName: 'queue', targetPort: 9000 }
+  ]
+}]
+```
+
+A policy entry allows a port but does not open it. Each TCP route needs `matches: []`, no hostnames, and the same regular workload and declared TCP port in every rule. Use a separate route for each endpoint. Radius sends the container recipe all active contributions, including an explicit empty list after the last removal. It rejects unsupported rules instead of applying a subset. The app is the only Azure resource the container recipe writes. Each route returns a `listener` with the app's internal FQDN, the exposed port and protocol `TCP`, but owns no Azure resources.
+
+The exposed port defaults to the target port. Use unique target and exposed ports from 1 to 65535. Do not use 36985, expose 80 or 443, or use 3500 or 50001 with Dapr. Keep at least one replica. The lowest active target port becomes the primary TCP listener. ACA allows [five additional TCP ports](https://learn.microsoft.com/azure/container-apps/ingress-overview#additional-tcp-ports). Routes to the same endpoint share one mapping. Removing the last route leaves the app headless. Keep the policy in place so a single remaining workload port is not mistaken for HTTP.
+
+For an app serving both protocols, add `httpPrimary: { containerName: 'web', targetPort: 8080 }` to its binding and declare that HTTP workload and port. The primary stays private HTTP, with up to five other TCP mappings. An HTTP route may target only that primary. Removing all TCP routes leaves HTTP intact. External TCP, UDP and TLS routes are not supported.
+
+Read `route.properties.listener.hostname` and `.port` in consumers. Redeploy consumers that copied a changed endpoint. A [route-only deployment](validation/tcp-route.bicep) must reference the existing container. Delete and recreate a route to move it to a different owner or change between HTTP and TCP. Remove delegates before deleting the owner or downgrading the runtime. Internal ingress limits traffic to the ACA environment, not to the Radius application.
 
 ## Offline validation
 
@@ -179,6 +208,8 @@ make test-azure-aca
 Installation downloads public tools from GitHub. If you already have `rad` 0.63.0 but not its Bicep compiler, run `rad bicep download` to install Bicep 0.46.1. The first build restores the public `ghcr.io/radius-project/bicep-types-radius:0.63` extension if it is missing. To rerun without network access, keep the tools and Bicep cache in the same home directory and run only `make test-azure-aca`.
 
 The [test suite](test.js) packages local extensions for the Dapr state store, secret store, broker and experimental Blob binding. It compiles all three samples, the shared route, the pack, the recipes and the [validation fixtures](#live-validation). It checks recipe contracts, computed outputs, CLI parameters and invalid configurations. Snapshots cover repeated runs, image-only and route-only updates, independent owners, listener changes and recovery. Probe tests use local substitutes. Nothing is published or deployed, and no workload images are pulled.
+
+Use `ACA_RADIUS_EXTENSION=/path/to/radius.tgz make test-azure-aca` to repeat the checks with a local extension built from the delegation branch. The default check uses released types. A successful template snapshot does not prove that a released server understands delegation.
 
 The [PR workflow](../../.github/workflows/validate-azure-aca.yaml) runs this target on pull requests to `main` that change the ACA prototype, the Dapr schemas it uses, or the validation setup. It does not run live Azure checks. The target includes [offline tests of the manual runner](validation/live.test.js) with stub CLIs. To run just those tests on Linux, use `node --test experimental/azure-aca/validation/live.test.js`.
 
@@ -452,10 +483,13 @@ Set `ACA_CONFIG` to one JSON object in the protected environment. These are nons
 | `repository`, `tag`, `digests` | Trusted OCI host and repository prefix without `br:`, release tag, and an object mapping `containers`, `routes`, `secrets`, `persistentvolumes` and `statestores` to approved `sha256:` manifest digests. The runner verifies the tag with ORAS and pins each digest in a temporary copy of the pack. Do not use `edge` or `latest`. |
 | `imageA`, `imageB`, `job`, `probeImage` | Two distinct digest-pinned Linux Node.js 24 images from the same ACR repository, the Job name and its full digest-pinned ACR image. |
 | `platformIds`, `allowFixtureRoutes` | Optional array of additional approved platform resource IDs in the group and a boolean permitting the separate fixture route opt-in. Both default to no additional access. |
+| `delegation` | Required only for `native_tcp`. Supply the full CLI build `commit` and approved `sha256:` values for `applicationsRpDigest`, `dynamicRpDigest`, `ucpDigest`, `engineDigest` and `extensionDigest`. The runner also needs read access to the `applications-rp`, `ucp` and `bicep-de` deployments. |
 
 ### Run and review
 
 After the workflow is on the default branch, choose **Actions → Test Azure ACA → Run workflow** on protected `main` and enter `azure-aca` for `platform`. Keep `fixture_routes` off unless the operator explicitly approves temporary public status endpoints. Both the input and `allowFixtureRoutes` must be true. Skipped routes are recorded as skipped. Neither sample gets a public route.
+
+Choose `native_tcp` only on the matching experimental installation, instead of the released-runtime scenarios. The runner checks the build pins and destination annotation, then deploys two TCP routes to one owner through `rad deploy`. It checks the consumer, repeats the deployment, changes the owner image, moves one route, removes both routes in order and recreates them. The private job checks reply bytes on active ports and rejects unexpected traffic on removed ports. With separate HTTP approval, the runner also checks two HTTP children, `/peer` path boundaries and a route-only edit. Verify one initial owner invocation and one corresponding Azure write in the provider and deployment records. An unchanged revision alone does not prove the write count.
 
 The [runner](validation/live.js) uses separate random Radius groups for Voting, Dapr and the fixtures, one at a time. Each group must be absent before creation. It deploys `demo` and its pack together with an explicit reference to that pack. This avoids creating or updating the shared default pack. The runner verifies the private vote transition and reads the same order in a fresh browser after the first backend revision drains. As in the manual sample, the synthetic order remains in Redis. The runner never flushes Redis.
 
@@ -735,7 +769,7 @@ The prototype is ready for design review, not production approval. The evidence 
 | `Radius.Compute/containers` | `containers`, `image`, `command`, `args`, `env`, one TCP `containerPort` for HTTP, private `hosts`, `initContainer`, `volumeMounts` | Live: co-located Voting services, ordered init, image updates and headless transitions. The current Voting results digest was tested on Podman only. No independent scaling within an app. |
 | Container resources and health | `resources.requests.cpu`, `memoryInMib`, `replicas`, `autoScaling.maxReplicas`, HTTP, CPU and memory metrics, `livenessProbe` and `readinessProbe` | Live: cold start, utilization scaling, HTTP probe failures, restarts and recovery. Offline: allocation boundaries, TCP probe mapping and invalid inputs. No exec probes, resource limits or arbitrary KEDA rules. |
 | Container identity and connections | Private ACR pulls, `connections`, `disableDefaultEnvVars`, `secretKeyRef`, `extensions.daprSidecar.appId` and `appPort` | Live: private pulls, missing-tag recovery, scoped Redis access and service invocation. Offline: collision and invalid binding checks. Identity is shared within an app. |
-| `Radius.Compute/routes` | HTTP `rules`, literal `httpPath`, `destinationContainer`, `listener.hostname` and port | Live: two independent route owners, image-only changes, multi-target path boundaries, deletion and recreation. No native TCP, custom hosts, certificates or header matching. |
+| `Radius.Compute/routes` | HTTP `rules`, literal `httpPath`, `destinationContainer`, `listener.hostname` and port | Live: two independent HTTP route owners, image-only changes, multi-target path boundaries, deletion and recreation. Offline only: delegated internal TCP and mixed ingress. No custom hosts, certificates or header matching. |
 | `Radius.Security/secrets` | Generic `data` keys, versionless Key Vault references and a vault-scoped reader | Live: two-key refresh by replica replacement without a new revision. No refresh deadline guarantee or in-place key removal. |
 | `Radius.Compute/persistentVolumes` | `sizeInGib`, `ReadWriteMany`, SMB bindings | Live: distinct markers persisted on two shares. Historical overlapping deletion reconciled without an orphan. Deletion order is not guaranteed by the recipe. |
 | `Radius.Dapr/stateStores` | Scoped `state.redis`, managed identity, encrypted single endpoint | Live: a fresh browser read the order after a backend revision change. Certificate enforcement remains open for both Redis components. |
@@ -753,6 +787,6 @@ Maintainers should decide whether to accept these ownership boundaries, the supp
 - **P1: Remaining validation.** Confirm managed Redis certificate enforcement with Microsoft. Capture a clean live [competing updates check and separate serial control](#1c45-competing-updates-to-one-resource). See [the findings](ROADMAP.md#2-phase-1c45-remaining-validation-findings).
 - **P2: Repeatable automation.** Verify the offline workflow on GitHub and the manual workflow on a dedicated test platform. Review cleanup evidence and recovery after interruption. Align resource relationships with the [resource-reference proposal](https://github.com/radius-project/resource-types-contrib/pull/508) once the schema is available.
 - **P2: Portability.** Run the same application definitions on Kubernetes and ACA with platform-specific packs. Compare connection variables, secret handling, state behavior, and cleanup. Document differences rather than promising identical networking or storage. This needs equivalent test infrastructure and agreed pass criteria on both platforms.
-- **P3: Networking.** [Native TCP and port remapping](https://github.com/radius-project/resource-types-contrib/pull/509) would let services such as Redis run separately. Wait for the [delegation design](https://github.com/radius-project/radius/pull/13481) and [Radius runtime and planner](https://github.com/radius-project/radius/pull/13772) to support dispatch alongside independently owned HTTP routes. Evaluate additional Layer 7 filters where ACA supports them. Custom hosts and certificates need clear ownership for DNS verification, renewal, and removal before a route can safely use them.
+- **P3: Networking.** Verify [internal TCP delegation](#internal-tcp-delegation) on Azure alongside independently owned HTTP routes. The [delegation design](https://github.com/radius-project/radius/pull/13481) and [Radius runtime and planner](https://github.com/radius-project/radius/pull/13772) are not released. Evaluate additional Layer 7 filters where ACA supports them. Custom hosts and certificates need clear ownership for DNS verification, renewal, and removal before a route can safely use them.
 - **P3: Additional capabilities.** Terraform parity needs stable resource and ownership contracts. Dapr actors, other bindings and workflows need managed runtime support and recovery tests. Run [Picture Analysis](#picture-analysis) privately once approved images, service access and a known-positive fixture are available.
 - **P4: Production release.** Require reproducible sample runs, verified recovery and cleanup, and owners for unresolved gaps before recommending production use. Agree on versioning and publication for the [production ACA pack](https://github.com/radius-project/radius/issues/13015). Automatic publication still excludes this prototype.

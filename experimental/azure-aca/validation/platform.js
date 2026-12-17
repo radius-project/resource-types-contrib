@@ -23,6 +23,11 @@ function config(env) {
     ['true', 'false'].includes(env.ACA_FIXTURE_ROUTES), 'Expected a trusted manual azure-aca run.');
   const c = JSON.parse(env.ACA_CONFIG);
   const routes = env.ACA_FIXTURE_ROUTES === 'true';
+  const tcp = env.ACA_FIXTURE_TCP === 'true';
+  check(env.ACA_FIXTURE_TCP === undefined || ['true', 'false'].includes(env.ACA_FIXTURE_TCP), 'Invalid TCP fixture selection.');
+  check(!tcp || (/^[0-9a-f]{40}$/.test(c.delegation?.commit) &&
+    ['dynamicRpDigest', 'applicationsRpDigest', 'ucpDigest', 'engineDigest', 'extensionDigest'].every(key => digest.test(c.delegation[key]))),
+  'TCP requires an approved Radius build, control plane, engine and extension.');
   check(!routes || c.allowFixtureRoutes === true, 'Fixture routes require separate environment approval.');
   check([env.AZURE_CLIENT_ID, env.AZURE_SUBSCRIPTION_ID, env.AZURE_TENANT_ID, c.namespaceUid, c.provisionerClientId,
     c.provisionerObjectId, c.stateClientId, c.pullClientId].every(x => uuid.test(x)) &&
@@ -43,7 +48,7 @@ function config(env) {
   const rg = `${subscription}/resourceGroups/${c.group}`;
   const base = `${rg}/providers`;
   const environment = `${base}/Microsoft.App/managedEnvironments/${c.environment}`;
-  return { ...c, routes, subscription, rg, base, registry, environmentId: environment,
+  return { ...c, routes, tcp, subscription, rg, base, registry, environmentId: environment,
     jobId: `${base}/Microsoft.App/jobs/${c.job}`,
     redisId: `${base}/Microsoft.Cache/redisEnterprise/${c.redis}`,
     provisionerId: `${base}/Microsoft.ManagedIdentity/userAssignedIdentities/${c.provisionerIdentity}`,
@@ -170,9 +175,20 @@ async function target(c) {
     !workspace.application, 'Wrong Radius workspace or unexpected default environment.');
   const ns = await command('kubectl', ['--context', c.context, 'get', 'namespace', 'radius-system', '-o', 'json']);
   check(ns.metadata.uid === c.namespaceUid, 'Wrong Radius installation.');
-  const provider = await command('kubectl', ['--context', c.context, '-n', 'radius-system', 'get', 'deployment', 'dynamic-rp', '-o', 'json']);
-  check(provider.status.readyReplicas > 0 && provider.spec.template.spec.containers.some(container =>
-    container.image === 'ghcr.io/radius-project/dynamic-rp:0.63.0'), 'Wrong Radius provider version or readiness.');
+  const deployments = c.tcp ? [
+    ['dynamic-rp', `dynamic-rp@${c.delegation.dynamicRpDigest}`],
+    ['applications-rp', `applications-rp@${c.delegation.applicationsRpDigest}`],
+    ['ucp', `ucpd@${c.delegation.ucpDigest}`],
+    ['bicep-de', `deployment-engine@${c.delegation.engineDigest}`],
+  ] : [['dynamic-rp', 'dynamic-rp:0.63.0']];
+  for (const [name, image] of deployments) {
+    const provider = await command('kubectl', ['--context', c.context, '-n', 'radius-system', 'get', 'deployment', name, '-o', 'json']);
+    check(provider.status.readyReplicas > 0 && provider.spec.template.spec.containers.some(container =>
+      container.image === `ghcr.io/radius-project/${image}`), 'Wrong Radius provider version or readiness.');
+    if (c.tcp) check(provider.status.observedGeneration === provider.metadata.generation &&
+      provider.status.updatedReplicas === provider.spec.replicas && provider.status.readyReplicas === provider.spec.replicas &&
+      provider.status.replicas === provider.spec.replicas, 'Incomplete Radius deployment rollout.');
+  }
   const credential = (await rad('credential', 'show', 'azure')).AzureCredentials;
   check(credential?.Kind === 'WorkloadIdentity' && eq(credential.WorkloadIdentity.ClientID, c.provisionerClientId) &&
     eq(credential.WorkloadIdentity.TenantID, account.tenantId), 'Wrong Radius workload identity.');
@@ -187,11 +203,20 @@ async function target(c) {
 
 async function preflight(c) {
   const version = await command('rad', ['version', '--cli'], { json: false });
-  check(/^0\.63\.0\s+v0\.63\.0\s+0\.46\.1\s/m.test(version) && process.versions.node.startsWith('24.'), 'Unexpected validation tool versions.');
+  const expected = c.tcp ? version.trim().split(/\s+/).at(-1) === c.delegation.commit && /\s0\.46\.1\s/.test(version)
+    : /^0\.63\.0\s+v0\.63\.0\s+0\.46\.1\s/m.test(version);
+  check(expected && process.versions.node.startsWith('24.'), 'Unexpected validation tool versions.');
   c.domain = await target(c);
   const registered = await rad('resource-type', 'list');
   check(types.every(type => registered.some(t => t.Name === type && t.APIVersionList.includes('2025-08-01-preview'))),
     'Missing Radius type or API version.');
+  if (c.tcp) {
+    const route = await rad('resource-type', 'show', 'Radius.Compute/routes');
+    const schema = route.APIVersions?.['2025-08-01-preview']?.Schema;
+    check(eq(schema?.properties?.rules?.items?.properties?.destinationContainer?.properties?.resourceId?.['x-radius-resource-reference'],
+      'Radius.Compute/containers'), 'Missing typed route destination.');
+    record('TCP prerequisites verified', { build: c.delegation.commit, engine: c.delegation.engineDigest, extension: c.delegation.extensionDigest });
+  }
   for (const ns of ['Microsoft.App', 'Microsoft.Cache', 'Microsoft.Storage', 'Microsoft.KeyVault', 'Microsoft.ManagedIdentity', 'Microsoft.ContainerRegistry']) {
     check((await az('provider', 'show', '-n', ns)).registrationState === 'Registered', `Provider not registered: ${ns}.`);
   }

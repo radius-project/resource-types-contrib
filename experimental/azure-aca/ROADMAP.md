@@ -8,7 +8,7 @@
 | 1C.5 | P2 | Verify hosted offline checks, live Azure validation and diagnostics |
 | 1C exit | P2 | Obtain maintainer review and agree on promotion criteria |
 | 1D | P2 | Verify cross-platform application portability |
-| 1E | P3 | Add native TCP when upstream delegation is available |
+| 1E | P3 | Validate native TCP and delegated provisioning on Azure |
 | 1F | P3 | Extend Layer 7 networking |
 | 1G | P3 | Verify Picture Analysis privately and evaluate additional Dapr capabilities |
 | 1H | P3 | Implement Terraform parity |
@@ -57,7 +57,9 @@ Run Voting and Radius Dapr on Kubernetes and AKS. Compare their application defi
 
 **Goal:** Support workloads that require direct TCP communication and independent scaling.
 
-Add native TCP ingress, multiple listeners, port remapping and internal TCP service discovery. Define route-to-container references and delegated ownership so TCP routes can change or be deleted without conflicting writes. Preserve independent HTTP provisioning for the same Radius resource type.
+The [experimental Bicep pack](README.md#internal-tcp-delegation) selects native internal TCP by route kind. The destination owns ingress and port mappings. HTTP routes still own independent environment children. Snapshots cover separate workloads and an explicit HTTP primary with up to five additional TCP ports.
+
+Before promotion, verify authorized grouped operations, one initial app write, private FQDN traffic, peer isolation, retries, and empty Radius and Azure inventories after cleanup. Use the `native_tcp` workflow input for the separate-app fixture and obtain separate approval for HTTP exposure. Verify mixed ingress on Azure independently. External TCP and Terraform parity remain separate work.
 
 ### Upstream dependencies
 

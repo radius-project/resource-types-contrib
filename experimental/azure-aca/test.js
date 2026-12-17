@@ -363,21 +363,27 @@ test('render the ACA pack, recipes and three samples without publishing or deplo
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const run = (...args) => execFileSync(bicep, args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
   const extensions = { radius: 'br:ghcr.io/radius-project/bicep-types-radius:0.63' };
+  if (process.env.ACA_RADIUS_EXTENSION) {
+    fs.copyFileSync(process.env.ACA_RADIUS_EXTENSION, path.join(dir, 'radius.tgz'));
+    extensions.radius = './radius.tgz';
+  }
   for (const type of ['stateStores', 'secretStores', 'pubSubBrokers', 'blobBindings']) {
     const schema = type === 'blobBindings' ? 'types/blobBindings.yml' : `../../Dapr/${type}/${type}.yaml`;
     execFileSync(process.env.RAD_CLI || 'rad', ['bicep', 'publish-extension', '-f', path.resolve(__dirname, schema),
       '--target', path.join(dir, `${type}.tgz`)], { cwd: dir, stdio: 'pipe' });
     extensions[type] = `./${type}.tgz`;
   }
-  fs.copyFileSync(path.join(__dirname, 'modules/dapr.bicep'), path.join(dir, 'dapr.bicep'));
-  fs.cpSync(path.join(dir, 'dapr.bicep'), path.join(dir, 'modules/dapr.bicep'));
+  for (const file of ['dapr.bicep', 'ingress.bicep']) {
+    fs.copyFileSync(path.join(__dirname, 'modules', file), path.join(dir, file));
+    fs.cpSync(path.join(dir, file), path.join(dir, 'modules', file));
+  }
   fs.copyFileSync(path.join(__dirname, 'validation/fixture.js'), path.join(dir, 'fixture.js'));
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({
     experimentalFeaturesEnabled: { ociEnabled: true }, extensions,
   }));
   const components = ['secretstores', 'statestores', 'pubsubbrokers', 'blobbindings'];
   for (const file of ['samples/voting', 'samples/radius-dapr', 'samples/picture-analysis', 'frontend-route', 'azure-aca',
-    'validation/setup', 'validation/workload', 'validation/route', 'modules/containers', 'modules/persistentvolumes',
+    'validation/setup', 'validation/workload', 'validation/route', 'validation/tcp', 'validation/tcp-route', 'modules/containers', 'modules/persistentvolumes',
     'modules/secrets', 'modules/routes', ...components.map(name => `modules/${name}`)]) {
     const name = path.basename(file);
     const source = fs.readFileSync(path.join(__dirname, `${file}.bicep`), 'utf8');
@@ -417,6 +423,15 @@ test('render the ACA pack, recipes and three samples without publishing or deplo
       }
     }
     if (name === 'route') assert.equal(template.resources.peer.condition, "[parameters('includePeer')]");
+    if (name === 'tcp' || name === 'tcp-route') {
+      for (const entry of Object.values(template.resources)) assert.equal(entry.import, 'radius');
+      assert.equal(template.resources.cache.properties.properties.rules[0].destinationContainer.resourceId, "[reference('server').id]");
+      if (name === 'tcp') {
+        assert.equal(template.resources.paths.properties.properties.rules.length, 2);
+        assert.equal(template.resources.defaultHttp.properties.properties.kind, undefined);
+        assert.match(template.resources.primary.properties.properties.containers.web.env.CACHE_HOST.value, /reference\('cache'\).*listener.hostname/);
+      } else assert.equal(template.resources.server.existing, true);
+    }
     if (name === 'radius-dapr') assert.equal(template.resources.orders.import, 'stateStores');
     if (name === 'picture-analysis') {
       for (const [key, alias] of Object.entries({ files: 'blobBindings', notifications: 'blobBindings', bus: 'pubSubBrokers', vault: 'secretStores' })) {
@@ -543,6 +558,112 @@ test('render the ACA pack, recipes and three samples without publishing or deplo
       environment: { id: resource.properties.environment }, application: { id: resource.properties.application } };
     return snapshot(name, { ...parameters, context });
   };
+
+  await t.test('one pack delegates only TCP and reconciles the complete owner without changing HTTP', () => {
+    const type = 'Radius.Compute/routes';
+    const server = workload('tcp-server', { containers: {
+      cache: { image: http.image, ports: { main: { containerPort: 6379 }, other: { containerPort: 6380 } } },
+      queue: { image: http.image, ports: { main: { containerPort: 9000 } } },
+    } });
+    const binding = { environmentId: environment, applicationId, containerId: server.id, ports: [
+      { containerName: 'cache', targetPort: 6379, exposedPort: 16379 },
+      { containerName: 'cache', targetPort: 6380, exposedPort: 16380 },
+      { containerName: 'queue', targetPort: 9000 },
+    ] };
+    const params = { ...options, allowHttpRoutes: true, tcpIngress: [binding] };
+    const entries = pack(params);
+    assert.equal(recipes[type].delegateWhen, undefined);
+    assert.equal(recipes[server.type].acceptsDelegationFrom, undefined);
+    assert.deepEqual(entries[type].delegateWhen, { property: 'kind', equals: 'TCP', delegatesTo: server.type });
+    assert.equal(entries[type].source, recipes[type].source);
+    assert.deepEqual(entries[server.type].acceptsDelegationFrom, [type]);
+    assert.deepEqual(entries[type].parameters.tcpIngress, entries[server.type].parameters.tcpIngress);
+    assert.throws(() => pack({ ...params, tcpIngress: [binding, binding] }), /TCP targets/);
+    assert.throws(() => pack({ ...params, tcpIngress: [{ ...binding, ports: [...binding.ports, { ...binding.ports[0], exposedPort: 1234 }] }] }), /unique/);
+    assert.throws(() => pack({ ...params, tcpIngress: [{ ...binding, applicationId: applicationId.replace('/test/', '/other/') }] }), /full Radius IDs/);
+    assert.throws(() => pack({ ...params, allowHttpRoutes: false, externalIngressContainerId: server.id }), /internal/);
+    const member = (name, containerName, containerPort) => ({
+      ...resource(type, name, { kind: 'TCP', environment, application: applicationId, rules: [{
+        matches: [], destinationContainer: { resourceId: server.id, containerName, containerPort },
+      }] }), revision: `revision-${name}`, apiVersion: '2025-08-01-preview',
+    });
+    const cache = member('cache', 'cache', 6379);
+    const queue = member('queue', 'queue', 9000);
+    const alias = member('alias', 'cache', 6379);
+    const render = (incomingReferences, overrides = entries) => recipe({ ...server, incomingReferences }, overrides);
+    assert.throws(() => recipe(server, entries), /requires incomingReferences/);
+    assert.throws(() => render([cache], recipes), /not enabled/);
+    const initial = render([queue, cache, alias]);
+    const [app] = initial.predictedResources;
+    const host = `${app.name}.internal.example.invalid`;
+    assert.deepEqual(initial.outputs.result.resources, [app.id]);
+    assert.deepEqual(initial.outputs.result.values.hosts, { cache: host, queue: host });
+    assert.deepEqual(initial.outputs.result.delegatedOutputs, [queue, cache, alias].map(({ id, revision }, i) => ({
+      id, revision, values: { listener: { hostname: host, port: i ? 16379 : 9000, protocol: 'TCP' } },
+    })));
+    assert.deepEqual(app.properties.configuration.ingress, {
+      transport: 'tcp', external: false, targetPort: 6379, exposedPort: 16379,
+      additionalPortMappings: [{ external: false, targetPort: 9000, exposedPort: 9000 }],
+    });
+    assert.deepEqual(render([cache, queue]).predictedResources, [app]);
+    const updated = render([member('cache', 'cache', 6380), queue]);
+    assert.equal(updated.outputs.result.delegatedOutputs[0].values.listener.port, 16380);
+    assert.deepEqual(updated.predictedResources[0].properties.template, app.properties.template);
+    assert.equal(render([queue]).predictedResources[0].properties.configuration.ingress.targetPort, 9000);
+    const last = render([]);
+    assert.equal(last.predictedResources[0].id, app.id);
+    assert.equal(last.predictedResources[0].properties.configuration.ingress, null);
+    assert.deepEqual(last.outputs.result.values.hosts, {});
+    assert.deepEqual(last.outputs.result.delegatedOutputs, []);
+    const ordinary = workload('plain', { containers: { web: http } });
+    assert.deepEqual(recipe({ ...ordinary, incomingReferences: [] }, entries).predictedResources,
+      recipe(ordinary).predictedResources);
+    for (const [mutate, error] of [
+      [r => { r.matches = [{ httpPath: '/' }]; }, /cache rules\[1\].*matches/],
+      [r => { r.destinationContainer.resourceId += '-other'; }, /cache rules\[1\].*another/],
+      [r => { r.destinationContainer.containerPort = 6380; }, /cache rules\[1\].*different/],
+    ]) {
+      const invalid = structuredClone(cache);
+      invalid.properties.rules.push(structuredClone(invalid.properties.rules[0]));
+      mutate(invalid.properties.rules[1]);
+      assert.throws(() => render([invalid]), error);
+    }
+    assert.throws(() => render([member('other', 'cache', 9000)]), /declared TCP port/);
+    assert.throws(() => render([{ ...cache, revision: '' }]), /revision/);
+    assert.throws(() => render([{ ...cache, properties: { ...cache.properties, environment: 'other' } }]), /target application/);
+    const policy = entries[server.type].parameters.tcpIngress[0];
+    for (const exposedPort of [0, 80, 443, 36985, 65536, 9000]) {
+      policy.ports[0].exposedPort = exposedPort;
+      assert.throws(() => render([cache, queue]), /reserved|unique/);
+    }
+    policy.ports[0].exposedPort = 16379;
+    const members = [];
+    for (let i = 0; i < 7; i++) {
+      const targetPort = 10000 + i;
+      server.properties.containers.cache.ports[`p${i}`] = { containerPort: targetPort };
+      policy.ports.push({ containerName: 'cache', targetPort });
+      members.push(member(`alias-${i}`, 'cache', targetPort));
+    }
+    assert.equal(render(members.slice(0, 6)).predictedResources[0].properties.configuration.ingress.additionalPortMappings.length, 5);
+    assert.throws(() => render(members), /six distinct/);
+    policy.httpPrimary = { containerName: 'cache', targetPort: 8080 };
+    server.properties.containers.cache.ports.http = { containerPort: 8080 };
+    for (const count of [0, 1, 5]) {
+      const mixed = render(members.slice(0, count));
+      const ingress = mixed.predictedResources[0].properties.configuration.ingress;
+      assert.equal(ingress.transport, 'auto');
+      assert.equal(ingress.targetPort, 8080);
+      assert.equal(ingress.external, false);
+      assert.equal(ingress.additionalPortMappings.length, count);
+      assert.deepEqual(mixed.outputs.result.values.hosts, { cache: host });
+    }
+    assert.throws(() => render(members.slice(0, 6)), /five extra/);
+    server.properties.replicas = 0;
+    assert.throws(() => render([cache]), /at least one replica/);
+    delete server.properties.replicas;
+    policy.httpPrimary.targetPort = 6379;
+    assert.throws(() => render([cache]), /TCP binding/);
+  });
 
   const serviceBus = { sku: 'Standard', topicStatus: 'Active', subscriptions: { subscriber: { status: 'Active', requiresSession: false } } };
   const brokerType = 'Radius.Dapr/pubSubBrokers';
@@ -1874,6 +1995,23 @@ test('render the ACA pack, recipes and three samples without publishing or deplo
     destinationContainer: { ...rule.destinationContainer, resourceId: second.id },
   });
   const [changed] = render().predictedResources;
+  const tcpPack = pack({ ...options, allowHttpRoutes: true, tcpIngress: [{
+    containerId: `${prefix}/Radius.Compute/containers/tcp-server`, applicationId, environmentId: environment,
+    ports: [{ containerName: 'cache', targetPort: 6379 }],
+  }] });
+  assert.deepEqual(render(tcpPack).predictedResources, [changed]);
+  const invalidSecond = structuredClone(context);
+  invalidSecond.resource.properties.rules[1].matches[0].httpMethod = 'POST';
+  assert.throws(() => render(tcpPack, invalidSecond), /fixture-route rules\[1\].*method/);
+  tcpPack[route.type].parameters.tcpIngress[0].containerId = second.id;
+  assert.throws(() => render(tcpPack), /fixture-route rules\[1\].*TCP-only/);
+  tcpPack[route.type].parameters.tcpIngress[0].httpPrimary = { containerName: 'frontend', targetPort: 8080 };
+  const mixedTargets = { ...fixtures, [second.name]: structuredClone(fixtures[second.name]) };
+  mixedTargets[second.name].properties.containers.frontend.ports.tcp = { containerPort: 6379 };
+  assert.deepEqual(render(tcpPack, context, mixedTargets).predictedResources, [changed]);
+  const toTcp = structuredClone(context);
+  toTcp.resource.properties.rules[1].destinationContainer.containerPort = 6379;
+  assert.throws(() => render(tcpPack, toTcp, mixedTargets), /rules\[1\].*HTTP port/);
   assert.equal(changed.id, config.id);
   assert.deepEqual(changed.properties.rules.map(r => [r.routes[0].match, r.targets[0].containerApp]), [
     [{ pathSeparatedPrefix: '/demo/items', caseSensitive: true }, 'ca-2222222222222222'],
