@@ -546,20 +546,26 @@ deployment rather than silently testing the wrong size.
 Set repository variable `RTC_AZURE_TEST_REGIONS` to a comma-separated list of
 approved regions. It overrides all other region settings. If it is not set,
 the workflows use `AZURE_LOCATION` (default `westus3`), then
-`AZURE_FALLBACK_LOCATION` (default `eastus2`), then `centralus`. The automatic
-default list is `westus3,eastus2,centralus`; it avoids `westus2` because the
+`AZURE_FALLBACK_LOCATION` (no default), then `centralus`. The automatic
+default list is `westus3,centralus`; it avoids `westus2` because the
 unrelated `azure-aks` AI models test requires an OpenAI model deployment that is
 not listed for that region in Microsoft's
 [Global Standard Americas availability table](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure-region-availability).
+It also avoids `eastus2`: in the CI subscription, Azure SQL returned
+`ProvisioningDisabled` and Azure AI Search returned
+`InsufficientResourcesAvailable` there, so the `azure-aks` SQL Server and search
+tests failed whenever PostgreSQL selection chose `eastus2`.
 These two legacy settings are also repository variables. Scripts accept the same
 names as environment variables. The selector's `RTC_AZURE_TEST_REGIONS` takes
 precedence over positional regions.
 
 Duplicates are removed without changing order. At most four distinct regions
 are allowed. An explicit one-region list prevents selection in another region.
-The default produces three regions x two sizes, or six candidate tuples. Before
+The default produces two regions x two sizes, or four candidate tuples. Before
 use, verify **all candidates**, including automatic defaults, for subscription
 access, quota, policy, PostgreSQL 16, and the other `azure-aks` pack services.
+PostgreSQL selection probes only PostgreSQL capacity, so a region that passes the
+probe can still reject other `azure-aks` services.
 Check the exact OpenAI model and version, especially if explicitly adding
 `westus2`. The defaults are candidates, not a claim that every subscription can
 use them.
@@ -567,8 +573,8 @@ use them.
 Repository variable `RTC_POSTGRES_TEST_SIZES` defaults to `S,M`. Only `S` and
 `M` are allowed; duplicates are removed. `S` maps to `Standard_B1ms`/`Burstable`;
 `M` maps to `Standard_D2ds_v5`/`GeneralPurpose`. Try the first size in every
-region before trying the next size. Thus the default order is all three `S`
-candidates, then all three `M` candidates. Empty or malformed script settings,
+region before trying the next size. Thus the default order is both `S`
+candidates, then both `M` candidates. Empty or malformed script settings,
 unsafe region values, and excessive lists fail before Azure calls.
 
 Probes use PostgreSQL 16, 32 GiB storage, no HA, no geo-redundant backup,
