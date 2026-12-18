@@ -29,7 +29,17 @@ const folders = [
   'Messaging/kafka',
   'Messaging/rabbitMQ',
   'Storage/objectStorage',
+  'Dapr/stateStores',
+  'Dapr/pubSubBrokers',
+  'Dapr/secretStores',
+  'Dapr/configurationStores',
 ];
+// Dapr recipes publish under a dapr-prefixed alias so they do not collide with
+// other types that share a basename (for example Security/secrets).
+const publishAlias = folder => {
+  const base = path.posix.basename(folder).toLowerCase();
+  return folder.startsWith('Dapr/') ? `dapr${base}` : base;
+};
 const entries = [...pack.matchAll(/^      '(Radius\.[^']+)': \{\r?\n([\s\S]*?)^      \}/gm)];
 
 test('default Kubernetes pack covers exactly the supported non-AI default types once', () => {
@@ -42,7 +52,7 @@ test('every default recipe has paired local sources and a matching Kubernetes pu
     const type = `Radius.${folder}`;
     const entry = entries.find(candidate => candidate[1] === type);
     assert.ok(entry, `Missing ${type}`);
-    const alias = path.posix.basename(folder).toLowerCase();
+    const alias = publishAlias(folder);
     assert.match(entry[2], /kind: 'bicep'/);
     assert.ok(entry[2].includes(`source: 'ghcr.io/radius-project/kube-recipes/${alias}:latest'`),
       `${type} must use its published Kubernetes source`);

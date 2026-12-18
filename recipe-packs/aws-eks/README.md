@@ -24,6 +24,10 @@ This folder contains the **AWS EKS Recipe Pack**, a collection of Recipes that p
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
+| `Radius.Dapr/stateStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprstatestores` |
+| `Radius.Dapr/pubSubBrokers` | Bicep | `ghcr.io/radius-project/kube-recipes/daprpubsubbrokers` |
+| `Radius.Dapr/secretStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprsecretstores` |
+| `Radius.Dapr/configurationStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprconfigurationstores` |
 
 The AWS Recipe sources are [`Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep`](../../Data/mongoDatabases/recipes/aws/bicep/aws-documentdb-mongo.bicep), [`Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep`](../../Data/mySqlDatabases/recipes/aws/bicep/aws-rds-mysql.bicep), [`Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep`](../../Compute/containers/recipes/aws/bicep/aws-eks-containers.bicep), [`Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep`](../../Data/postgreSqlDatabases/recipes/aws/bicep/aws-rds-postgresql.bicep), [`Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep`](../../Data/sqlServerDatabases/recipes/aws/bicep/aws-rds-sqlserver.bicep), [`Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep`](../../Data/redisCaches/recipes/aws/bicep/aws-elasticache-redis.bicep), [`AI/search/recipes/aws/bicep/aws-opensearch.bicep`](../../AI/search/recipes/aws/bicep/aws-opensearch.bicep), [`Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep`](../../Storage/objectStorage/recipes/aws/bicep/aws-s3-objectstorage.bicep), and [`AI/models/recipes/aws/bicep/aws-bedrock-models.bicep`](../../AI/models/recipes/aws/bicep/aws-bedrock-models.bicep). More AWS-backed Resource Types will be added to this pack.
 
@@ -455,6 +459,10 @@ The default, `global.amazon.nova-2-lite-v1:0`, is an Amazon model's global profi
 - If the Environment's Region can't call the model or profile, the deploy succeeds and the app's calls fail.
 - The Recipe recognizes profile IDs by the prefixes `global`, `us`, `eu`, `apac`, `jp`, `au`, and `ca`. An ID with another prefix gets the grant for a model ID, and calls through it fail with `AccessDeniedException`. Application inference profiles, which have ARNs, and GovCloud `us-gov` profiles aren't supported. The pack builds ARNs only in the `aws` partition.
 - `modelsBedrockModelId` must contain only letters, digits, `.`, `-`, `:`, and `_`. Any other value, such as a wildcard or an ARN, fails the deploy before any AWS call.
+
+## Dapr
+
+The `Radius.Dapr` types use the Kubernetes Recipes. They deploy Dapr components on the EKS cluster, and not AWS managed services. The `Radius.Compute/containers` Recipe adds the Dapr sidecar annotations as the Kubernetes Recipe does, so containers can use these components. The cluster must have the Dapr control plane, for example from the [Dapr Helm chart](https://docs.dapr.io/operations/hosting/kubernetes/kubernetes-deploy/). This pack does not install Dapr. See [Prerequisite: Dapr](../kubernetes/README.md#prerequisite-dapr) for the development Redis default and secret read access. CI has no AWS account, so these entries are not tested on EKS. Nightly tests deploy the same Recipes on a local cluster through the Kubernetes pack.
 
 ## Deploying
 
