@@ -630,6 +630,8 @@ test("Activity Log finds later-page failures without changing scope, time filter
         nextLink: `${url.origin}${url.pathname}?$skiptoken=opaque%2Bcursor` } };
     }
     assert.equal(url.searchParams.get("$skiptoken"), "opaque+cursor");
+    assert.ok(args[4].includes("&$skiptoken=opaque%2Bcursor"), "send the token as Azure encoded it");
+    assert.ok(args[4].includes("&$filter=eventTimestamp%20ge%20"), "keep the page-one query encoding");
     assert.match(url.searchParams.get("$filter"), new RegExp(`resourceGroupName eq '${group}'`));
     assert.ok(url.searchParams.get("$select").includes("correlationId"));
     return { value: { value: [activityEvent(1, "Failed", "RegistryErrorResponse")] } };
@@ -655,6 +657,8 @@ test("Activity Log rejects changed filters, API versions, credentials and malfor
     (url) => `${url}&$filter=resourceGroupName%20eq%20%27other%27`,
     (url) => `${url}&api-version=unknown`,
     (url) => `${url}&$select=properties`,
+    (url) => url.replace("cursor", "cur'sor"),
+    (url) => url.replace("cursor", "cur%ZZsor"),
     () => false,
   ]) {
     const { report, calls } = await withMock(async (args) => {
@@ -667,6 +671,51 @@ test("Activity Log rejects changed filters, API versions, credentials and malfor
     assert.ok(report.errors.some((error) => error.reason === "invalid-or-repeated-continuation"));
     assert.ok(!JSON.stringify(report).includes(secret));
   }
+});
+
+test("Activity Log accepts a continuation path that differs only in letter case", async () => {
+  let pages = 0;
+  const { report } = await withMock(async (args) => {
+    const url = new URL(args[4]);
+    if (!url.pathname.toLowerCase().endsWith("/management/values")) return { value: { value: [] } };
+    pages++;
+    if (pages === 1) {
+      return { value: { value: [activityEvent(2)],
+        nextLink: `${url.origin}${url.pathname.replace("microsoft.insights", "Microsoft.Insights")}?$skiptoken=cursor` } };
+    }
+    assert.ok(args[4].startsWith(`${url.origin}/subscriptions/${subscription}/providers/microsoft.insights/`));
+    return { value: { value: [activityEvent(1)] } };
+  });
+  assert.equal(pages, 2);
+  assert.deepEqual(report.errors, []);
+  assert.deepEqual(report.truncations, []);
+});
+
+test("container-group instance views run before extra Activity Log pages and keep one request for it", async () => {
+  const order = [];
+  const { report } = await withMock(async (args) => {
+    const url = new URL(args[4]);
+    if (url.pathname.endsWith("/containerGroups")) {
+      return { value: { value: Array.from({ length: LIMITS.items }, (_, i) => fixture(`${containerId}${i}`)) } };
+    }
+    if (url.pathname.includes("/containerGroups/")) {
+      order.push("instance-view");
+      return { value: fixture(url.pathname) };
+    }
+    if (url.pathname.endsWith("/management/values")) {
+      order.push("activity-log");
+      return { value: { value: [activityEvent(order.length)],
+        nextLink: `${url.origin}${url.pathname}?$skiptoken=${order.length}` } };
+    }
+    return { value: { value: [] } };
+  });
+  assert.ok(order.filter((item) => item === "instance-view").length > 0);
+  assert.deepEqual(order.slice(-1), ["activity-log"], "the reserved request reads Activity Log page one");
+  assert.equal(order.filter((item) => item === "activity-log").length, 1);
+  assert.equal(order.indexOf("activity-log"), order.length - 1, "instance views come first");
+  assert.ok(report.errors.some((error) => error.operation === "container-group-instance-view" &&
+    error.reason === "collection-budget-exhausted"));
+  assert.ok(report.truncations.includes("activity-log"));
 });
 
 test("Activity Log preserves partial results on a later-page error and caps pages or repeated cursors", async () => {
@@ -738,8 +787,23 @@ test("network links and summaries retain useful evidence without claiming a regi
   assert.match(summary, /registry root cause: unknown/);
   assert.match(summary, /not registry HTTP statuses/);
   assert.match(summary, /do not prove connectivity/);
+  assert.match(summary, /deployment-error\.json/);
   assert.ok(!summary.includes(secret));
   assert.ok(!JSON.stringify(report).includes(secret));
+  const foreign = await withMock(async (args) => {
+    const url = new URL(args[4]);
+    if (url.pathname.endsWith("/virtualNetworks")) return { value: { value: [{
+      id: id("Microsoft.Network/virtualNetworks", "vnet"), properties: {
+        subnets: [{ id: subnetId, properties: { networkSecurityGroup: {
+          id: `/subscriptions/${subscription}/resourceGroups/shared/providers/Microsoft.Network/networkSecurityGroups/nsg`,
+        } } }],
+      },
+    }] } };
+    return { value: { value: [] } };
+  });
+  assert.match(diagnosticSummary(foreign.report), /NSG=not returned or outside the resource group/);
+  const kubernetes = diagnosticSummary({ ...report, platform: "kubernetes" });
+  assert.ok(!kubernetes.includes("deployment-error.json"), "only Azure runs write deployment-error.json");
 });
 
 test("exact item limit is not truncation; failed reads still take precedence over truncation", async () => {

@@ -184,8 +184,10 @@ function activityNextPage(value, initial) {
   const expected = new URL(initial);
   let next;
   try { next = new URL(value); } catch { return null; }
-  if (!value.startsWith(`${expected.origin}${expected.pathname}?`) ||
-      next.origin !== expected.origin || next.pathname !== expected.pathname ||
+  // ARM paths are case-insensitive; the origin must still match exactly.
+  const prefix = `${expected.origin}${expected.pathname}?`;
+  if (!value.toLowerCase().startsWith(prefix.toLowerCase()) ||
+      next.origin !== expected.origin || next.pathname.toLowerCase() !== expected.pathname.toLowerCase() ||
       next.username || next.password || value.includes("#")) return null;
   const allowed = new Set([...expected.searchParams.keys(), "$skiptoken"]);
   for (const key of next.searchParams.keys()) {
@@ -194,9 +196,13 @@ function activityNextPage(value, initial) {
   }
   const token = next.searchParams.get("$skiptoken");
   if (!token || token.length > 4096) return null;
-  // Keep the original scope and time filter even when Azure omits them from its continuation URL.
-  expected.searchParams.set("$skiptoken", token);
-  return expected.href;
+  // Send the token exactly as Azure encoded it, and keep the original query
+  // encoding, scope and time filter even when Azure omits them.
+  const raw = value.slice(prefix.length).split("&")
+    .find((part) => part.startsWith("$skiptoken="))?.slice("$skiptoken=".length);
+  if (!raw || !/^[A-Za-z0-9._~%+/=-]+$/.test(raw)) return null;
+  try { decodeURIComponent(raw); } catch { return null; }
+  return `${initial}&$skiptoken=${raw}`;
 }
 
 function diagnosticSummary(report) {
@@ -224,7 +230,8 @@ function diagnosticSummary(report) {
     for (const item of report.resources) {
       lines.push(`${item.id}: ${item.provisioningState ?? item.state ?? "unknown"}`);
       for (const subnet of item.subnets) {
-        lines.push(`  Subnet ${subnet.id}: NAT=${subnet.natGatewayId ?? "not returned"}; NSG=${subnet.networkSecurityGroupId ?? "not returned"}; routes=${subnet.routeTableId ?? "not returned"}`);
+        const link = (value) => value ?? "not returned or outside the resource group";
+        lines.push(`  Subnet ${subnet.id}: NAT=${link(subnet.natGatewayId)}; NSG=${link(subnet.networkSecurityGroupId)}; routes=${link(subnet.routeTableId)}`);
       }
       if (item.dnsServers.length) lines.push(`  Custom DNS: ${item.dnsServers.join(", ")}`);
     }
@@ -246,8 +253,10 @@ function diagnosticSummary(report) {
   lines.push(
     `Failed reads: ${report.errors.map((error) => `${error.operation}:${error.reason}`).join(", ") || "none"}`,
     `Truncated collections: ${report.truncations.join(", ") || "none reported"}`,
-    "When available, use deployment-error.json from the pre-cleanup artifact for CLI trace IDs and ACI error-target IDs.",
   );
+  if (report.platform === "azure") {
+    lines.push("When available, use deployment-error.json from the pre-cleanup artifact for CLI trace IDs and ACI error-target IDs.");
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -588,8 +597,8 @@ async function collect({ subscription, group, app, started, resourceType = "", p
     save(report);
   }
   if (!scope) return report;
-  async function get(label, url) {
-    if (requests >= LIMITS.requests || now() >= deadline) {
+  async function get(label, url, reserve = 0) {
+    if (requests >= LIMITS.requests - reserve || now() >= deadline) {
       report.errors.push({ operation: label, reason: "collection-budget-exhausted" });
       save(report);
       return null;
@@ -714,10 +723,10 @@ async function collect({ subscription, group, app, started, resourceType = "", p
     }
     save(report);
   }
-  await collectActivityLog();
   // The list API omits some instance-view data; GET each discovered child group.
+  // Container events come first, with one request kept for the Activity Log.
   for (const id of groups) {
-    const detail = await get("container-group-instance-view", `https://management.azure.com${id}?api-version=2024-11-01-preview`);
+    const detail = await get("container-group-instance-view", `https://management.azure.com${id}?api-version=2024-11-01-preview`, 1);
     if (detail) {
       if (scopedId(detail.id, scope)?.toLowerCase() === id.toLowerCase()) {
         recordResource(detail);
@@ -727,6 +736,7 @@ async function collect({ subscription, group, app, started, resourceType = "", p
     }
     save(report);
   }
+  await collectActivityLog();
   // Only read observed Cosmos status paths in this subscription and an
   // inventoried account region. Never follow a logged query or response URL.
   const candidates = new Map();

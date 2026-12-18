@@ -574,7 +574,7 @@ assert slots == {0, 1, 2, 3}
 assert re.search(r"name: Release ACI capacity.*?if: always\(\).*?run: make cleanup-azure-resources",
                  worker, re.S)
 delayed = worker.split("- name: Collect delayed ACI activity", 1)[1].split("- name:", 1)[0]
-assert "!cancelled() && failure() && steps.resource_group.outcome == 'success'" in delayed
+assert "!cancelled() && steps.resource_group.outcome == 'success' && (failure() || steps.pack_deploy.outcome == 'failure' || steps.pack_test.outcome == 'failure' || steps.basic_test.outcome == 'failure')" in delayed
 assert "timeout-minutes: 2" in delayed
 assert "timeout --kill-after=5s 100s" in delayed
 assert "--activity-log" in delayed

@@ -814,11 +814,14 @@ when Azure returns them. This is a snapshot of the test's dedicated resource
 group, not proof that every resource belongs to the failed app. It includes
 NGroups, container group profiles, standard container groups, VNets, NAT
 gateways, load balancers, and public IP resource states.
-Network links are kept only when they point into that resource group.
+Network links are kept only when they point into that resource group. The
+summary prints `not returned or outside the resource group` when Azure returns
+no link or the link points to another resource group.
 These are configured links, not effective NSG rules, routes, DNS results, or a
 connectivity test from ACI.
 
-Each resource or Activity Log snapshot also has a `summary.txt` file. It lists
+Each Azure resource snapshot, Activity Log snapshot and Kubernetes log snapshot
+also has a `summary.txt` file. For Azure, it lists
 observed error codes, resource states, network links, and a timestamped Activity
 Log timeline with correlation and service-request IDs when available. It shows
 failed reads and truncation without copying raw error messages. Read the
@@ -827,7 +830,8 @@ An ARM or Radius HTTP status is not the registry's HTTP status. The summary
 does not infer a registry root cause from these statuses or from an empty log.
 
 After an ACI workflow failure, the worker takes one more Activity Log snapshot
-after its existing resource-group cleanup attempt. The separate artifact is
+after its existing resource-group cleanup attempt. A failed test, pack
+deployment, or later workflow step starts this snapshot. The separate artifact is
 `azure-test-diagnostics-aci-delayed`, with `activity.json` and `summary.txt`.
 Its query starts at resource-group creation and ends when this later snapshot
 starts. It can read events for a deleted group without the Kubernetes cluster.
@@ -948,9 +952,14 @@ limit. Each collection has a shared 90-second budget and at most 24 Azure and Ku
 The shell stops the collector after 100 seconds, with a further 5-second kill
 limit. Resource lists keep only the first page and at most 20 items.
 Activity Log reads at most four pages within the same request and time budgets.
+The collector reads container-group instance views first, because their
+container events are the most direct image-pull evidence. It keeps one request
+for the first Activity Log page, and the Activity Log can then use any requests
+that remain.
 Each continuation must use the same Azure host, path, subscription, API version,
-time filter, and field selection. The collector copies only the continuation
-token into its original query; it rejects changed scope, unknown query fields,
+time filter, and field selection. Path letter case can differ. The collector
+appends only the continuation token, as Azure encoded it, to its original query.
+It rejects changed scope, unknown query fields, unsafe token characters,
 credentials, fragments, and repeated tokens. Tokens are not saved.
 For Activity Log, the collector selects from all events
 in those bounded responses, not just the first 20 events. The query covers the test
