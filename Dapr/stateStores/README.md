@@ -18,7 +18,7 @@ The Kubernetes Recipes have two modes:
 - **Default mode.** If the resource does not set `componentType`, the Recipe deploys a single-replica, non-persistent Redis `Deployment` and `Service`. It then deploys a `state.redis` Dapr component that uses the Redis instance. This mode is the same as the legacy `local-dev` Recipe. Use it for development and test only.
 - **Bring-your-own mode.** If the resource sets `componentType`, the Recipe deploys only the Dapr component. It uses `componentType`, `version`, `metadata`, and `auth` from the resource. The platform engineer or the developer must supply all the metadata that the component type needs. This mode replaces `resourceProvisioning: 'manual'` in the legacy type.
 
-The Dapr control plane must be installed on the cluster. The Dapr component name is the resource name. The [Kubernetes](../../recipe-packs/kubernetes/README.md), [Kubernetes Terraform](../../recipe-packs/kubernetes-terraform/README.md), and [Azure AKS](../../recipe-packs/azure-aks/README.md) Recipe Packs register these Recipes.
+The Dapr control plane must be installed on the cluster. The Dapr component name is the resource name. The [Kubernetes](../../recipe-packs/kubernetes/README.md), [Kubernetes Terraform](../../recipe-packs/kubernetes-terraform/README.md), [Azure AKS](../../recipe-packs/azure-aks/README.md), and [AWS EKS](../../recipe-packs/aws-eks/README.md) Recipe Packs register these Recipes.
 
 ## Recipe Input Properties
 
