@@ -20,7 +20,10 @@
 # RTC_AZURE_TEST_REGIONS, when set, overrides positional regions.
 # RTC_POSTGRES_TEST_SIZES defaults to S,M. Sizes are the outer loop.
 # A region where Azure SQL provisioning is restricted is recorded as restricted
-# without a PostgreSQL probe.
+# without a PostgreSQL probe. Only documented Azure SQL capability statuses are
+# trusted; any other value is a probe error. When PostgreSQL has no selection,
+# the first candidate that accepts Azure SQL becomes the location for unrelated
+# Azure tests. If no candidate accepts Azure SQL, the selector fails.
 # The selector deletes the complete owned group after the search. Killing Azure
 # CLI does not cancel an Azure provider request; a late create remains confined
 # to this group and the caller's unconditional cleanup job retries deletion.
@@ -95,9 +98,18 @@ declare -A sql_region_status=()
 sql_capability_status() {
     local subscription="${AZURE_SUBSCRIPTION_ID:-}"
     [[ -n "$subscription" ]] || subscription='{subscriptionId}'
-    timeout --signal=KILL 60 az rest --method get --only-show-errors \
+    timeout --signal=KILL "$2" az rest --method get --only-show-errors \
         --url "https://management.azure.com/subscriptions/$subscription/providers/Microsoft.Sql/locations/$1/capabilities?api-version=2021-11-01" \
         --query status --output tsv
+}
+
+# Only documented capability statuses are trusted. Any other value is unknown.
+sql_access() {
+    case "${sql_region_status[$1]-}" in
+        Available|Default) echo allowed ;;
+        Visible|Disabled) echo restricted ;;
+        *) echo unknown ;;
+    esac
 }
 
 group_has_owner_tag() {
@@ -192,33 +204,44 @@ for size in "${test_sizes[@]}"; do
             selection_status="probe_error"
             break 2
         fi
-        candidate_timeout="$create_timeout"
-        if ((candidate_timeout > remaining)); then candidate_timeout="$remaining"; fi
         started=$SECONDS
         status=0
         if [[ ! -v "sql_region_status[$location]" ]]; then
-            sql_region_status[$location]="$(sql_capability_status "$location")" ||
+            sql_timeout=60
+            if ((sql_timeout > remaining)); then sql_timeout="$remaining"; fi
+            sql_region_status[$location]="$(sql_capability_status "$location" "$sql_timeout")" ||
                 sql_region_status[$location]=""
+            remaining=$((selection_deadline - SECONDS))
+            if ((remaining <= 0)); then
+                echo "Error: PostgreSQL preflight deadline expired." >&2
+                selection_status="probe_error"
+                break 2
+            fi
         fi
-        sql_status="${sql_region_status[$location]}"
-        if [[ "$sql_status" == Available || "$sql_status" == Default ]]; then
-            rm -f -- "$work_dir/probe.json"
-            AZURE_RESOURCE_GROUP="$probe_rg" AZURE_LOCATION="$location" \
-                RTC_POSTGRES_TEST_SIZE="$size" \
-                RTC_POSTGRES_PROBE_ATTEMPTS=1 RTC_POSTGRES_PROBE_WAIT_SECONDS=0 \
-                RTC_POSTGRES_PROBE_CREATE_TIMEOUT_SECONDS="$candidate_timeout" \
-                RTC_POSTGRES_PROBE_GROUP_LIFECYCLE=true \
-                RTC_POSTGRES_PROBE_RESULT_FILE="$work_dir/probe.json" \
-                "$script_dir/probe-azure-postgres-capacity.sh" >&2 || status=$?
-        elif [[ "$sql_status" =~ ^[A-Za-z]+$ ]]; then
-            status=5
-            jq -n '{outcome:"restricted",errorCode:"SqlProvisioningRestricted"}' \
-                >"$work_dir/probe.json"
-        else
-            status=1
-            jq -n '{outcome:"probe_error",errorCode:"SqlCapabilityQueryFailed"}' \
-                >"$work_dir/probe.json"
-        fi
+        candidate_timeout="$create_timeout"
+        if ((candidate_timeout > remaining)); then candidate_timeout="$remaining"; fi
+        case "$(sql_access "$location")" in
+            allowed)
+                rm -f -- "$work_dir/probe.json"
+                AZURE_RESOURCE_GROUP="$probe_rg" AZURE_LOCATION="$location" \
+                    RTC_POSTGRES_TEST_SIZE="$size" \
+                    RTC_POSTGRES_PROBE_ATTEMPTS=1 RTC_POSTGRES_PROBE_WAIT_SECONDS=0 \
+                    RTC_POSTGRES_PROBE_CREATE_TIMEOUT_SECONDS="$candidate_timeout" \
+                    RTC_POSTGRES_PROBE_GROUP_LIFECYCLE=true \
+                    RTC_POSTGRES_PROBE_RESULT_FILE="$work_dir/probe.json" \
+                    "$script_dir/probe-azure-postgres-capacity.sh" >&2 || status=$?
+                ;;
+            restricted)
+                status=5
+                jq -n '{outcome:"restricted",errorCode:"SqlProvisioningRestricted"}' \
+                    >"$work_dir/probe.json"
+                ;;
+            *)
+                status=1
+                jq -n '{outcome:"probe_error",errorCode:"SqlCapabilityQueryFailed"}' \
+                    >"$work_dir/probe.json"
+                ;;
+        esac
         duration=$((SECONDS - started))
         case "$status" in
             0) outcome="available" ;;
@@ -274,15 +297,22 @@ if [[ "$selection_status" == capacity_exhausted ]] &&
         selection_status="catalog_unavailable"
     fi
 fi
+if [[ "$selection_status" == probe_error ]]; then
+    echo "::error::PostgreSQL selection: probe_error. Azure tests must not start." >&2
+    exit 1
+fi
 if [[ "$selection_status" != selected ]]; then
+    fallback_location=""
     for location in "${candidates[@]}"; do
-        if [[ "${sql_region_status[$location]-Available}" =~ ^(Available|Default)$ ]]; then
-            selected_location="$location"
+        if [[ "$(sql_access "$location")" == allowed ]]; then
+            fallback_location="$location"
             break
         fi
     done
+    if [[ -z "$fallback_location" ]]; then
+        echo "::error::PostgreSQL selection: $selection_status. No candidate region accepts Azure SQL, so Azure tests must not start." >&2
+        exit 1
+    fi
+    selected_location="$fallback_location"
     echo "::warning::PostgreSQL selection: $selection_status. Unrelated Azure tests can use $selected_location." >&2
-fi
-if [[ "$selection_status" == probe_error ]]; then
-    exit 1
 fi

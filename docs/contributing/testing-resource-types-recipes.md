@@ -588,10 +588,14 @@ regional capabilities
 (`Microsoft.Sql/locations/<region>/capabilities`). This read-only call reports
 `Available` when the subscription can create SQL servers. When the subscription
 is restricted in that region, it reports `Visible` with a provisioning
-restriction reason. The selector records such a region as `restricted` with
-error code `SqlProvisioningRestricted` and does not allocate PostgreSQL there.
-The result is cached for each region. A failed capability read is a
-`probe_error`, like other Azure configuration failures. Azure AI Search has no
+restriction reason. The selector trusts only the documented statuses:
+`Available` and `Default` allow the region, and `Visible` and `Disabled` mark it
+as restricted. It records a restricted region as `restricted` with error code
+`SqlProvisioningRestricted` and does not allocate PostgreSQL there.
+The result is cached for each region. A failed capability read or any other
+status is a `probe_error`, like other Azure configuration failures. The
+capability read is limited by the remaining preflight time, and the selector
+checks the deadline again before it starts a PostgreSQL probe. Azure AI Search has no
 equivalent capacity API, so the default list relies on the probe results above.
 
 Repository variable `RTC_POSTGRES_TEST_SIZES` defaults to `S,M`. Only `S` and
@@ -681,7 +685,8 @@ Malformed catalog data, authentication or configuration failures, command
 timeouts, and unconfirmed group cleanup report `probe_error` and stop the Azure
 test path. Safe no-selection results allow unrelated Azure tests to continue,
 but the PostgreSQL phase is skipped and reported as failed. Those tests use the
-first candidate region that is not SQL-restricted.
+first candidate region that accepts Azure SQL. If no candidate accepts Azure
+SQL, the selector fails, so the preflight job fails and no Azure tests start.
 
 The preflight job has a 65-minute limit: 45 minutes for candidate work, up to
 15 minutes for group deletion, and five minutes for job setup and reporting.
