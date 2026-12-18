@@ -573,6 +573,22 @@ with tempfile.TemporaryDirectory(prefix="rtc-aci-slots-") as directory:
 assert slots == {0, 1, 2, 3}
 assert re.search(r"name: Release ACI capacity.*?if: always\(\).*?run: make cleanup-azure-resources",
                  worker, re.S)
+delayed = worker.split("- name: Collect delayed ACI activity", 1)[1].split("- name:", 1)[0]
+assert "!cancelled() && failure() && steps.resource_group.outcome == 'success'" in delayed
+assert "timeout-minutes: 2" in delayed
+assert "timeout --kill-after=5s 100s" in delayed
+assert "--activity-log" in delayed
+assert 'workflow-failure "$ACTIVITY_STARTED" workflow azure' in delayed
+assert "steps.resource_group.outputs.started" in delayed
+assert "continue-on-error: true" in delayed
+assert worker.index("name: Release ACI capacity") < worker.index("name: Collect delayed ACI activity")
+assert worker.index("name: Collect delayed ACI activity") < worker.index("name: Upload delayed ACI activity")
+delayed_upload = worker.split("- name: Upload delayed ACI activity", 1)[1].split("  cleanup-aci-resources:", 1)[0]
+assert "steps.delayed_activity.outcome == 'success'" in delayed_upload
+assert "steps.delayed_activity.outcome == 'failure'" in delayed_upload
+assert "name: azure-test-diagnostics-aci-delayed" in delayed_upload
+create_group = worker.split("- name: Create Azure Resource Group", 1)[1].split("- name:", 1)[0]
+assert create_group.index('echo "started=') < create_group.index("az group create")
 assert "rrttest-${{ github.run_id }}-${{ github.run_attempt }}-aci" in worker
 # ACI capacity differs from the PostgreSQL and OpenAI regions, so ACI has its own setting.
 assert "AZURE_LOCATION: ${{ vars.RTC_ACI_TEST_LOCATION || 'southcentralus' }}" in worker

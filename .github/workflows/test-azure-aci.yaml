@@ -124,9 +124,11 @@ jobs:
         run: bash .github/scripts/azure-cli-with-refresh.sh --install
 
       - name: Create Azure Resource Group
+        id: resource_group
         timeout-minutes: 5
         run: |
           set -euo pipefail
+          echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           az group create --name "$AZURE_RESOURCE_GROUP" --location "$AZURE_LOCATION" \
             --subscription "$AZURE_SUBSCRIPTION_ID" --output none \
             --tags "creationTime=$(date +%s)"
@@ -241,6 +243,28 @@ jobs:
         if: always()
         timeout-minutes: 15
         run: make cleanup-azure-resources
+
+      - name: Collect delayed ACI activity
+        id: delayed_activity
+        if: ${{ !cancelled() && failure() && steps.resource_group.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          ACTIVITY_STARTED: ${{ steps.resource_group.outputs.started }}
+        run: |
+          set -euo pipefail
+          mkdir -p azure-test-diagnostics-delayed
+          timeout --kill-after=5s 100s node .github/scripts/collect-azure-test-diagnostics.js \
+            --activity-log azure-test-diagnostics-delayed "$AZURE_SUBSCRIPTION_ID" \
+            "$AZURE_RESOURCE_GROUP" workflow-failure "$ACTIVITY_STARTED" workflow azure
+
+      - name: Upload delayed ACI activity
+        if: ${{ !cancelled() && (steps.delayed_activity.outcome == 'success' || steps.delayed_activity.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: azure-test-diagnostics-aci-delayed
+          path: azure-test-diagnostics-delayed
+          if-no-files-found: warn
 
   cleanup-aci-resources:
     name: Fallback ACI resource cleanup

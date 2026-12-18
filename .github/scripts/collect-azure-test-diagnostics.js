@@ -20,8 +20,10 @@ limitations under the License.
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { isIP } = require("node:net");
 
 const LIMITS = { totalMs: 90000, requestMs: 10000, requests: 24, items: 20, bytes: 2 * 1024 * 1024 };
+const ACTIVITY_PAGES = 4;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOKEN = /^[a-z0-9_.:/-]{1,256}$/i;
 const TIME = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
@@ -109,6 +111,8 @@ function resource(value, scope) {
     containers: containers(p.containers), initContainers: containers(p.initContainers),
     containersTruncated: [p.containers, p.initContainers].some((v) => Array.isArray(v) && v.length > LIMITS.items),
     containerGroupProfileId: scopedId(object(p.containerGroupProfile).id, scope),
+    dnsServers: array(object(p.dhcpOptions).dnsServers)
+      .filter((value) => typeof value === "string" && value.length <= 45 && /^[a-f0-9:.]+$/i.test(value) && isIP(value)),
     profiles: array(p.containerGroupProfiles).map((item) => {
       const profile = object(item);
       return {
@@ -123,6 +127,8 @@ function resource(value, scope) {
       return {
         id: scopedId(subnet.id, scope), provisioningState: text(sp.provisioningState),
         natGatewayId: scopedId(object(sp.natGateway).id, scope),
+        networkSecurityGroupId: scopedId(object(sp.networkSecurityGroup).id, scope),
+        routeTableId: scopedId(object(sp.routeTable).id, scope),
       };
     }),
     subnetIds: array(p.subnetIds).map((subnet) => scopedId(object(subnet).id, scope)),
@@ -171,6 +177,78 @@ function collectionOutcome(report, file) {
     return { exitCode: 1, message: `Failure diagnostics truncated; reads succeeded but evidence is incomplete. See ${file} truncations.` };
   }
   return { exitCode: 0, message: null };
+}
+
+function activityNextPage(value, initial) {
+  if (typeof value !== "string" || value.length > 8192) return null;
+  const expected = new URL(initial);
+  let next;
+  try { next = new URL(value); } catch { return null; }
+  if (!value.startsWith(`${expected.origin}${expected.pathname}?`) ||
+      next.origin !== expected.origin || next.pathname !== expected.pathname ||
+      next.username || next.password || value.includes("#")) return null;
+  const allowed = new Set([...expected.searchParams.keys(), "$skiptoken"]);
+  for (const key of next.searchParams.keys()) {
+    if (!allowed.has(key) || next.searchParams.getAll(key).length !== 1 ||
+        (key !== "$skiptoken" && next.searchParams.get(key) !== expected.searchParams.get(key))) return null;
+  }
+  const token = next.searchParams.get("$skiptoken");
+  if (!token || token.length > 4096) return null;
+  // Keep the original scope and time filter even when Azure omits them from its continuation URL.
+  expected.searchParams.set("$skiptoken", token);
+  return expected.href;
+}
+
+function diagnosticSummary(report) {
+  const lines = [
+    "Failure diagnostic summary",
+    `Application: ${report.app}`,
+    `Window: ${report.deploymentStarted} to ${report.collectedAt}`,
+    `Capture: ${report.captureMode}`,
+    `Scope: ${report.scope ?? "Radius logs only"}`,
+    "Resource-group membership does not prove application ownership.",
+    "If collection was stopped, read errors and truncations can be incomplete. Check the collector exit status.",
+    "",
+  ];
+  if (report.platform === "azure") {
+    const codes = new Set([
+      ...report.activity.flatMap((event) => event.errorCodes),
+      ...report.radiusLogs.flatMap((log) => log.records.flatMap((record) => record.errorCodes)),
+    ]);
+    lines.push(
+      `Observed error codes: ${[...codes].join(", ") || "none in this bounded snapshot"}`,
+      "ACI registry root cause: unknown; ARM and Radius HTTP statuses are not registry HTTP statuses.",
+      "",
+      "Resource states and network links:",
+    );
+    for (const item of report.resources) {
+      lines.push(`${item.id}: ${item.provisioningState ?? item.state ?? "unknown"}`);
+      for (const subnet of item.subnets) {
+        lines.push(`  Subnet ${subnet.id}: NAT=${subnet.natGatewayId ?? "not returned"}; NSG=${subnet.networkSecurityGroupId ?? "not returned"}; routes=${subnet.routeTableId ?? "not returned"}`);
+      }
+      if (item.dnsServers.length) lines.push(`  Custom DNS: ${item.dnsServers.join(", ")}`);
+    }
+    if (!report.resources.length) lines.push("No resource state available in this capture.");
+    lines.push("", "Activity timeline (newest first):");
+    for (const event of report.activity) {
+      lines.push(`${event.eventTimestamp ?? "unknown time"} ${event.operation ?? "unknown operation"} ${event.status ?? "unknown status"} ${event.errorCodes.join(", ")} resource=${event.resourceId} correlation=${event.correlationId ?? "not returned"} request=${event.serviceRequestId ?? "not returned"}`);
+    }
+    if (!report.activity.length) lines.push("No events returned; delayed or missing events do not prove that no operation occurred.");
+    lines.push(
+      "",
+      "Evidence limits:",
+      "- Original Azure response headers and registry HTTP responses require engine/provider evidence.",
+      "- NGroups-managed child events may not be exposed by the containerGroups API.",
+      "- Provisioned network resources do not prove connectivity on the ACI image-pull path.",
+      "- Radius logs are bounded tails, not a complete operation trace.",
+    );
+  }
+  lines.push(
+    `Failed reads: ${report.errors.map((error) => `${error.operation}:${error.reason}`).join(", ") || "none"}`,
+    `Truncated collections: ${report.truncations.join(", ") || "none reported"}`,
+    "When available, use deployment-error.json from the pre-cleanup artifact for CLI trace IDs and ACI error-target IDs.",
+  );
+  return `${lines.join("\n")}\n`;
 }
 
 function errorCodes(value) {
@@ -426,15 +504,17 @@ function runAz(args, timeoutMs, command = "az", prefix = [], parse = JSON.parse)
 }
 
 async function collect({ subscription, group, app, started, resourceType = "", platform = "azure",
+  activityOnly = false,
   save, run = runAz, runKubernetes = (args, timeout, parse) => runAz(args, timeout, "kubectl", [], parse),
   now = Date.now }) {
   const deadline = now() + LIMITS.totalMs;
   let requests = 0;
-  if (!/^[a-z0-9_-]{1,128}$/i.test(app) || !TIME.test(started)) {
+  if (!/^[a-z0-9_-]{1,128}$/i.test(app) || !TIME.test(started) || (activityOnly && platform !== "azure")) {
     throw new Error("invalid-diagnostic-context");
   }
   const report = {
     schemaVersion: 1, app, resourceType, platform, scope: null, deploymentStarted: started,
+    captureMode: activityOnly ? "activity-log-only" : "failure-snapshot",
     collectedAt: new Date(now()).toISOString(), limits: LIMITS,
     scopeNote: "Cluster log snapshot and optional Azure test resource group snapshot; records are not attributed to an app.",
     omitted: "Free-text messages, detailStatus, raw errors, headers, URL queries, tags, env, commands, credentials, deployment parameters and outputs.",
@@ -476,7 +556,7 @@ async function collect({ subscription, group, app, started, resourceType = "", p
     }
     return result.value;
   }
-  const pods = await kubernetes("radius-pods", ["get", "pods", "-n", "radius-system", "-o", "json"]);
+  const pods = activityOnly ? null : await kubernetes("radius-pods", ["get", "pods", "-n", "radius-system", "-o", "json"]);
   if (pods !== null && !Array.isArray(object(pods).items)) {
     report.errors.push({ operation: "radius-pods", reason: "invalid-list-shape" });
     save(report);
@@ -528,6 +608,45 @@ async function collect({ subscription, group, app, started, resourceType = "", p
       return null;
     }
     return result.value;
+  }
+  async function collectActivityLog() {
+    const filter = `eventTimestamp ge '${started}' and eventTimestamp le '${report.collectedAt}' and resourceGroupName eq '${group}'`;
+    const select = "resourceId,eventTimestamp,correlationId,operationId,eventDataId,operationName,status,subStatus,properties";
+    const initial = `https://management.azure.com/subscriptions/${subscription}/providers/microsoft.insights/eventtypes/management/values?api-version=2015-04-01&$filter=${encodeURIComponent(filter)}&$select=${select}`;
+    const events = [];
+    const seen = new Set();
+    let url = initial;
+    let pages = 0;
+    let complete = false;
+    while (pages < ACTIVITY_PAGES) {
+      const log = await get("activity-log", url);
+      if (log === null) break;
+      if (!Array.isArray(log.value)) {
+        report.errors.push({ operation: "activity-log", reason: "invalid-list-shape" });
+        break;
+      }
+      pages++;
+      for (const event of log.value) events.push(event);
+      report.activity = selectActivity(events, scope);
+      const entry = { operation: "activity-log", returned: events.length, kept: report.activity.length, pages };
+      const index = report.collections.findIndex((item) => item.operation === "activity-log");
+      if (index < 0) report.collections.push(entry);
+      else report.collections[index] = entry;
+      save(report);
+      if (log.nextLink === undefined || log.nextLink === null || log.nextLink === "") { complete = true; break; }
+      url = activityNextPage(log.nextLink, initial);
+      if (!url || seen.has(url)) {
+        report.errors.push({ operation: "activity-log", reason: "invalid-or-repeated-continuation" });
+        break;
+      }
+      seen.add(url);
+    }
+    if ((pages > 0 && !complete) || events.length > LIMITS.items) report.truncations.push("activity-log");
+    save(report);
+  }
+  if (activityOnly) {
+    await collectActivityLog();
+    return report;
   }
   function page(label, response) {
     if (response === null) return [];
@@ -595,18 +714,7 @@ async function collect({ subscription, group, app, started, resourceType = "", p
     }
     save(report);
   }
-  // Activity Log data can arrive late. Do not poll or retry the deployment.
-  const filter = `eventTimestamp ge '${started}' and eventTimestamp le '${report.collectedAt}' and resourceGroupName eq '${group}'`;
-  const select = "resourceId,eventTimestamp,correlationId,operationId,eventDataId,operationName,status,subStatus,properties";
-  const log = await get("activity-log", `https://management.azure.com/subscriptions/${subscription}/providers/microsoft.insights/eventtypes/management/values?api-version=2015-04-01&$filter=${encodeURIComponent(filter)}&$select=${select}`);
-  if (log !== null && Array.isArray(log.value)) {
-    report.activity = selectActivity(log.value, scope);
-    if (log.nextLink || log.value.length > LIMITS.items) report.truncations.push("activity-log");
-    report.collections.push({ operation: "activity-log", returned: log.value.length, kept: report.activity.length });
-  } else if (log !== null) {
-    report.errors.push({ operation: "activity-log", reason: "invalid-list-shape" });
-  }
-  save(report);
+  await collectActivityLog();
   // The list API omits some instance-view data; GET each discovered child group.
   for (const id of groups) {
     const detail = await get("container-group-instance-view", `https://management.azure.com${id}?api-version=2024-11-01-preview`);
@@ -675,11 +783,15 @@ if (require.main === module) {
       process.exitCode = 1;
     }
   } else {
-    const [directory, subscription, group, app, started, resourceType, platform = "azure"] = process.argv.slice(2);
-    const file = platform === "azure" ? "azure.json" : "radius.json";
+    const activityOnly = process.argv[2] === "--activity-log";
+    const [directory, subscription, group, app, started, resourceType, platform = "azure"] = process.argv.slice(activityOnly ? 3 : 2);
+    const file = activityOnly ? "activity.json" : platform === "azure" ? "azure.json" : "radius.json";
     collect({
-      subscription, group, app, started, resourceType, platform,
-      save: (report) => fs.writeFileSync(path.join(directory, file), `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 }),
+      subscription, group, app, started, resourceType, platform, activityOnly,
+      save: (report) => {
+        fs.writeFileSync(path.join(directory, file), `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
+        fs.writeFileSync(path.join(directory, "summary.txt"), diagnosticSummary(report), { mode: 0o600 });
+      },
     }).then((report) => {
       const outcome = collectionOutcome(report, file);
       if (outcome.message) console.error(outcome.message);
@@ -691,4 +803,5 @@ if (require.main === module) {
   }
 }
 
-module.exports = { collect, runAz, resource, activity, logRecords, operationState, deploymentErrors, collectionOutcome, LIMITS };
+module.exports = { collect, runAz, resource, activity, logRecords, operationState, deploymentErrors, collectionOutcome,
+  diagnosticSummary, LIMITS };

@@ -22,7 +22,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { collect, runAz, resource, activity, logRecords, operationState, deploymentErrors, collectionOutcome, LIMITS } = require("../collect-azure-test-diagnostics.js");
+const { collect, runAz, resource, activity, logRecords, operationState, deploymentErrors, collectionOutcome,
+  diagnosticSummary, LIMITS } = require("../collect-azure-test-diagnostics.js");
 
 const subscription = "11111111-1111-1111-1111-111111111111";
 const group = "rrttest-123-1-bicep";
@@ -562,7 +563,7 @@ test("Activity Log retains distinct failures and recent context beyond the item 
   assert.deepEqual(report.activity, [
     ...events.slice(0, 15), ...events.slice(25, 30),
   ].map((event) => activity(event, scope)));
-  assert.deepEqual(report.collections.at(-1), { operation: "activity-log", returned: 31, kept: 20 });
+  assert.deepEqual(report.collections.at(-1), { operation: "activity-log", returned: 31, kept: 20, pages: 1 });
   assert.deepEqual(report.errors, []);
   assert.deepEqual(report.truncations, ["activity-log"]);
   assert.deepEqual(collectionOutcome(report, "azure.json"), {
@@ -597,13 +598,13 @@ test("more than 20 distinct failures keep the newest failures, not routine progr
       ? [activityEvent(100), ...failures] : [] },
   }));
   assert.deepEqual(report.activity, failures.slice(5).reverse().map((event) => activity(event, scope)));
-  assert.deepEqual(report.collections.at(-1), { operation: "activity-log", returned: 26, kept: 20 });
+  assert.deepEqual(report.collections.at(-1), { operation: "activity-log", returned: 26, kept: 20, pages: 1 });
   assert.deepEqual(report.errors, []);
   assert.deepEqual(report.truncations, ["activity-log"]);
   assert.equal(collectionOutcome(report, "azure.json").exitCode, 1);
 });
 
-test("Activity Log next pages remain explicit, unfollowed truncation even below the item limit", async () => {
+test("Activity Log rejects foreign next pages and reports incomplete evidence", async () => {
   const { report, calls, snapshots } = await withMock(async (args) => ({
     value: args[4].includes("/management/values?")
       ? { value: [activityEvent(1)], nextLink: `https://evil.invalid/${secret}` }
@@ -611,11 +612,134 @@ test("Activity Log next pages remain explicit, unfollowed truncation even below 
   }));
   assert.equal(calls.length, 12);
   assert.deepEqual(report.activity, [activity(activityEvent(1), scope)]);
-  assert.deepEqual(report.collections.at(-1), { operation: "activity-log", returned: 1, kept: 1 });
-  assert.deepEqual(report.errors, []);
+  assert.deepEqual(report.collections.at(-1), { operation: "activity-log", returned: 1, kept: 1, pages: 1 });
+  assert.deepEqual(report.errors, [{ operation: "activity-log", reason: "invalid-or-repeated-continuation" }]);
   assert.deepEqual(report.truncations, ["activity-log"]);
   assert.equal(collectionOutcome(report, "azure.json").exitCode, 1);
   assert.ok(snapshots.every((snapshot) => !snapshot.includes(secret)));
+});
+
+test("Activity Log finds later-page failures without changing scope, time filter or secret filtering", async () => {
+  let pages = 0;
+  const { report, calls, snapshots } = await withMock(async (args) => {
+    const url = new URL(args[4]);
+    if (!url.pathname.endsWith("/management/values")) return { value: { value: [] } };
+    pages++;
+    if (pages === 1) {
+      return { value: { value: Array.from({ length: LIMITS.items }, (_, i) => activityEvent(100 + i)),
+        nextLink: `${url.origin}${url.pathname}?$skiptoken=opaque%2Bcursor` } };
+    }
+    assert.equal(url.searchParams.get("$skiptoken"), "opaque+cursor");
+    assert.match(url.searchParams.get("$filter"), new RegExp(`resourceGroupName eq '${group}'`));
+    assert.ok(url.searchParams.get("$select").includes("correlationId"));
+    return { value: { value: [activityEvent(1, "Failed", "RegistryErrorResponse")] } };
+  });
+  assert.equal(pages, 2);
+  assert.equal(calls.length, 13);
+  assert.ok(report.activity.some((event) => event.errorCodes.includes("RegistryErrorResponse")));
+  assert.deepEqual(report.collections.at(-1), { operation: "activity-log", returned: 21, kept: 20, pages: 2 });
+  assert.deepEqual(report.truncations, ["activity-log"], "retention remains bounded and explicit");
+  assert.ok(snapshots.every((snapshot) => !snapshot.includes(secret) && !snapshot.includes("opaque")));
+});
+
+test("Activity Log rejects changed filters, API versions, credentials and malformed continuation URLs", async () => {
+  for (const change of [
+    (url) => url.replace("https:", "http:"),
+    (url) => url.replace("management.azure.com", `user:${secret}@management.azure.com`),
+    (url) => url.replace(`/subscriptions/${subscription}`, `/subscriptions/${aciTargets[0]}`),
+    (url) => url.replace("management/values", "management/../values"),
+    (url) => `${url}#${secret}`,
+    (url) => `${url}#`,
+    (url) => `${url}&$skiptoken=duplicate`,
+    (url) => `${url}&password=${secret}`,
+    (url) => `${url}&$filter=resourceGroupName%20eq%20%27other%27`,
+    (url) => `${url}&api-version=unknown`,
+    (url) => `${url}&$select=properties`,
+    () => false,
+  ]) {
+    const { report, calls } = await withMock(async (args) => {
+      const url = new URL(args[4]);
+      return { value: url.pathname.endsWith("/management/values")
+        ? { value: [activityEvent(1)], nextLink: change(`${url.origin}${url.pathname}?$skiptoken=cursor`) }
+        : { value: [] } };
+    });
+    assert.equal(calls.length, 12);
+    assert.ok(report.errors.some((error) => error.reason === "invalid-or-repeated-continuation"));
+    assert.ok(!JSON.stringify(report).includes(secret));
+  }
+});
+
+test("Activity Log preserves partial results on a later-page error and caps pages or repeated cursors", async () => {
+  for (const mode of ["denied", "repeat", "limit"]) {
+    let pages = 0;
+    const { report, snapshots } = await withMock(async (args) => {
+      const url = new URL(args[4]);
+      if (!url.pathname.endsWith("/management/values")) return { value: { value: [] } };
+      pages++;
+      if (mode === "denied" && pages === 2) return { error: "azure-cli-failed", exitCode: 3 };
+      return { value: { value: [activityEvent(pages)],
+        nextLink: `${url.origin}${url.pathname}?$skiptoken=${mode === "repeat" ? 1 : pages}` } };
+    });
+    assert.equal(pages, mode === "limit" ? 4 : 2);
+    assert.ok(report.activity.length > 0);
+    assert.ok(snapshots.some((snapshot) => JSON.parse(snapshot).activity.length > 0));
+    assert.ok(report.truncations.includes("activity-log"));
+    assert.equal(collectionOutcome(report, "azure.json").exitCode, 1);
+  }
+});
+
+test("activity-only snapshots work after deletion without Kubernetes or resource inventory reads", async () => {
+  const { report, calls } = await withMock(async (args) => {
+    assert.ok(args[4].includes("/management/values?"));
+    return { value: { value: [activityEvent(1, "Failed", "RegistryErrorResponse")] } };
+  }, {
+    activityOnly: true,
+    runKubernetes: () => assert.fail("post-cleanup activity must not require the cluster"),
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(report.captureMode, "activity-log-only");
+  assert.deepEqual(report.resources, []);
+  assert.deepEqual(report.radiusLogs, []);
+  assert.equal(report.activity[0].status, "Failed");
+  assert.equal(report.errors.length, 0);
+  const spent = await withMock(() => assert.fail("must not read after the deadline"), {
+    activityOnly: true, now: (() => { let calls = 0; return () => calls++ ? LIMITS.totalMs + 1 : 0; })(),
+  });
+  assert.ok(spent.report.errors.some((error) => error.reason === "collection-budget-exhausted"));
+});
+
+test("network links and summaries retain useful evidence without claiming a registry cause", async () => {
+  const subnetId = id("Microsoft.Network/virtualNetworks", "vnet/subnets/default");
+  const natGatewayId = id("Microsoft.Network/natGateways", "nat");
+  const networkSecurityGroupId = id("Microsoft.Network/networkSecurityGroups", "nsg");
+  const routeTableId = id("Microsoft.Network/routeTables", "routes");
+  const { report } = await withMock(async (args) => {
+    const url = new URL(args[4]);
+    if (url.pathname.endsWith("/virtualNetworks")) return { value: { value: [{
+      id: id("Microsoft.Network/virtualNetworks", "vnet"), properties: {
+        provisioningState: "Succeeded", dhcpOptions: { dnsServers: ["10.0.0.4", secret, `fe80::1%${secret}`, { secret }] },
+        subnets: [{ id: subnetId, properties: {
+          natGateway: { id: natGatewayId }, networkSecurityGroup: { id: networkSecurityGroupId },
+          routeTable: { id: routeTableId }, addressPrefix: secret,
+        } }],
+      },
+    }] } };
+    if (url.pathname.endsWith("/management/values")) return { value: { value: [activityEvent(1, "Failed", registryCode)] } };
+    return { value: { value: [] } };
+  });
+  const vnet = report.resources[0];
+  assert.deepEqual(vnet.dnsServers, ["10.0.0.4"]);
+  assert.deepEqual(vnet.subnets[0], {
+    id: subnetId, provisioningState: null, natGatewayId, networkSecurityGroupId, routeTableId,
+  });
+  const summary = diagnosticSummary(report);
+  assert.ok(summary.includes(registryCode) && summary.includes(routeTableId));
+  assert.ok(summary.includes(networkSecurityGroupId) && summary.includes("10.0.0.4"));
+  assert.match(summary, /registry root cause: unknown/);
+  assert.match(summary, /not registry HTTP statuses/);
+  assert.match(summary, /do not prove connectivity/);
+  assert.ok(!summary.includes(secret));
+  assert.ok(!JSON.stringify(report).includes(secret));
 });
 
 test("exact item limit is not truncation; failed reads still take precedence over truncation", async () => {
