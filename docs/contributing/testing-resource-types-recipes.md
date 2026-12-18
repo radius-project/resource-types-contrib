@@ -808,11 +808,39 @@ stall; the workflow still performs its final resource-group cleanup.
 
 The JSON file contains an allowlist of resource IDs, provisioning states,
 container image references, container states, event names/counts/timestamps,
-subnet and NAT links, and Activity Log operation/status/correlation/request IDs
+subnet, NAT, NSG and route-table links, custom DNS server IP addresses, and
+Activity Log operation/status/correlation/request IDs
 when Azure returns them. This is a snapshot of the test's dedicated resource
 group, not proof that every resource belongs to the failed app. It includes
 NGroups, container group profiles, standard container groups, VNets, NAT
 gateways, load balancers, and public IP resource states.
+Network links are kept only when they point into that resource group. The
+summary prints `not returned or outside the resource group` when Azure returns
+no link or the link points to another resource group.
+These are configured links, not effective NSG rules, routes, DNS results, or a
+connectivity test from ACI.
+
+Each Azure resource snapshot, Activity Log snapshot and Kubernetes log snapshot
+also has a `summary.txt` file. For Azure, it lists
+observed error codes, resource states, network links, and a timestamped Activity
+Log timeline with correlation and service-request IDs when available. It shows
+failed reads and truncation without copying raw error messages. Read the
+collector status as well: a stopped collector can leave a partial summary.
+An ARM or Radius HTTP status is not the registry's HTTP status. The summary
+does not infer a registry root cause from these statuses or from an empty log.
+
+After an ACI workflow failure, the worker takes one more Activity Log snapshot
+after its existing resource-group cleanup attempt. A failed test, pack
+deployment, or later workflow step starts this snapshot. The separate artifact is
+`azure-test-diagnostics-aci-delayed`, with `activity.json` and `summary.txt`.
+Its query starts at resource-group creation and ends when this later snapshot
+starts. It can read events for a deleted group without the Kubernetes cluster.
+It has the same collection bounds and a two-minute workflow step limit.
+Collection errors remain visible, and the original test failure remains a
+failure. This step does not delay cleanup, add a sleep, retry a deployment,
+or run after cancellation. It is not guaranteed to capture all delayed events.
+It uses the existing Azure login and does not add permissions or enable paid
+diagnostic settings.
 
 For every Azure failure, the collector saves a resource-group inventory and
 OpenAI account, model deployment, Cosmos DB account, MongoDB database, and
@@ -909,6 +937,10 @@ debug output. Thus original PUT/poll response headers, registry HTTP responses,
 and free-text image-pull detail remain unavailable. Use the saved resource IDs,
 timestamps, and correlation IDs for a provider investigation. These diagnostics
 do not establish or fix the cause of a registry failure.
+To show these missing details to end users, the deployment engine must capture
+safe original response metadata and expose it through Radius. That change is
+outside this repository. Do not copy raw HTTP headers or enable provider logs
+with credentials to fill this gap.
 
 Azure resource collection uses only GET requests, scoped to the configured
 subscription and test resource group. For local runs without
@@ -918,25 +950,35 @@ That lookup uses the same time and request budget.
 Each request has a 10-second limit and a 2 MiB response
 limit. Each collection has a shared 90-second budget and at most 24 Azure and Kubernetes requests.
 The shell stops the collector after 100 seconds, with a further 5-second kill
-limit. Only the first page and at most 20 items per list are kept; pagination
-URLs are never followed. For Activity Log, the collector selects from all events
-in that bounded response, not just its first 20 events. The query covers the test
+limit. Resource lists keep only the first page and at most 20 items.
+Activity Log reads at most four pages within the same request and time budgets.
+The collector reads container-group instance views first, because their
+container events are the most direct image-pull evidence. It keeps one request
+for the first Activity Log page, and the Activity Log can then use any requests
+that remain.
+Each continuation must use the same Azure host, path, subscription, API version,
+time filter, and field selection. Path letter case can differ. The collector
+appends only the continuation token, as Azure encoded it, to its original query.
+It rejects changed scope, unknown query fields, unsafe token characters,
+credentials, fragments, and repeated tokens. Tokens are not saved.
+For Activity Log, the collector selects from all events
+in those bounded responses, not just the first 20 events. The query covers the test
 resource group from deployment start through snapshot start. It requests only the
 fields used for diagnostics, without the unsupported `$top` query parameter.
 It gives priority to records with structured error codes or Failed/Canceled
 status. It keeps the newest record for each distinct resource, operation, status,
 substatus, and error-code set before it fills the remaining slots with repeats.
 The selected records are saved in timestamp order, newest first. An older failure
-in the returned page can thus survive newer cleanup progress and repeated retries.
-Events on later pages remain unavailable.
+in any returned page can thus survive newer cleanup progress and repeated retries.
+Events beyond the page or request limit remain unavailable.
 Partial results are saved after each request.
 `errors`, `truncations`, and `collector-status.txt` report failed API calls,
 invalid responses, and bounds. Missing permissions and unsupported APIs produce
 a failed-call entry with the CLI exit code. Raw provider errors are withheld
 to prevent secret exposure, so the artifact cannot distinguish those two causes.
-`collections` records the number of returned and retained events. Activity Log
-truncation remains explicit when a next page exists or the response exceeds
-20 events. The collector still returns exit code 1 for any truncation: it does
+`collections` records the number of returned and retained events and pages read.
+Activity Log truncation remains explicit when a next page could not be read or
+the responses exceed 20 events. The collector still returns exit code 1 for any truncation: it does
 not claim complete evidence. If reads succeeded and only truncation remains, its
 message says `Failure diagnostics truncated`. Failed reads or invalid responses
 retain the `Failure diagnostics incomplete` message and exit code 1, even when
@@ -953,11 +995,13 @@ requires Azure CLI with an existing login.
 It does not change permissions. In CI, its Azure CLI calls use the same login
 renewal wrapper as the tests. Missing tools are reported and cleanup still runs.
 
-Offline checks require Node.js, Bash, `jq`, and GNU `timeout`; no Azure login is needed:
+Run offline checks on Linux with Node.js, Bash, Python 3, `jq`, and GNU coreutils.
+No Azure login is needed:
 
 ```bash
 node --test .github/scripts/tests/test-azure-test-diagnostics.js
 bash .github/scripts/tests/test-azure-diagnostics-integration.sh
+bash .github/scripts/tests/test-aci-quota-recovery.sh
 make test-recipe-pack-entries-unit
 ```
 
