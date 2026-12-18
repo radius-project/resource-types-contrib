@@ -73,6 +73,22 @@ resource kubernetesRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/objectstorage:latest'
       }
+      'Radius.Dapr/stateStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/daprstatestores:latest'
+      }
+      'Radius.Dapr/pubSubBrokers': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/daprpubsubbrokers:latest'
+      }
+      'Radius.Dapr/secretStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/daprsecretstores:latest'
+      }
+      'Radius.Dapr/configurationStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/daprconfigurationstores:latest'
+      }
     }
   }
 }

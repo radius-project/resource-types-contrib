@@ -1,6 +1,6 @@
 # Kubernetes Terraform Recipe Pack
 
-This opt-in pack registers 13 Kubernetes Recipes with `kind: terraform`.
+This opt-in pack registers 17 Kubernetes Recipes with `kind: terraform`.
 The Bicep file registers only the pack, named `kubernetes-terraform`. It does
 not change the built-in `default` pack, create an Environment, or deploy
 application resources. These are development services, not managed production
@@ -35,6 +35,9 @@ databases or messaging services.
   Cluster image-pull credentials are a separate operator task. Local build
   contexts require the operator-managed PVC described in the
   [containerImages guide](../../Compute/containerImages/README.md).
+- The Dapr control plane on the cluster for the `Radius.Dapr` types. The
+  pack does not install it. See
+  [Prerequisite: Dapr](../kubernetes/README.md#prerequisite-dapr).
 
 ## Register and attach
 
@@ -117,8 +120,12 @@ There is no Terraform publication service in this change.
 | `Radius.Data/sqlServerDatabases` | `Data/sqlServerDatabases/recipes/kubernetes/terraform` | Main pin (merged #515) |
 | `Radius.Data/mongoDatabases` | `Data/mongoDatabases/recipes/kubernetes/terraform` | Main pin (merged #516) |
 | `Radius.Storage/objectStorage` | `Storage/objectStorage/recipes/kubernetes/terraform` | Main pin (merged #517) |
+| `Radius.Dapr/stateStores` | `Dapr/stateStores/recipes/kubernetes/terraform` | Main pin (merged #405) |
+| `Radius.Dapr/pubSubBrokers` | `Dapr/pubSubBrokers/recipes/kubernetes/terraform` | Main pin (merged #405) |
+| `Radius.Dapr/secretStores` | `Dapr/secretStores/recipes/kubernetes/terraform` | Main pin (merged #405) |
+| `Radius.Dapr/configurationStores` | `Dapr/configurationStores/recipes/kubernetes/terraform` | Main pin (merged #405) |
 
-All 13 entries use main revision `14a0f2370eb153e6de73a4505929d1a25a8ecdfc`, selected on 2026-12-09 after #512, #515, and #516 merged. Their matching shared applications and helpers are now on main. Register the Resource Type schemas from this revision before deployment. Later merges do not update these immutable pins automatically.
+All 17 entries use main revision `14a0f2370eb153e6de73a4505929d1a25a8ecdfc`, selected on 2026-12-09 after #512, #515, and #516 merged. The Dapr modules have not changed since that revision. Their matching shared applications and helpers are now on main. Register the Resource Type schemas from this revision before deployment. Later merges do not update these immutable pins automatically.
 
 The pack is independent of the Bicep default-pack changes merged in [#518](https://github.com/radius-project/resource-types-contrib/pull/518) and does not change another author's work in [#359](https://github.com/radius-project/resource-types-contrib/pull/359).
 
@@ -151,7 +158,7 @@ Run the optional network check with Terraform installed:
 RTC_VERIFY_TERRAFORM_SOURCES=1 node --test .github/scripts/tests/test-kubernetes-terraform-pack.js
 ```
 
-It downloads all 13 exact Git sources into a temporary directory, runs
+It downloads all 17 exact Git sources into a temporary directory, runs
 `terraform init -backend=false -input=false` and `terraform validate`, and
 removes the directory. It does not run a plan or apply. SQL consent and the
 resource context remain unset input variables. This checks module inputs and

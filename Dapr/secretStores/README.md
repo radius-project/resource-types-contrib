@@ -18,7 +18,7 @@ The Kubernetes Recipes deploy only a Dapr component. They do not deploy a backin
 - **Default mode.** If the resource does not set `componentType`, the Recipe deploys a `secretstores.kubernetes` component. The component reads Kubernetes secrets in the namespace of the application. This mode is the same as the legacy `local-dev` Recipe.
 - **Bring-your-own mode.** If the resource sets `componentType`, the Recipe deploys the component with `componentType`, `version`, and `metadata` from the resource. This mode replaces `resourceProvisioning: 'manual'` in the legacy type.
 
-The Dapr control plane must be installed on the cluster. The Dapr component name is the resource name.
+The Dapr control plane must be installed on the cluster. The Dapr component name is the resource name. The [Kubernetes](../../recipe-packs/kubernetes/README.md), [Kubernetes Terraform](../../recipe-packs/kubernetes-terraform/README.md), and [Azure AKS](../../recipe-packs/azure-aks/README.md) Recipe Packs register these Recipes.
 
 ## Recipe Input Properties
 
