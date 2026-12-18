@@ -33,6 +33,18 @@ cat >"$TEST_ROOT/bin/az" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 echo "az $*" >>"$CALL_LOG"
+if [[ "$1" == rest ]]; then
+    [[ -z "${SQL_CAPABILITY_FAILS:-}" ]] || exit 1
+    url="${*##*--url }"
+    region="${url%%/capabilities*}"
+    region="${region##*/}"
+    if [[ ",${SQL_RESTRICTED_REGIONS:-}," == *",$region,"* ]]; then
+        echo Visible
+    else
+        echo Available
+    fi
+    exit 0
+fi
 command="$2"
 shift 2
 group=""
@@ -171,6 +183,39 @@ assert_json '.status == "unsupported"'
 reset "5 RegionRestricted" "5 RegionRestricted"
 RTC_POSTGRES_TEST_SIZES=S select_location westus3 eastus2 >/dev/null
 assert_json '.status == "restricted"'
+
+reset "0 ignored"
+[[ "$(SQL_RESTRICTED_REGIONS=eastus2 select_location eastus2 centralus)" == centralus ]] ||
+    fail "SQL restriction fallback"
+grep -Fq "probe group=$PROBE_GROUP region=centralus size=S" "$CALL_LOG" ||
+    fail "probe after SQL restriction"
+! grep -Fq "region=eastus2" "$CALL_LOG" || fail "SQL-restricted region must not be probed"
+grep -Fq "providers/Microsoft.Sql/locations/eastus2/capabilities" "$CALL_LOG" ||
+    fail "SQL capability query"
+assert_json '.status == "selected" and .attempts[0].region == "eastus2" and
+    .attempts[0].outcome == "restricted" and
+    .attempts[0].errorCode == "SqlProvisioningRestricted"'
+
+reset
+SQL_RESTRICTED_REGIONS=eastus2 RTC_POSTGRES_TEST_SIZES=S,M select_location eastus2 >/dev/null
+[[ "$(probe_count)" == 0 ]] || fail "SQL restriction must not allocate"
+[[ "$(grep -c 'Microsoft.Sql/locations/eastus2' "$CALL_LOG")" == 1 ]] ||
+    fail "SQL capability cached per region"
+assert_json '.status == "restricted" and (.attempts | length) == 2'
+
+reset "2 SkuNotAvailable"
+[[ "$(SQL_RESTRICTED_REGIONS=eastus2 RTC_POSTGRES_TEST_SIZES=S \
+    select_location eastus2 centralus)" == centralus ]] ||
+    fail "fallback region must accept SQL"
+assert_json '.status == "capacity_exhausted" and .location == "centralus"'
+
+reset "0 ignored"
+if SQL_CAPABILITY_FAILS=1 select_location westus3 >/dev/null; then
+    fail "SQL capability query failure must fail"
+fi
+[[ "$(probe_count)" == 0 ]] || fail "SQL capability failure must not allocate"
+assert_json '.status == "probe_error" and
+    .attempts[0].errorCode == "SqlCapabilityQueryFailed"'
 
 reset "3 CreateTimeout" "0 ignored"
 if select_location westus3 eastus2 >/dev/null; then fail "timeout must fail closed"; fi
