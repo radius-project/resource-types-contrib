@@ -103,6 +103,26 @@ sql_capability_status() {
         --query status --output tsv
 }
 
+# az rest sends one request and does not retry, so retry a failed read twice
+# (5s, then 10s). All attempts and waits share one budget of $2 seconds.
+read_sql_capability() {
+    local location="$1" end=$((SECONDS + $2)) wait=5 attempt left status
+    for attempt in 1 2 3; do
+        left=$((end - SECONDS))
+        ((left > 0)) || return 1
+        if status="$(sql_capability_status "$location" "$left")"; then
+            printf '%s\n' "$status"
+            return 0
+        fi
+        ((attempt < 3)) || return 1
+        left=$((end - SECONDS))
+        ((left > wait)) || return 1
+        echo "Azure SQL capability read for $location failed (attempt $attempt); retrying in ${wait}s." >&2
+        sleep "$wait"
+        wait=$((wait * 2))
+    done
+}
+
 # Only documented capability statuses are trusted. Any other value is unknown.
 sql_access() {
     case "${sql_region_status[$1]-}" in
@@ -209,7 +229,7 @@ for size in "${test_sizes[@]}"; do
         if [[ ! -v "sql_region_status[$location]" ]]; then
             sql_timeout=60
             if ((sql_timeout > remaining)); then sql_timeout="$remaining"; fi
-            sql_region_status[$location]="$(sql_capability_status "$location" "$sql_timeout")" ||
+            sql_region_status[$location]="$(read_sql_capability "$location" "$sql_timeout")" ||
                 sql_region_status[$location]=""
             remaining=$((selection_deadline - SECONDS))
             if ((remaining <= 0)); then
@@ -238,6 +258,13 @@ for size in "${test_sizes[@]}"; do
                 ;;
             *)
                 status=1
+                # Show what Azure sent; keep only safe characters for the log.
+                raw_sql_status="${sql_region_status[$location]:0:64}"
+                if [[ -z "$raw_sql_status" ]]; then
+                    echo "Azure SQL capability read for $location returned no status." >&2
+                else
+                    echo "Azure SQL capability status for $location is not documented: '${raw_sql_status//[^A-Za-z0-9._ -]/?}'." >&2
+                fi
                 jq -n '{outcome:"probe_error",errorCode:"SqlCapabilityQueryFailed"}' \
                     >"$work_dir/probe.json"
                 ;;

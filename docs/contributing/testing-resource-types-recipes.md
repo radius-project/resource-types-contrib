@@ -592,10 +592,13 @@ restriction reason. The selector trusts only the documented statuses:
 `Available` and `Default` allow the region, and `Visible` and `Disabled` mark it
 as restricted. It records a restricted region as `restricted` with error code
 `SqlProvisioningRestricted` and does not allocate PostgreSQL there.
-The result is cached for each region. A failed capability read or any other
-status is a `probe_error`, like other Azure configuration failures. The
-capability read is limited by the remaining preflight time, and the selector
-checks the deadline again before it starts a PostgreSQL probe. Azure AI Search has no
+The result is cached for each region. `az rest` sends one request and does not
+retry, so the selector retries a failed read twice, after 5 and then 10
+seconds. A failed capability read after these retries, or any undocumented
+status, is a `probe_error`, like other Azure configuration failures. The log
+shows the status that Azure returned, or that no status came back. All read
+attempts and waits share one limit: 60 seconds or the remaining preflight time,
+whichever is less. The selector checks the deadline again before it starts a PostgreSQL probe. Azure AI Search has no
 equivalent capacity API, so the default list relies on the probe results above.
 
 Repository variable `RTC_POSTGRES_TEST_SIZES` defaults to `S,M`. Only `S` and

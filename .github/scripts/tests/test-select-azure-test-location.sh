@@ -34,7 +34,11 @@ cat >"$TEST_ROOT/bin/az" <<'EOF'
 set -euo pipefail
 echo "az $*" >>"$CALL_LOG"
 if [[ "$1" == rest ]]; then
-    [[ -z "${SQL_CAPABILITY_FAILS:-}" ]] || exit 1
+    if [[ -n "${SQL_CAPABILITY_FAILS:-}" ]] &&
+        (($(grep -c '^az rest' "$CALL_LOG") <= SQL_CAPABILITY_FAILS)); then
+        echo "ERROR: Too Many Requests" >&2
+        exit 1
+    fi
     [[ -z "${SQL_DELAY:-}" ]] || sleep "$SQL_DELAY" </dev/null >/dev/null 2>&1
     url="${*##*--url }"
     region="${url%%/capabilities*}"
@@ -220,6 +224,8 @@ if SQL_STATUS=Unknown select_location westus3 >/dev/null; then
     fail "undocumented SQL status must fail"
 fi
 [[ "$(probe_count)" == 0 ]] || fail "undocumented SQL status must not allocate"
+[[ "$(grep -c '^az rest' "$CALL_LOG")" == 1 ]] || fail "a returned SQL status is not retried"
+grep -Fq "is not documented: 'Unknown'" "$TEST_ROOT/stderr" || fail "raw SQL status logged"
 assert_json '.status == "probe_error" and .attempts[0].errorCode == "SqlCapabilityQueryFailed"'
 
 reset "0 ignored"
@@ -237,12 +243,33 @@ reset "2 SkuNotAvailable"
 assert_json '.status == "capacity_exhausted" and .location == "centralus"'
 
 reset "0 ignored"
-if SQL_CAPABILITY_FAILS=1 select_location westus3 >/dev/null; then
+if SQL_CAPABILITY_FAILS=3 select_location westus3 >/dev/null; then
     fail "SQL capability query failure must fail"
 fi
 [[ "$(probe_count)" == 0 ]] || fail "SQL capability failure must not allocate"
+[[ "$(grep -c '^az rest' "$CALL_LOG")" == 3 ]] || fail "failed SQL read is tried three times"
+grep -Fq "attempt 1); retrying in 5s" "$TEST_ROOT/stderr" || fail "first SQL retry wait"
+grep -Fq "attempt 2); retrying in 10s" "$TEST_ROOT/stderr" || fail "second SQL retry wait"
+grep -Fq "returned no status" "$TEST_ROOT/stderr" || fail "failed SQL read logged"
 assert_json '.status == "probe_error" and
     .attempts[0].errorCode == "SqlCapabilityQueryFailed"'
+
+reset "0 ignored"
+[[ "$(SQL_CAPABILITY_FAILS=2 select_location westus3)" == westus3 ]] ||
+    fail "SQL read must recover after transient failures"
+[[ "$(grep -c '^az rest' "$CALL_LOG")" == 3 ]] || fail "transient SQL failure retried"
+[[ "$(probe_count)" == 1 ]] || fail "probe after SQL retry"
+assert_json '.status == "selected"'
+
+reset "0 ignored"
+if SQL_CAPABILITY_FAILS=3 RTC_POSTGRES_PREFLIGHT_TIMEOUT_SECONDS=8 \
+    select_location westus3 >/dev/null; then
+    fail "SQL retries past the budget must fail"
+fi
+[[ "$(grep -c '^az rest' "$CALL_LOG")" == 2 ]] ||
+    fail "SQL retry waits must stay within the read budget"
+[[ "$(probe_count)" == 0 ]] || fail "no probe after the SQL read budget"
+assert_json '.status == "probe_error"'
 
 reset "3 CreateTimeout" "0 ignored"
 if select_location westus3 eastus2 >/dev/null; then fail "timeout must fail closed"; fi
