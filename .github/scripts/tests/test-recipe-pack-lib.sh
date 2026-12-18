@@ -255,6 +255,10 @@ assert_eq "" "$actual" "direct-module gaps for kubernetes"
 actual="$(run_in_fixture rtc_list_direct_module_types azure-aks | tr '\n' ',')"
 assert_eq "Data/gadgets," "$actual" "direct-module gaps for azure-aks"
 
+# Image names must match publish-bicep-recipes.yaml, including Dapr prefixes.
+assert_eq "rediscaches" "$(run_in_fixture rtc_recipe_artifact_name Data/redisCaches)" "artifact for Data/redisCaches"
+assert_eq "daprstatestores" "$(run_in_fixture rtc_recipe_artifact_name Dapr/stateStores)" "artifact for Dapr/stateStores"
+
 mkdir -p "$FIXTURE_ROOT/recipe-packs/aaa-unmapped"
 touch "$FIXTURE_ROOT/recipe-packs/aaa-unmapped/main.bicep"
 if run_in_fixture rtc_list_platform_groups >/dev/null 2>&1; then
