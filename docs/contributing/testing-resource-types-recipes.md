@@ -662,7 +662,8 @@ and Azure inventory confirms that no new resources remain, the entry runner can
 retry once with the other approved size in the same region. It does not retry
 other failures and never changes region after the main group exists.
 
-Nightly Azure pack-entry tests then run in two separate 60-minute steps.
+Nightly Azure pack-entry tests then run in two separate steps: 80 minutes for
+`data-ai` and 40 minutes for `remaining`.
 The `data-ai` phase runs `Data/` and `AI/` entries except PostgreSQL. The
 `remaining` phase runs every other category, including storage, messaging,
 compute, and secrets. Each step sets its own deadline and retains six minutes
@@ -673,7 +674,9 @@ final job report; the next phase still runs after an entry failure. The
 330-minute job limit, PostgreSQL budget, generated-recipe budgets, and separate
 ACI coverage do not change. The two steps can use up to 120 minutes combined,
 instead of sharing one 60-minute limit; the job limit can still stop later
-work if several phases reach their limits.
+work if several phases reach their limits. In recent nightly runs, `data-ai`
+used 40 to 57 minutes and `remaining` used 8 to 11 minutes. One slow AI Search
+deployment can add more than 15 minutes, so `data-ai` gets the larger share.
 
 The sanitized preflight record is uploaded as a workflow artifact and rendered
 as a job-summary table. It contains no credentials or raw provider messages.
