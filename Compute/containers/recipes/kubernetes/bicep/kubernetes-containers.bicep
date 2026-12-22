@@ -4,6 +4,17 @@ param context object
 @description('Service account that the Recipe creates and runs the pods as. Leave empty to use the namespace default service account.')
 param serviceAccountName string = ''
 
+// Recipes that wrap this one, such as the gcp-kubernetes containers Recipe,
+// use these to give every pod platform settings, such as cloud credentials.
+@description('Kubernetes pod volumes to add to the pod, in pod spec form.')
+param extraVolumes array = []
+
+@description('Kubernetes volume mounts to add to every container, in container spec form.')
+param extraVolumeMounts array = []
+
+@description('Kubernetes environment variables to add to every container, in container spec form. A variable the container or a connection sets keeps its value.')
+param extraEnv array = []
+
 extension kubernetes with {
   kubeConfig: ''
   namespace: context.runtime.kubernetes.namespace
@@ -153,6 +164,7 @@ var rawConnectionEnvVars = reduce(items(resourceConnections), [], (acc, conn) =>
 
 // Managed secret references take precedence over an ordinary output with the same name.
 var connectionEnvVars = filter(rawConnectionEnvVars, envVar => !contains(secretConnectionEnvVarNames, envVar.name))
+var connectionEnvVarNames = concat(secretConnectionEnvVarNames, map(connectionEnvVars, envVar => envVar.name))
 
 // Use replicas from properties, default to 1 if not specified
 var replicaCount = resourceProperties.?replicas != null ? int(resourceProperties.replicas) : 1
@@ -175,7 +187,7 @@ var containerSpecs = reduce(containerItems, [], (acc, item) => concat(acc, [{
     } : {},
     // Add environment variables from container definition and connections
     // Connection environment variables are automatically added from output values
-    (contains(item.value, 'env') || length(connectionEnvVars) > 0 || length(validatedSecretConnectionEnvVars) > 0) ? {
+    (contains(item.value, 'env') || length(connectionEnvVars) > 0 || length(validatedSecretConnectionEnvVars) > 0 || length(extraEnv) > 0) ? {
       // Kubelet expands $(VAR) in an env var's value ONLY against env vars defined
       // earlier in this container's ordered env list. Emit secret/valueFrom env vars
       // FIRST so plain value env vars can compose them via $(VAR) without leaking
@@ -206,7 +218,9 @@ var containerSpecs = reduce(containerItems, [], (acc, item) => concat(acc, [{
               }])
             : envAcc),
         // 4. Ordinary connection values, unless an explicit variable uses the same name.
-        filter(connectionEnvVars, envVar => !contains(item.value.?env ?? {}, envVar.name))
+        filter(connectionEnvVars, envVar => !contains(item.value.?env ?? {}, envVar.name)),
+        // 5. Variables of a wrapping Recipe, unless the container or a connection sets the same name.
+        filter(extraEnv, envVar => !contains(item.value.?env ?? {}, envVar.name) && !contains(connectionEnvVarNames, envVar.name))
       )
     } : {},
     // Connections that surface secretName still inject that Kubernetes Secret via envFrom.
@@ -214,11 +228,11 @@ var containerSpecs = reduce(containerItems, [], (acc, item) => concat(acc, [{
       envFrom: secretNameEnvFrom
     } : {},
     // Add volume mounts if they exist
-    contains(item.value, 'volumeMounts') ? {
-      volumeMounts: reduce(item.value.volumeMounts, [], (vmAcc, vm) => concat(vmAcc, [{
+    (contains(item.value, 'volumeMounts') || length(extraVolumeMounts) > 0) ? {
+      volumeMounts: concat(reduce(item.value.?volumeMounts ?? [], [], (vmAcc, vm) => concat(vmAcc, [{
         name: toLower(vm.volumeName)
         mountPath: vm.mountPath
-      }]))
+      }])), extraVolumeMounts)
     } : {},
     // Add command if specified
     contains(item.value, 'command') ? { command: item.value.command } : {},
@@ -301,7 +315,7 @@ var podInitContainers = reduce(containerSpecs, [], (acc, container) => (containe
 
 // Add volume mounts
 var volumeItems = items(resourceProperties.?volumes ?? {})
-var podVolumes = reduce(volumeItems, [], (acc, vol) => concat(acc, [union(
+var podVolumes = concat(reduce(volumeItems, [], (acc, vol) => concat(acc, [union(
   {
     name: toLower(vol.key)
   },
@@ -321,7 +335,7 @@ var podVolumes = reduce(volumeItems, [], (acc, vol) => concat(acc, [union(
       medium: vol.value.emptyDir.medium == 'memory' ? 'Memory' : ''
     } : {}
   } : {}
-)]))
+)])), extraVolumes)
 
 resource serviceAccount 'core/ServiceAccount@v1' = if (!empty(serviceAccountName)) {
   metadata: {

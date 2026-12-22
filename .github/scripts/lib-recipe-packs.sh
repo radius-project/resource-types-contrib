@@ -91,6 +91,9 @@ rtc_recipe_pack_platform_group() {
         aws-eks)
             echo "aws"
             ;;
+        gcp-kubernetes)
+            echo "gcp"
+            ;;
         *)
             echo "Error: no platform group mapping for recipe pack '$1'. Add one to rtc_recipe_pack_platform_group() in lib-recipe-packs.sh." >&2
             return 1
@@ -294,6 +297,9 @@ rtc_recipe_pack_param_value() {
             ;;
         appPermissionsBoundaryArn)
             echo "arn:aws:iam::123456789012:policy/radius/apps/validation/radius-app-boundary-validation"
+            ;;
+        objectStorageBucketNamePrefix)
+            echo "validation-radius"
             ;;
         *)
             echo "Error: no CI test value for required recipe pack parameter '$1'. Add one to rtc_recipe_pack_param_value() in lib-recipe-packs.sh." >&2

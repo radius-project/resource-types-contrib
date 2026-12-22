@@ -339,6 +339,11 @@ jobs:
       - name: Validate AWS containers Recipe contract
         run: Compute/containers/test/assert-aws-recipe.sh
 
+      # The Cloud Storage Recipe check needs the gcp Bicep extension, which
+      # isn't published yet, so CI runs only these.
+      - name: Validate GCP containers Recipe and setup
+        run: make test-gcp-recipe-pack
+
       - name: Test object storage contract
         run: make test-objectstorage-contract
 
@@ -453,6 +458,12 @@ jobs:
       - name: Deploy checked-in AWS Recipe Packs
         if: matrix.recipe == 'bicep'
         run: .github/scripts/deploy-all-checked-in-recipe-packs.sh aws "$RAD_ENVIRONMENT_NAME"
+
+      # Registers and activates the GCP packs the same way, with no Google
+      # Cloud project.
+      - name: Deploy checked-in GCP Recipe Packs
+        if: matrix.recipe == 'bicep'
+        run: .github/scripts/deploy-all-checked-in-recipe-packs.sh gcp "$RAD_ENVIRONMENT_NAME"
 
       # Generates the bicep definition for recipe pack in recipe-pack-{bicep|terraform}.bicep
       - name: Generate Recipe Pack

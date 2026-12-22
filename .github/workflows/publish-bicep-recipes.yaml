@@ -189,9 +189,12 @@ jobs:
           fi
           echo "TAGS=$tags" >>"$GITHUB_ENV"
 
-      # AWS recipes use `extension aws`, which Bicep resolves through a
-      # bicepconfig.json in the recipe's directory or an ancestor.
+      # AWS and GCP recipes use `extension aws` and `extension gcp`, which
+      # Bicep resolves through a bicepconfig.json in the recipe's directory or
+      # an ancestor. The gcp types are published like the aws types.
       - name: Create bicepconfig.json
+        env:
+          GCP_BICEP_EXTENSION: br:ghcr.io/radius-project/bicep-types-gcp:edge
         run: ./.github/scripts/update-bicepconfig.sh
 
       # Publishing every recipe from one job means checkout, login and the CLI
@@ -263,6 +266,11 @@ jobs:
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh models AI/models/recipes/aws/bicep/aws-bedrock-models.bicep
           - name: Publish aws-eks rabbitmq
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh rabbitmq Messaging/rabbitMQ/recipes/aws/bicep/aws-mq-rabbitmq.bicep
+          # Google Cloud recipes wired by the gcp-kubernetes recipe pack.
+          - name: Publish gcp-kubernetes containers
+            run: REGISTRY=ghcr.io/radius-project/gcp-kubernetes-recipes ./.github/scripts/publish-bicep-recipe.sh containers Compute/containers/recipes/gcp/bicep/gcp-kubernetes-containers.bicep
+          - name: Publish gcp-kubernetes objectstorage
+            run: REGISTRY=ghcr.io/radius-project/gcp-kubernetes-recipes ./.github/scripts/publish-bicep-recipe.sh objectstorage Storage/objectStorage/recipes/gcp/bicep/gcp-storage-objectstorage.bicep
 
       - name: Record published digests
         id: subjects

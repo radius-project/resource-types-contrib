@@ -5,10 +5,12 @@
 The **Radius.Storage/objectStorage** resource type represents an object storage
 container. The Azure and Kubernetes recipes support the Azure Blob API through
 managed Azure Storage or Azurite on Kubernetes. The AWS recipe creates an
-Amazon S3 bucket. Developers do not supply account keys.
+Amazon S3 bucket, and the Google Cloud recipe creates a Cloud Storage bucket.
+Developers do not supply account keys.
 Managed Azure Storage generates its keys. For the Kubernetes Bicep recipe, the
 platform engineer supplies an existing Secret name; Terraform retains generated
 keys in state. On AWS, apps reach the bucket with their own IAM role and get no keys.
+On Google Cloud, apps reach the bucket through workload identity and get no keys.
 
 Developer documentation is embedded in the resource type definition YAML file and is accessible via the `rad resource-type show Radius.Storage/objectStorage` command.
 
@@ -18,16 +20,17 @@ Developer documentation is embedded in the resource type definition YAML file an
 | --- | --- | --- | --- |
 | `environment` | string | Required | The Radius Environment ID. Typically set by the `rad` CLI. |
 | `application` | string | Optional | The Radius Application ID. |
-| `containerName` | string | Optional | The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data`. The Amazon S3 recipe replaces it with the name of the bucket it creates. |
-| `protocol` | string | Read only | The API served by the recipe. Kubernetes Blob recipes return `azureBlob`, and the Amazon S3 recipe returns `s3`. Older recipes can omit it. |
-| `endpoint` | string | Read only | The object storage endpoint. Set from the Recipe module's `primaryBlobEndpoint` output, or the regional S3 endpoint on AWS. |
-| `region` | string | Read only | The AWS Region of the S3 bucket. Set by the Amazon S3 recipe. |
+| `containerName` | string | Optional | The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data`. The Amazon S3 and Cloud Storage recipes replace it with the name of the bucket they create. |
+| `protocol` | string | Read only | The API served by the recipe. Kubernetes Blob recipes return `azureBlob`, the Amazon S3 recipe returns `s3`, and the Cloud Storage recipe returns `gcs`. Older recipes can omit it. |
+| `endpoint` | string | Read only | The object storage endpoint. Set from the Recipe module's `primaryBlobEndpoint` output, the regional S3 endpoint on AWS, or `https://storage.googleapis.com` on Google Cloud. |
+| `region` | string | Read only | The cloud region of the bucket. Set by the Amazon S3 and Cloud Storage recipes. |
 | `awsIamPolicy` | string | Read only | The JSON IAM policy that lets a connected container use the S3 bucket. Set by the Amazon S3 recipe. |
 | `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource; `secrets.connectionString`, `secrets.accountKey` are the secret keys (delivered via that managed secret, never stored on the resource). |
 | `accountName` | string | Read only | The Azure Storage account name. Set from the Recipe module's `name` output. |
 
-S3 uses a different API. The Amazon S3 recipe returns `protocol: s3`, and apps
-need an S3 client for it. Changing a pack does not translate API requests or
+S3 and Cloud Storage use different APIs. The Amazon S3 recipe returns
+`protocol: s3`, and the Cloud Storage recipe returns `protocol: gcs`. Apps need
+a client for that API. Changing a pack does not translate API requests or
 move data. RustFS/S3 changes on Kubernetes belong in a separate draft follow-up to
 [#366](https://github.com/radius-project/resource-types-contrib/pull/366), not in
 these Blob recipes. Neither in-cluster service is a managed cloud storage service.
@@ -40,6 +43,7 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 | --- | --- | --- |
 | Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | Direct module — Azure Verified Module `mcr.microsoft.com/bicep/avm/res/storage/storage-account:0.32.1` |
 | AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | [`recipes/aws/bicep/aws-s3-objectstorage.bicep`](recipes/aws/bicep/aws-s3-objectstorage.bicep), an Amazon S3 bucket. See [Object storage on Amazon S3](../../recipe-packs/aws-eks/README.md#object-storage-on-amazon-s3). |
+| Google Cloud | [`recipe-packs/gcp-kubernetes/gcp-kubernetes.bicep`](../../recipe-packs/gcp-kubernetes/gcp-kubernetes.bicep) | [`recipes/gcp/bicep/gcp-storage-objectstorage.bicep`](recipes/gcp/bicep/gcp-storage-objectstorage.bicep), a Cloud Storage bucket. See [Object storage on Cloud Storage](../../recipe-packs/gcp-kubernetes/README.md#object-storage-on-cloud-storage). |
 
 ## Using the resource type
 

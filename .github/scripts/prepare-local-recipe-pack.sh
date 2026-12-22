@@ -81,6 +81,7 @@ while IFS=$'\t' read -r resource_type source; do
         ghcr.io/radius-project/azure-aci-recipes/*) platform=azure ;;
         ghcr.io/radius-project/azure-aks-recipes/*) platform=azure ;;
         ghcr.io/radius-project/aws-eks-recipes/*) platform=aws ;;
+        ghcr.io/radius-project/gcp-kubernetes-recipes/*) platform=gcp ;;
         *)
             echo "Error: no local recipe mapping for '$source'." >&2
             exit 1
@@ -118,7 +119,7 @@ while IFS=$'\t' read -r resource_type source; do
         exit 1
     fi
     # Use the same local registry path as build-bicep-recipe.sh.
-    local_source="reciperegistry:5000/radius-recipes/$resource_dir/$platform/bicep/$(basename "$recipe_files" .bicep):latest"
+    local_source="${RECIPE_REGISTRY_CLUSTER_HOST:-reciperegistry:5000}/radius-recipes/$resource_dir/$platform/bicep/$(basename "$recipe_files" .bicep):latest"
     local_source="${local_source,,}"
     (
         cd "$RTC_REPO_ROOT"

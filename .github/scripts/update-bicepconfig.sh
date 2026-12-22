@@ -47,9 +47,11 @@ else
   echo "No extension .tgz files found to add to bicepconfig.json"
 fi
 
+# GCP Recipes use `extension gcp`. Its types aren't published yet, so
+# GCP_BICEP_EXTENSION names a local package or an OCI reference for it.
 # New packages use the full schema path. Old basename-only packages remain
 # usable, but a rebuilt schema takes precedence over its old package.
-jq --argjson paths "$paths" '
+jq --argjson paths "$paths" --arg gcp "${GCP_BICEP_EXTENSION:-}" '
   def migrate($name):
     "br:biceptypes.azurecr.io/\($name):latest" as $legacy
     | "br:ghcr.io/radius-project/bicep-types-\($name):" as $canonical
@@ -59,6 +61,7 @@ jq --argjson paths "$paths" '
   .experimentalFeaturesEnabled.ociEnabled = true
   | .extensions.radius |= migrate("radius")
   | .extensions.aws |= migrate("aws")
+  | if $gcp != "" then .extensions.gcp = $gcp else . end
   |
   ($paths | map({
     path: .,
@@ -77,8 +80,8 @@ jq --argjson paths "$paths" '
     error("Conflicting extension alias: " + ($conflicts | join(", ")))
   elif any($packages | group_by(.short)[]; length > 1 and any(.[]; .scoped | not)) then
     error("Duplicate legacy extension basenames; rebuild the schemas to use path-based aliases")
-  elif any($entries[]; .name == "radius" or .name == "aws") then
-    error("Local extension alias conflicts with radius or aws")
+  elif any($entries[]; .name == "radius" or .name == "aws" or .name == "gcp") then
+    error("Local extension alias conflicts with radius, aws, or gcp")
   else
     # Remove only stale local short aliases when the basename becomes ambiguous.
     reduce ($packages | group_by(.short)[] | select(length > 1) | .[0].short) as $name (.;

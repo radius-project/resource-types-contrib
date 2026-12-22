@@ -25,7 +25,9 @@
 
 set -euo pipefail
 
-REGISTRY_BASE="localhost:5000/radius-recipes"
+# RECIPE_REGISTRY_HOST selects another local registry, such as the one a
+# cluster other than `make create-radius-cluster` pulls from.
+REGISTRY_BASE="${RECIPE_REGISTRY_HOST:-localhost:5000}/radius-recipes"
 REGISTRY_TAG="latest"
 
 # Normalize an individual path segment to lowercase and OCI-safe characters.
@@ -156,7 +158,8 @@ main() {
     fi
 
     local recipe_rel
-    recipe_rel="$(realpath --relative-to="$(pwd)" "$recipe_file" 2>/dev/null || echo "$recipe_file")"
+    # macOS realpath has no --relative-to.
+    recipe_rel="$(realpath --relative-to="$(pwd)" "$recipe_file" 2>/dev/null || echo "${recipe_file#"$(pwd)"/}")"
 
     if [[ "$recipe_rel" != */recipes/*/*.bicep ]]; then
         echo "Error: recipe path must match */recipes/*/*.bicep" >&2

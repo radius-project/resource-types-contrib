@@ -215,6 +215,15 @@ test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out 
 test-aws-recipe-checks-job: ## Check that the AWS Recipe checks job needs every Recipe job and fails unless all succeed (requires yq and jq)
 	@bash ./.github/scripts/tests/test-aws-recipe-checks-job.sh
 
+.PHONY: test-gcp-recipe-pack
+test-gcp-recipe-pack: ## Check the gcp-kubernetes containers Recipe and setup script offline (requires Radius Bicep and jq)
+	@bash ./Compute/containers/test/assert-gcp-recipe.sh
+	@bash ./.github/scripts/tests/test-gcp-setup.sh
+
+.PHONY: test-gcp-objectstorage
+test-gcp-objectstorage: ## Check the Cloud Storage Recipe offline (requires Radius Bicep, jq, and GCP_BICEP_EXTENSION)
+	@bash ./Storage/objectStorage/test/assert-gcp-recipe.sh
+
 .PHONY: test-bicepconfig
 test-bicepconfig: ## Run offline Bicep extension configuration tests
 	@./.github/scripts/tests/test-update-bicepconfig.sh

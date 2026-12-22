@@ -81,6 +81,11 @@ for recipe_dir in "${RECIPE_DIRS[@]}"; do
         SKIPPED_RECIPES+=("$RELATIVE_PATH")
         continue
     fi
+    if [[ "$RELATIVE_PATH" == *"/gcp/"* ]]; then
+        echo "==> Skipping $RELATIVE_PATH (requires Google Cloud setup)"
+        SKIPPED_RECIPES+=("$RELATIVE_PATH")
+        continue
+    fi
 
     echo ""
     echo "================================================"

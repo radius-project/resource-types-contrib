@@ -40,6 +40,10 @@ resource-types-contrib/
     ├── aws-eks/                        # AWS EKS recipe pack (AWS services; containers on EKS)
     │       ├── README.md               # Documentation for the AWS EKS recipe pack
     │       └── aws-eks.bicep           # Recipe pack wiring the Bicep recipes
+    ├── gcp-kubernetes/                 # GCP recipe pack (Google Cloud services; containers on any Kubernetes)
+    │       ├── README.md               # Documentation for the GCP recipe pack
+    │       ├── gcp-kubernetes.bicep    # Recipe pack wiring the Bicep recipes
+    │       └── setup/gcp-setup.sh      # One-time Google Cloud setup for clusters without a metadata server
     ├── kubernetes/                     # Kubernetes recipe pack (zero-config, in-cluster)
             ├── README.md
             └── default.bicep

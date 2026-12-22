@@ -61,6 +61,8 @@ The Azure ACI Recipe is unchanged and does not consume the Kubernetes secret ref
 
 The Kubernetes Bicep Recipe doesn't turn a connected resource's `awsIamPolicy` property into an environment variable. The AWS EKS Recipe uses it for the pods' IAM role; see [AWS credentials for containers](../../recipe-packs/aws-eks/README.md#aws-credentials-for-containers). To grant those permissions from a Resource Type, see [AWS IAM permissions for connected containers](../../docs/contributing/contributing-resource-types-recipes.md#aws-iam-permissions-for-connected-containers).
 
+Recipes that wrap the Kubernetes Bicep Recipe can pass `extraVolumes`, `extraVolumeMounts`, and `extraEnv`, in Kubernetes pod spec form, to add volumes to the pod and mounts and environment variables to every container, init containers included. A variable that the container or a connection sets keeps its value. The GCP Kubernetes Recipe uses them for Google credentials; see [Google credentials for containers](../../recipe-packs/gcp-kubernetes/README.md#google-credentials-for-containers).
+
 Note: The Azure ACI recipe does not support `context.resource.properties.extensions.daprSidecar` and ignores Dapr sidecar configuration provided through `extensions`.
 Note: The Azure ACI recipe does not support `context.resource.properties.replicas` or `context.resource.properties.autoScaling.*`; scaling is controlled by recipe-specific parameters (`desiredCount` and `maintainDesiredCount`).
 Note: The Azure ACI recipe does not support `context.resource.properties.containers.args` or `context.resource.properties.containers.workingDir`; `args` are only used by merging into the ACI `command` array, and `workingDir` is ignored.

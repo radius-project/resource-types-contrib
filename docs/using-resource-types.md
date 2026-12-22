@@ -40,6 +40,7 @@ Recipe Packs live at the repository root under [`recipe-packs/`](../recipe-packs
 - `azure-aci/` — application containers on Azure Container Instances, plus Azure Files volumes and Key Vault secrets. Data, messaging, storage, and AI types are not included. `azure-aks` and `kubernetes` also provide recipes for containers, persistent volumes, and secrets, so they cannot be associated alongside `azure-aci`; use a pack that covers only the additional types you need.
 - `kubernetes/` — recipes for all types provisioned in-cluster on Kubernetes (the zero-config default).
 - `aws-eks/` — AWS services, with application containers on Amazon EKS. Today it provides Amazon RDS for MySQL plus the Kubernetes recipes for containers, images, volumes, routes, and secrets. An `aws-ecs/` pack for ECS is planned.
+- `gcp-kubernetes/` — a prototype of Google Cloud services, with application containers on any Kubernetes cluster, such as kind. Today it provides Cloud Storage for object storage and gives containers Google credentials through workload identity federation; the other types use the Kubernetes recipes.
 
 Each Recipe Pack bundles the Recipes for the Resource Types it covers into a reusable `Radius.Core/recipePacks` resource. Recipe Pack files do not create or modify Environments. A platform engineer creates and configures an Environment separately, deploys the pack, and then associates the pack with the Environment instead of registering Recipes one type at a time.
 
