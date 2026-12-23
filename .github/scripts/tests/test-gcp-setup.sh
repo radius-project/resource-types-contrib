@@ -171,7 +171,7 @@ cluster() {
 cluster contoso-dev.svc.id.goog false "default=GKE_METADATA,gpu=GKE_METADATA"
 gke || fail "--gke must succeed on a Standard cluster with the GKE metadata server: $(cat "${WORK_DIR}/err.txt")"
 expect_call "gcloud container clusters describe demo --location=us-central1 --project=contoso-dev --format=json"
-expect_call "${GKE_MEMBER} --role=roles/storage.objectUser --condition=expression=resource.name.startsWith(\"projects/_/buckets/contoso-dev-dev\"),title=radius-contoso-dev-dev"
+expect_call "${GKE_MEMBER} --role=roles/storage.objectUser --condition=expression=resource.name.startsWith(\"projects/_/buckets/contoso-dev-dev-\"),title=Radius buckets contoso-dev-dev"
 expect_call "${GKE_MEMBER} --role=roles/pubsub.publisher --condition=None"
 expect_call "${GKE_MEMBER} --role=roles/pubsub.subscriber --condition=None"
 [[ "$(grep -c "add-iam-policy-binding" "${CALLS}")" == 3 ]] ||
@@ -222,13 +222,13 @@ grep -q "^gcloud projects add-iam-policy-binding contoso-dev " "${WORK_DIR}/dry-
 # skips the ones it doesn't, because gcloud fails on a missing binding.
 jq -n --arg member "${GKE_MEMBER#--member=}" '{bindings: [
     {role: "roles/storage.objectUser", members: [$member],
-     condition: {title: "radius-contoso-dev-dev", expression: "resource.name.startsWith(\"projects/_/buckets/contoso-dev-dev\")"}},
+     condition: {title: "Radius buckets contoso-dev-dev", expression: "resource.name.startsWith(\"projects/_/buckets/contoso-dev-dev-\")"}},
     {role: "roles/pubsub.publisher", members: ["user:a@example.com", $member]},
     {role: "roles/pubsub.subscriber", members: [$member],
      condition: {title: "other", expression: "true"}}
 ]}' >"${POLICY_FILE}"
 gke --remove || fail "--gke --remove must succeed: $(cat "${WORK_DIR}/err.txt")"
-expect_call "remove-iam-policy-binding contoso-dev ${GKE_MEMBER} --role=roles/storage.objectUser --condition=expression=resource.name.startsWith(\"projects/_/buckets/contoso-dev-dev\"),title=radius-contoso-dev-dev"
+expect_call "remove-iam-policy-binding contoso-dev ${GKE_MEMBER} --role=roles/storage.objectUser --condition=expression=resource.name.startsWith(\"projects/_/buckets/contoso-dev-dev-\"),title=Radius buckets contoso-dev-dev"
 expect_call "remove-iam-policy-binding contoso-dev ${GKE_MEMBER} --role=roles/pubsub.publisher --condition=None"
 expect_no_call "--role=roles/pubsub.subscriber"
 expect_no_call "add-iam-policy-binding"

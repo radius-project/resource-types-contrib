@@ -115,7 +115,7 @@ recipe-packs/gcp-kubernetes/setup/gcp-setup.sh --gke \
   --namespace <environment-namespace>
 ```
 
-It creates no pool or provider and reads no cluster keys. It checks that the cluster uses the project's pool, `<project-id>.svc.id.goog`, and that every node pool of a Standard cluster runs the GKE metadata server, and otherwise fails with the `gcloud` command that fixes it. It then grants every pod in each namespace, `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project-id>.svc.id.goog/namespace/<namespace>`, `roles/storage.objectUser` on buckets whose names start with the prefix, and `roles/pubsub.publisher` and `roles/pubsub.subscriber` on the project. These are the grants Radius Canvas makes for a GKE Environment, so either can remove the other's. It grants nothing to UCP.
+It creates no pool or provider and reads no cluster keys. It checks that the cluster uses the project's pool, `<project-id>.svc.id.goog`, and that every node pool of a Standard cluster runs the GKE metadata server, and otherwise fails with the `gcloud` command that fixes it. It then grants every pod in each namespace, `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project-id>.svc.id.goog/namespace/<namespace>`, `roles/storage.objectUser` on buckets whose names start with the prefix and a hyphen, and `roles/pubsub.publisher` and `roles/pubsub.subscriber` on the project. These are the grants Radius Canvas makes for a GKE Environment, so either can remove the other's. It grants nothing to UCP.
 
 Workload identity federation, STS, and IAM have no charge.
 

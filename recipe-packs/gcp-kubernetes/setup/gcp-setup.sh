@@ -246,19 +246,18 @@ check_gke_cluster() {
 }
 
 # Prints the app grants for one namespace, one per line, as
-# member<TAB>role<TAB>condition expression<TAB>condition title. The GKE grants
-# match gkeAppBindings in the Radius Canvas extension, so either one can
-# remove what the other added.
+# member<TAB>role<TAB>condition expression<TAB>condition title. Buckets are
+# named <prefix>-<hash>, so the hyphen keeps a prefix from matching another
+# Environment's longer prefix. The GKE grants match gkeAppBindings in the
+# Radius Canvas extension, so either one can remove what the other added.
 app_bindings() {
-    local pool_name="$1" namespace="$2" member expression title
+    local pool_name="$1" namespace="$2" member
+    local expression="resource.name.startsWith(\"projects/_/buckets/${BUCKET_PREFIX}-\")"
+    local title="Radius buckets ${BUCKET_PREFIX}"
     if [[ "${GKE}" == true ]]; then
         member="principalSet://iam.googleapis.com/${pool_name}/namespace/${namespace}"
-        expression="resource.name.startsWith(\"projects/_/buckets/${BUCKET_PREFIX}\")"
-        title="radius-${BUCKET_PREFIX}"
     else
         member="principalSet://iam.googleapis.com/${pool_name}/attribute.namespace/${namespace}"
-        expression="resource.name.startsWith(\"projects/_/buckets/${BUCKET_PREFIX}-\")"
-        title="Radius buckets ${BUCKET_PREFIX}"
     fi
     printf '%s\t%s\t%s\t%s\n' \
         "${member}" roles/storage.objectUser "${expression}" "${title}" \
