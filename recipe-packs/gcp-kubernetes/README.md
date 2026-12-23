@@ -5,7 +5,7 @@ This folder contains the **GCP Kubernetes Recipe Pack**, a prototype that provis
 | File | Description |
 | --- | --- |
 | `gcp-kubernetes.bicep` | Recipe Pack wiring the Bicep recipes for the Google Cloud and Kubernetes types. |
-| `setup/gcp-setup.sh` | One-time Google Cloud setup that lets pods on a cluster without a metadata server use Google credentials. |
+| `setup/gcp-setup.sh` | One-time Google Cloud setup that lets pods use Google credentials, on a cluster without a metadata server or on GKE. |
 
 ## Recipes in this pack
 
@@ -99,7 +99,23 @@ It does the following, and is safe to run again:
 4. Grants the pods in each `--namespace` `roles/storage.objectUser` on buckets whose names start with the prefix and a hyphen, and `roles/pubsub.publisher` and `roles/pubsub.subscriber` on the project. IAM conditions can't limit Pub/Sub by name, so the Pub/Sub grants cover every topic and subscription in the project.
 5. Grants UCP's service account, `radius-system/ucp`, `roles/storage.admin` and `roles/pubsub.editor`, so Radius can use the same provider. UCP's pod needs a projected token with the same audience.
 
-It prints the pack parameters. `--dry-run` reads the cluster but nothing from Google Cloud, and prints the `gcloud` commands instead of running them. Pass `--project-number` to fill in the project number; otherwise the commands show `PROJECT_NUMBER`. Run `recipe-packs/gcp-kubernetes/setup/gcp-setup.sh --help` for the other options.
+It prints the pack parameters. `--dry-run` reads nothing from Google Cloud, and prints the `gcloud` commands that change it instead of running them. Pass `--project-number` to fill in the project number; otherwise the commands show `PROJECT_NUMBER`. Run `recipe-packs/gcp-kubernetes/setup/gcp-setup.sh --help` for the other options.
+
+`--remove`, with the same options, deletes the app grants of each `--namespace` that setup added, and skips the ones the project's policy doesn't have. It keeps the pool, the provider, and UCP's grants, which other Environments can share.
+
+### Setup on GKE
+
+On GKE, pods get Google credentials from the GKE metadata server through [Workload Identity Federation for GKE](https://cloud.google.com/kubernetes-engine/docs/concepts/workload-identity), so add `--gke` with the cluster's name and location, and leave `workloadIdentityProvider` empty:
+
+```bash
+recipe-packs/gcp-kubernetes/setup/gcp-setup.sh --gke \
+  --cluster <cluster> --location <region-or-zone> \
+  --project <project-id> \
+  --bucket-prefix <bucket-prefix> \
+  --namespace <environment-namespace>
+```
+
+It creates no pool or provider and reads no cluster keys. It checks that the cluster uses the project's pool, `<project-id>.svc.id.goog`, and that every node pool of a Standard cluster runs the GKE metadata server, and otherwise fails with the `gcloud` command that fixes it. It then grants every pod in each namespace, `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project-id>.svc.id.goog/namespace/<namespace>`, `roles/storage.objectUser` on buckets whose names start with the prefix, and `roles/pubsub.publisher` and `roles/pubsub.subscriber` on the project. These are the grants Radius Canvas makes for a GKE Environment, so either can remove the other's. It grants nothing to UCP.
 
 Workload identity federation, STS, and IAM have no charge.
 
@@ -152,7 +168,7 @@ RECIPE_REGISTRY_HOST=localhost:5011 RECIPE_REGISTRY_CLUSTER_HOST=gcp-demo-regist
 
 ## Testing
 
-Pull requests evaluate the containers Recipe with `bicep snapshot` and check that every container, init containers too, runs as its own service account and reads a token with the provider's audience through the credential configuration, that a variable the container sets keeps its value, that the Recipe adds no credentials without a provider, and that a malformed provider fails before any change. They test `setup/gcp-setup.sh` against stub `gcloud` and `kubectl` commands for a missing, active, and deleted pool and provider, and check that `--dry-run` runs no `gcloud`. They also deploy and activate the pack on a local cluster. Run these with `make test-gcp-recipe-pack`.
+Pull requests evaluate the containers Recipe with `bicep snapshot` and check that every container, init containers too, runs as its own service account and reads a token with the provider's audience through the credential configuration, that a variable the container sets keeps its value, that the Recipe adds no credentials without a provider, and that a malformed provider fails before any change. They test `setup/gcp-setup.sh` against stub `gcloud` and `kubectl` commands for a missing, active, and deleted pool and provider, for GKE clusters with and without the project's pool and the GKE metadata server, and for `--remove`, and check that `--dry-run` runs no `gcloud`. They also deploy and activate the pack on a local cluster. Run these with `make test-gcp-recipe-pack`.
 
 The object storage Recipe check needs the `gcp` Bicep extension, which isn't published yet, so it runs only locally: `GCP_BICEP_EXTENSION=<dir>/gcp.tgz make test-gcp-objectstorage`. It checks the bucket settings and labels, the outputs, that names keep their prefix, fit 63 characters, and don't change with `containerName` or the region, and that bad prefixes and an Environment without Google Cloud fail before any Google Cloud call. Both checks also confirm that the pack passes exactly the parameters each Recipe declares.
 
