@@ -271,6 +271,8 @@ jobs:
             run: REGISTRY=ghcr.io/radius-project/gcp-kubernetes-recipes ./.github/scripts/publish-bicep-recipe.sh containers Compute/containers/recipes/gcp/bicep/gcp-kubernetes-containers.bicep
           - name: Publish gcp-kubernetes objectstorage
             run: REGISTRY=ghcr.io/radius-project/gcp-kubernetes-recipes ./.github/scripts/publish-bicep-recipe.sh objectstorage Storage/objectStorage/recipes/gcp/bicep/gcp-storage-objectstorage.bicep
+          - name: Publish gcp-kubernetes queues
+            run: REGISTRY=ghcr.io/radius-project/gcp-kubernetes-recipes ./.github/scripts/publish-bicep-recipe.sh queues Messaging/queues/recipes/gcp/bicep/gcp-pubsub-queues.bicep
 
       - name: Record published digests
         id: subjects

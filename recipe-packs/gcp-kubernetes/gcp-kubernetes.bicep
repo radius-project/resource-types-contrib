@@ -3,7 +3,7 @@ extension radius
 @description('Full name of the workload identity pool provider that trusts the cluster, projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>. Radius.Compute/containers gives pods credentials from it. Leave empty on GKE, where the metadata server gives pods credentials. See recipe-packs/gcp-kubernetes/README.md.')
 param workloadIdentityProvider string = ''
 
-@description('Start of the name of every Cloud Storage bucket that Radius.Storage/objectStorage creates, such as contoso-dev-radius. Apps get access to buckets whose names start with it followed by a hyphen. Lowercase, at most 49 characters. See recipe-packs/gcp-kubernetes/README.md.')
+@description('Start of the name of every Cloud Storage bucket that Radius.Storage/objectStorage creates, such as contoso-dev-radius, and of every Pub/Sub topic and subscription that Radius.Messaging/queues creates. Apps get access to buckets whose names start with it followed by a hyphen. Lowercase, at most 49 characters. See recipe-packs/gcp-kubernetes/README.md.')
 param objectStorageBucketNamePrefix string
 
 @description('Name of the Kubernetes Gateway resource that Radius.Compute/routes attach to. Must already exist in the cluster.')
@@ -34,6 +34,13 @@ resource gcpKubernetesRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = 
         source: 'ghcr.io/radius-project/gcp-kubernetes-recipes/objectstorage:latest'
         parameters: {
           bucketNamePrefix: objectStorageBucketNamePrefix
+        }
+      }
+      'Radius.Messaging/queues': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/gcp-kubernetes-recipes/queues:latest'
+        parameters: {
+          namePrefix: objectStorageBucketNamePrefix
         }
       }
       'Radius.Compute/containerImages': {

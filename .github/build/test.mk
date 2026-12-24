@@ -224,6 +224,10 @@ test-gcp-recipe-pack: ## Check the gcp-kubernetes containers Recipe and setup sc
 test-gcp-objectstorage: ## Check the Cloud Storage Recipe offline (requires Radius Bicep, jq, and GCP_BICEP_EXTENSION)
 	@bash ./Storage/objectStorage/test/assert-gcp-recipe.sh
 
+.PHONY: test-gcp-queues
+test-gcp-queues: ## Check the Pub/Sub queues Recipe offline (requires Radius Bicep, jq, and GCP_BICEP_EXTENSION)
+	@bash ./Messaging/queues/test/assert-gcp-recipe.sh
+
 .PHONY: test-bicepconfig
 test-bicepconfig: ## Run offline Bicep extension configuration tests
 	@./.github/scripts/tests/test-update-bicepconfig.sh

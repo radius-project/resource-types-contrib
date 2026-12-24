@@ -14,7 +14,7 @@ A **Recipe Pack** is a manifest of recipes by Resource Type referenced in a Radi
 | Azure AKS | [`azure-aks/`](azure-aks/) | Kubernetes | Azure managed services |
 | Azure ACI | [`azure-aci/`](azure-aci/) | Azure Container Instances | Azure Files and Key Vault only |
 | AWS EKS | [`aws-eks/`](aws-eks/) | Kubernetes (Amazon EKS) | AWS managed services (Amazon RDS for MySQL today) |
-| GCP Kubernetes (prototype) | [`gcp-kubernetes/`](gcp-kubernetes/) | Any Kubernetes cluster | Cloud Storage; Kubernetes for the rest |
+| GCP Kubernetes (prototype) | [`gcp-kubernetes/`](gcp-kubernetes/) | Any Kubernetes cluster | Cloud Storage and Pub/Sub; Kubernetes for the rest |
 
 ## The default Recipe Pack
 

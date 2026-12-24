@@ -1,0 +1,80 @@
+namespace: Radius.Messaging
+types:
+  queues:
+    description: |
+      The Radius.Messaging/queues Resource Type deploys a message queue that
+      apps send messages to and receive them from. To deploy one, add a queues
+      resource to the application definition Bicep file. Developers do not
+      supply keys.
+      ```bicep
+      resource jobs 'Radius.Messaging/queues@2025-08-01-preview' = {
+        name: 'jobs'
+        properties: {
+          environment: environment
+          application: myApplication.id
+        }
+      }
+      ```
+
+      To connect your container to the queue, create a connection from the
+      Container resource to the queue as shown below.
+      ```bicep
+      resource worker 'Radius.Compute/containers@2025-08-01-preview' = {
+        name: 'worker'
+        properties: {
+          application: myApplication.id
+          environment: environment
+          containers: {
+            worker: {
+              image: 'worker:1.0'
+            }
+          }
+          connections: {
+            jobs: {
+              source: jobs.id
+            }
+          }
+        }
+      }
+      ```
+
+      The connection injects environment variables named
+      `CONNECTION_<CONNECTION-NAME>_<PROPERTY-NAME>`. In this example the
+      connection name is `jobs`, so the variables are:
+
+      - CONNECTION_JOBS_PROTOCOL
+      - CONNECTION_JOBS_QUEUENAME
+      - CONNECTION_JOBS_SUBSCRIPTIONNAME
+
+      Read `protocol` to choose a client. The Google Cloud recipe creates a
+      Pub/Sub topic and one subscription to it, and returns `protocol`
+      `pubsub`. Apps publish to the topic named by `queueName` and pull from
+      the subscription named by `subscriptionName`, with Google credentials
+      that a Google Cloud client library finds as Application Default
+      Credentials. Changing a recipe does not move messages.
+
+    apiVersions:
+      '2025-08-01-preview':
+        schema:
+          type: object
+          properties:
+            environment:
+              type: string
+              description: "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`."
+            application:
+              type: string
+              description: "(Optional) The Radius Application ID. `myApplication.id` for example."
+            protocol:
+              type: string
+              enum: [pubsub]
+              readOnly: true
+              description: "(Read Only) The messaging API served by the recipe. The Google Cloud recipe returns pubsub."
+            queueName:
+              type: string
+              readOnly: true
+              description: "(Read Only) What apps send messages to. On Pub/Sub, the full name of the topic, projects/<project>/topics/<topic>."
+            subscriptionName:
+              type: string
+              readOnly: true
+              description: "(Read Only) What apps receive messages from. On Pub/Sub, the full name of the subscription, projects/<project>/subscriptions/<subscription>."
+          required: [environment]
