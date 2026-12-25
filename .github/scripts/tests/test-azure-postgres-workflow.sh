@@ -17,11 +17,26 @@ temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 unset RTC_AZURE_TEST_REGIONS AZURE_LOCATION AZURE_FALLBACK_LOCATION
-[[ "$(bash "$script" regions)" == westus3,eastus2,centralus ]] || fail defaults
+[[ "$(bash "$script" regions)" == uksouth,polandcentral,japaneast,australiaeast ]] || fail defaults
+[[ "$(AZURE_LOCATION='' AZURE_FALLBACK_LOCATION='' bash "$script" regions)" == \
+    uksouth,polandcentral,japaneast,australiaeast ]] || fail "empty legacy settings"
 [[ "$(AZURE_LOCATION=eastus AZURE_FALLBACK_LOCATION=northeurope bash "$script" regions)" == \
-    eastus,northeurope,centralus ]] || fail "legacy settings"
-[[ "$(AZURE_LOCATION=centralus AZURE_FALLBACK_LOCATION=centralus bash "$script" regions)" == \
-    centralus ]] || fail "stable deduplication"
+    eastus,northeurope,japaneast,australiaeast ]] || fail "legacy settings"
+workflow_regions() {
+    local line
+    line="$(grep -E '^ +regions="\$\{REGION_OVERRIDE:-' "$root/.github/workflows/$1.yaml")"
+    REGION_OVERRIDE='' PRIMARY_REGION="$2" FALLBACK_REGION="$3" \
+        bash -c "$line"$'\necho "$regions"'
+}
+for workflow in nightly-recipe-pack-tests release-candidate-recipe-pack-tests; do
+    [[ "$(workflow_regions "$workflow" '' '')" == "$(bash "$script" regions)" ]] ||
+        fail "$workflow default regions differ from script"
+    [[ "$(workflow_regions "$workflow" eastus northeurope)" == \
+        "$(AZURE_LOCATION=eastus AZURE_FALLBACK_LOCATION=northeurope bash "$script" regions)" ]] ||
+        fail "$workflow legacy regions differ from script"
+done
+[[ "$(AZURE_LOCATION=japaneast AZURE_FALLBACK_LOCATION=japaneast bash "$script" regions)" == \
+    japaneast,australiaeast ]] || fail "stable deduplication"
 [[ "$(RTC_AZURE_TEST_REGIONS=westus2,westus2,eastus2 AZURE_LOCATION=bad bash "$script" regions)" == \
     westus2,eastus2 ]] || fail "override precedence"
 [[ "$(RTC_AZURE_TEST_REGIONS=westus3,eastus2,centralus,westus2 bash "$script" regions)" == \
