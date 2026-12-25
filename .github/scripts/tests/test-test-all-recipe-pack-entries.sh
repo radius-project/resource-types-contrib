@@ -724,10 +724,10 @@ for step in steps[1:]:
         step_by_id[match[1]] = step
 ids = ("azure_data_ai_entries", "azure_remaining_entries")
 assert re.search(r"^    timeout-minutes: 330$", job, re.M)
-for step_id, phase in zip(ids, ("data-ai", "remaining")):
+for step_id, phase, minutes in zip(ids, ("data-ai", "remaining"), (80, 40)):
     step = step_by_id[step_id]
     assert "continue-on-error: true" in step
-    assert "timeout-minutes: 60" in step
+    assert re.search(rf"^        timeout-minutes: {minutes}$", step, re.M), (step_id, minutes)
     assert "        if:" not in step
     assert f"RTC_AZURE_PACK_ENTRY_PHASE: {phase}" in step
     command = textwrap.dedent(step.split("        run: |\n", 1)[1])
@@ -736,7 +736,7 @@ for step_id, phase in zip(ids, ("data-ai", "remaining")):
         mock = f"""
 date() {{ echo {now}; }}
 make() {{
-    [[ "$RTC_AZURE_TEST_STEP_DEADLINE_EPOCH" == {now + 3600} ]] || return 92
+    [[ "$RTC_AZURE_TEST_STEP_DEADLINE_EPOCH" == {now + minutes * 60} ]] || return 92
     [[ "$*" == 'test-recipe-pack-entries PLATFORM_GROUP=azure WORKSPACE=ws ENVIRONMENT=env' ]] || return 93
     return 17
 }}
