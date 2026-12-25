@@ -234,6 +234,8 @@ jobs:
             run: ./.github/scripts/publish-bicep-recipe.sh daprsecretstores Dapr/secretStores/recipes/kubernetes/bicep/kubernetes-dapr-secretstores.bicep
           - name: Publish daprconfigurationstores
             run: ./.github/scripts/publish-bicep-recipe.sh daprconfigurationstores Dapr/configurationStores/recipes/kubernetes/bicep/kubernetes-dapr-configurationstores.bicep
+          - name: Publish models
+            run: ./.github/scripts/publish-bicep-recipe.sh models AI/models/recipes/kubernetes/bicep/kubernetes-ollama.bicep
           # Azure ACI recipes wired by the azure-aci recipe pack. These are not
           # Kubernetes recipes, so they publish to their own GHCR namespace.
           - name: Publish azure-aci containers
