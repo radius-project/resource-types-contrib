@@ -36,6 +36,10 @@ Kube-recipes tagged `:edge` are rebuilt on every push to `main`. `:latest` and t
 | `Radius.Messaging/kafka` | Bicep | `ghcr.io/radius-project/kube-recipes/kafka:latest` |
 | `Radius.Messaging/rabbitMQ` | Bicep | `ghcr.io/radius-project/kube-recipes/rabbitmq:latest` |
 | `Radius.Storage/objectStorage` | Bicep | `ghcr.io/radius-project/kube-recipes/objectstorage:latest` |
+| `Radius.Dapr/stateStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprstatestores:latest` |
+| `Radius.Dapr/pubSubBrokers` | Bicep | `ghcr.io/radius-project/kube-recipes/daprpubsubbrokers:latest` |
+| `Radius.Dapr/secretStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprsecretstores:latest` |
+| `Radius.Dapr/configurationStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprconfigurationstores:latest` |
 
 `rad init` and `rad env create` (without `--recipe-packs`) link Radius's built-in default pack, `/planes/radius/local/resourceGroups/default/providers/Radius.Core/recipePacks/default`. Current Radius source builds embed the compiled pack selected by `recipePacks[].ref` in `deploy/manifest/defaults.yaml`; they do not fetch this working copy at runtime. The CLI pins each recipe source to its namespace's resource-types-contrib commit for that Radius release (`:edge` for edge builds). Older CLI releases can contain a smaller pack. **Deploying this file to the same pack ID overwrites the built-in pack for every Environment that references it and switches all of its sources to `:latest`.** To get the built-in pack back, see [Restoring Radius's default pack](#restoring-radiuss-default-pack).
 
@@ -110,7 +114,7 @@ Before deploying or releasing this pack, confirm every referenced Recipe is publ
 RECIPE_PACK=kubernetes bash .github/scripts/release/verify-recipe-pack-sources.sh
 ```
 
-The pack includes all 13 supported non-AI types, including the containerImages recipe with literal registry settings. SQL Server still requires explicit operator consent.
+The pack includes all 17 supported non-AI types, including the containerImages recipe with literal registry settings and the four `Radius.Dapr` types. SQL Server still requires explicit operator consent.
 
 The four Recipe sources that need publication are `mongodatabases`, `sqlserverdatabases`, `kafka`, and `objectstorage`. A push to `main` publishes commit and `:edge` tags, not `:latest`. Stable publication must follow the [Recipe publication lifecycle](../README.md#release-readiness); a pack release or namespace release alone does not advance `:latest`. Repeat the source check before use or release. Verify that MongoDB and objectStorage artifacts use the existing-Secret contract, not a raw-credential input.
 
@@ -123,6 +127,12 @@ Applications that use `Radius.Compute/persistentVolumes`, including containers t
 On standard Amazon EKS with EC2 worker nodes, install the Amazon EBS CSI driver with the required AWS IAM permissions and create a suitable StorageClass, such as `gp3`. Setting a default class alone is not enough without its driver and permissions. See [Persistent storage on Amazon EKS](https://docs.radapp.io/edge/installation/#persistent-storage-on-amazon-eks) for setup steps and the different storage provisioner used by EKS Auto Mode.
 
 PVC creation alone does not prove that storage works. Verify that a consuming Pod can mount, write, and read the volume. With `WaitForFirstConsumer`, binding waits for a consuming Pod so the provisioner can use its scheduling requirements.
+
+## Prerequisite: Dapr
+
+The `Radius.Dapr` Recipes deploy only Dapr components. They need the Dapr control plane on the cluster, and this pack does not install it. Install Dapr before you deploy an application that uses a `Radius.Dapr` type, for example with `dapr init -k` or the [Dapr Helm chart](https://docs.dapr.io/operations/hosting/kubernetes/kubernetes-deploy/). Consumer containers get a Dapr sidecar from `extensions.daprSidecar` on the `Radius.Compute/containers` resource.
+
+The `stateStores`, `pubSubBrokers`, and `configurationStores` Recipes also deploy a single-replica, non-persistent Redis instance when the resource does not set `componentType`. Use that mode for development and test only. The `secretStores` Recipe does not give Kubernetes secret read access to the sidecar. See [Secret Read Access](../../Dapr/secretStores/README.md#secret-read-access) before you read secrets through Dapr.
 
 ## Prerequisite: `bicepconfig.json`
 

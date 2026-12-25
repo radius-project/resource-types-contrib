@@ -53,6 +53,14 @@ Defaults are applied when a resource is written, not when a Resource Type is reg
 | `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/kube-recipes/secrets` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/kube-recipes/routes` |
 | `Radius.Compute/containerImages` | Bicep | `ghcr.io/radius-project/kube-recipes/containerimages` |
+| `Radius.Dapr/stateStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprstatestores` |
+| `Radius.Dapr/pubSubBrokers` | Bicep | `ghcr.io/radius-project/kube-recipes/daprpubsubbrokers` |
+| `Radius.Dapr/secretStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprsecretstores` |
+| `Radius.Dapr/configurationStores` | Bicep | `ghcr.io/radius-project/kube-recipes/daprconfigurationstores` |
+
+### Dapr
+
+The `Radius.Dapr` types use the Kubernetes Recipes. They deploy Dapr components on the AKS cluster, and not Azure managed services. The cluster must have the Dapr control plane, for example from the [Dapr extension for AKS](https://learn.microsoft.com/azure/aks/dapr). This pack does not install Dapr. See [Prerequisite: Dapr](../kubernetes/README.md#prerequisite-dapr) for the development Redis default and secret read access.
 
 ### Redis connection credentials
 

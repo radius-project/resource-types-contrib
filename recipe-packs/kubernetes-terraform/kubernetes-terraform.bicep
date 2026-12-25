@@ -92,6 +92,22 @@ resource kubernetesTerraformRecipePack 'Radius.Core/recipePacks@2025-08-01-previ
         kind: 'terraform'
         source: 'git::https://github.com/radius-project/resource-types-contrib.git//Storage/objectStorage/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
       }
+      'Radius.Dapr/stateStores': {
+        kind: 'terraform'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Dapr/stateStores/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
+      }
+      'Radius.Dapr/pubSubBrokers': {
+        kind: 'terraform'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Dapr/pubSubBrokers/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
+      }
+      'Radius.Dapr/secretStores': {
+        kind: 'terraform'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Dapr/secretStores/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
+      }
+      'Radius.Dapr/configurationStores': {
+        kind: 'terraform'
+        source: 'git::https://github.com/radius-project/resource-types-contrib.git//Dapr/configurationStores/recipes/kubernetes/terraform?ref=14a0f2370eb153e6de73a4505929d1a25a8ecdfc'
+      }
     }
   }
 }

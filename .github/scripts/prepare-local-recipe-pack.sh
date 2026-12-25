@@ -90,8 +90,7 @@ while IFS=$'\t' read -r resource_type source; do
     resource_dir="$(rtc_resource_type_dir_for_entry "$resource_type")"
     artifact="${source##*/}"
     artifact="${artifact%%[:@]*}"
-    type_name="${resource_dir##*/}"
-    if [[ "$artifact" != "${type_name,,}" ]]; then
+    if [[ "$artifact" != "$(rtc_recipe_artifact_name "$resource_dir")" ]]; then
         echo "Error: source '$source' does not match '$resource_type'." >&2
         exit 1
     fi
