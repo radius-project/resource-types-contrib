@@ -141,17 +141,16 @@ before any workspace or cluster command. The direct runner returns skip status
 `77`; the full test suite counts these Recipes as skipped, not passed, and still
 succeeds if no tests fail. A direct `make test-recipe` can report the nonzero skip
 status. An invalid consent value is an error. Azure SQL
-and other resource types are not affected. Ordinary CI has no license opt-in:
-it still builds both Recipes, but skips their live deployment tests.
+and other resource types are not affected.
+
+Ordinary CI still builds both Recipes without default license acceptance. The managed AKS/EKS workflows can run SQL Server tests without a repeated prompt when an authorized operator records acceptance as the repository Actions variable `RTC_SQLSERVER_ACCEPT_EULA=Y`. Unset or `N` skips those tests; an invalid value fails before cloud login. The managed runner checks cluster ownership and merges the consent override into only its disposable test Environment, preserving its other configuration. Review the recorded decision when terms or edition change, and remove it or set `N` to stop future SQL tests. See [managed Kubernetes testing](../../docs/recipe-pack-testing.md#sql-server-recorded-consent).
 
 After acceptance, keep `RTC_SQLSERVER_ACCEPT_EULA=Y` set while generating,
 deploying and testing the test pack. Generation then includes the SQL Server
 entry and maps `sqlServerAcceptEula: 'Y'` for either language. An earlier pack
 generated without opt-in must be generated and deployed again; setting the
 variable only for `make test-recipe` does not change an existing pack.
-Neither script grants consent or changes an Environment by itself. For manually
-authored packs, set the required Recipe parameter yourself. No checked-in default
-pack or workflow supplies consent.
+Neither general-purpose script grants consent or changes an Environment by itself. For manually authored packs, set the required Recipe parameter yourself. No checked-in default pack supplies consent; the managed workflow forwards the operator's recorded value rather than hard-coding acceptance.
 
 The existing test app uses the non-`sa` login `radadmin` and database `appdb`.
 Its demo container has no SQL Server backend. Deployment readiness checks the SQL

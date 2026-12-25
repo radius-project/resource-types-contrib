@@ -97,6 +97,27 @@ for kind in bicep terraform; do
         fail "Missing cleanup error"
 done
 
+# A managed cluster must not use a KinD-only registry hostname or gain extra
+# entries when generating a pack for a selected set of checked-in types.
+mkdir -p "$FIXTURE_ROOT/Data/other/recipes/kubernetes/bicep"
+printf 'param context object\n' >"$FIXTURE_ROOT/Data/other/recipes/kubernetes/bicep/main.bicep"
+output="$TEST_ROOT/managed.bicep"
+RTC_RECIPE_PACK_TYPES=Data/widgets RTC_RECIPE_REGISTRY=reciperegistry.tests.svc.cluster.local:5000 \
+    RECIPE_PLATFORM_FILTER=kubernetes bash "$GENERATOR" "$FIXTURE_ROOT" biceprecipepack "$output" >/dev/null
+grep -Fq 'reciperegistry.tests.svc.cluster.local:5000/radius-recipes/data/widgets/' "$output" ||
+    fail "Managed registry hostname was not used"
+! grep -q "'Radius.Data/other':" "$output" || fail "Unselected recipe was included"
+if RTC_RECIPE_PACK_TYPES=$'Data/widgets\nData/missing' RECIPE_PLATFORM_FILTER=kubernetes \
+    bash "$GENERATOR" "$FIXTURE_ROOT" biceprecipepack "$output" >/dev/null 2>&1; then
+    fail "Missing selected backend must fail generation"
+fi
+assert_absent "$output"
+if RTC_RECIPE_PACK_TYPES=Data/missing RECIPE_PLATFORM_FILTER=kubernetes \
+    bash "$GENERATOR" "$FIXTURE_ROOT" terraformrecipepack "$output" >/dev/null 2>&1; then
+    fail "Empty selected backend must fail generation"
+fi
+assert_absent "$output"
+
 # Inject a failed unlink so this test also works when run as root.
 mkdir "$TEST_ROOT/bin"
 cat >"$TEST_ROOT/bin/rm" <<'EOF'

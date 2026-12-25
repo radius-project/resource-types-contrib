@@ -100,7 +100,8 @@ rtc_recipe_pack_platform_group() {
 
 # Shared exclusions for unattended pack-entry and direct-module tests.
 rtc_recipe_pack_entry_skip_reason() {
-    if [[ "$1" == kubernetes-terraform && "$2" == Data/sqlServerDatabases ]]; then
+    if [[ "$1" == kubernetes-terraform && "$2" == Data/sqlServerDatabases &&
+          "${RTC_MANAGED_CLUSTER_TESTS:-0}" != 1 ]]; then
         echo "requires explicit operator acceptance of the SQL Server license; unattended tests do not supply consent"
         return 0
     fi
@@ -396,7 +397,23 @@ rtc_check_recipe_pack_params() {
 
 # True when a pack's MySQL entry enforces the requested server transport policy.
 rtc_recipe_pack_verifies_mysql_transport() {
-    local pack_id="$1" bicep_file body
+    local pack_id="$1" bicep_file="${2:-}" body
+    if [[ -n "$bicep_file" ]]; then
+        body="$(rtc_recipe_pack_entry_body "$bicep_file" "Radius.Data/mySqlDatabases")" || return 1
+        if grep -qE "^[[:space:]]*kind: 'bicep'[[:space:]]*$" <<<"$body" &&
+            rtc_mysql_kubernetes_verifies_transport; then
+            return 0
+        fi
+        if grep -qE "^[[:space:]]*kind: 'terraform'[[:space:]]*$" <<<"$body"; then
+            [[ -f "$RTC_REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf" ]] &&
+                grep -Fq -- '--require-secure-transport=' \
+                    "$RTC_REPO_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf"
+            return
+        fi
+        grep -Fq "name: 'require_secure_transport'" <<<"$body" &&
+            grep -Fq 'context.resource.properties.tls' <<<"$body"
+        return
+    fi
     if [[ "$pack_id" == kubernetes ]] && rtc_mysql_kubernetes_verifies_transport; then
         return 0
     fi

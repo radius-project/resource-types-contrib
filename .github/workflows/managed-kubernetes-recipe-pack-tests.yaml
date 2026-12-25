@@ -1,0 +1,102 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Managed Kubernetes Recipe Pack Tests
+
+# These are generic Kubernetes recipes on real managed clusters, not the
+# azure-aks/aws-eks cloud-resource packs. No Kubernetes version matrix.
+on:
+  pull_request_target:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  changes:
+    if: github.repository == 'radius-project/resource-types-contrib'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.result.outputs.relevant }}
+    steps:
+      - name: Detect Kubernetes and shared test changes
+        id: filter
+        if: github.event_name == 'pull_request_target'
+        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
+        with:
+          use_rest_api: true
+          files: |
+            **/recipes/kubernetes/**
+            Compute/*/test/**
+            Data/*/test/**
+            Messaging/*/test/**
+            Security/*/test/**
+            Storage/*/test/**
+            Compute/*/*.yaml
+            Data/*/*.yaml
+            Messaging/*/*.yaml
+            Security/*/*.yaml
+            Storage/*/*.yaml
+            recipe-packs/kubernetes*/**
+      - name: Select deployment coverage
+        id: result
+        env:
+          EVENT: ${{ github.event_name }}
+          CHANGED: ${{ steps.filter.outputs.any_modified }}
+        run: |
+          if [[ "$EVENT" != pull_request_target || "$CHANGED" == true ]]; then
+            echo "relevant=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "relevant=false" >>"$GITHUB_OUTPUT"
+          fi
+
+  aks:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+      actions: read
+    with:
+      provider: aks
+      version: edge
+    secrets: inherit
+
+  eks:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+      actions: read
+    with:
+      provider: eks
+      version: edge
+    secrets: inherit
+
+  result:
+    name: Managed Kubernetes deployment tests
+    needs: [changes, aks, eks]
+    if: ${{ always() && github.repository == 'radius-project/resource-types-contrib' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require both providers for relevant changes
+        env:
+          PATHS: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          AKS: ${{ needs.aks.result }}
+          EKS: ${{ needs.eks.result }}
+        run: |
+          [[ "$PATHS" == success ]] || exit 1
+          if [[ "$RELEVANT" == false ]]; then
+            echo "No managed Kubernetes inputs changed; cloud deployments were not needed."
+          else
+            [[ "$RELEVANT" == true && "$AKS" == success && "$EKS" == success ]]
+          fi

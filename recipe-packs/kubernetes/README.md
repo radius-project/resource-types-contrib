@@ -17,6 +17,16 @@ sources keep their connection-only test mode. See the
 [MySQL guide](../../Data/mySqlDatabases/README.md#kubernetes-recipes) for
 certificate trust, credential handling, and data-loss limits.
 
+## AKS and EKS
+
+This pack uses Kubernetes resources on AKS and EKS; it does not switch to the
+`azure-aks` or `aws-eks` cloud-service packs. Install Radius with Contour and
+Dapr, and provide a working default StorageClass. On EKS, install and authorize
+the EBS CSI driver before using EBS-backed claims. Use topology-aware volume
+binding for multi-zone node pools.
+
+The [managed Kubernetes tests](../../docs/recipe-pack-testing.md#managed-kubernetes-deployment-tests-aks-and-eks) create fresh AKS and EKS clusters on relevant PRs and nightly runs. They use the existing resource test applications for the checked-in pack and Terraform equivalents. Manual release tests use the published sources pinned by the requested Radius release. There is no Kubernetes version matrix. External PR code needs approval; trusted runs are automatic. Cloud configuration and quota are required. SQL Server runs only with recorded operator consent; container image workloads remain excluded. Local KinD results alone do not prove managed-cluster coverage.
+
 ## Recipes in this pack
 
 Kube-recipes tagged `:edge` are rebuilt on every push to `main`. `:latest` and the version tags track stable releases, but `:latest` moves to a new digest each time a release publishes, so pin a version tag if you need a reproducible deployment.
@@ -85,7 +95,7 @@ recipeParameters: {
 }
 ```
 
-Merge the override with the Environment's existing configuration; do not replace its providers or pack references. Without this explicit setting, SQL Server deployment fails rather than accepting a license for you. Other types do not need this setting. Automated Kubernetes tests skip SQL Server unless the operator sets `RTC_SQLSERVER_ACCEPT_EULA=Y`; pack deployment alone is not consent. A direct SQL Server pack-entry test returns status `77` when consent is absent, not a passing test result. The batch pack runner counts this case as skipped before deployment. To run pack entry tests with that opt-in, also configure the override on the dedicated test Environment. The runner does not change Environment license settings.
+Merge the override with the Environment's existing configuration; do not replace its providers or pack references. Without this explicit setting, SQL Server deployment fails rather than accepting a license for you. Other types do not need this setting. Automated Kubernetes tests skip SQL Server unless the operator sets `RTC_SQLSERVER_ACCEPT_EULA=Y`; pack deployment alone is not consent. A direct SQL Server pack-entry test returns status `77` when consent is absent, not a passing test result. The batch pack runner counts this case as skipped before deployment. For local pack tests, configure the override on the dedicated test Environment yourself. The managed AKS/EKS workflow reads recorded acceptance from the repository Actions variable and merges the override into only its run-owned disposable Environment.
 
 ## Terraform alternatives
 
