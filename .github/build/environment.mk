@@ -26,7 +26,7 @@ RAD_VERSION ?=
 .PHONY: install-radius-cli
 install-radius-cli: ## Install the Radius CLI. Optionally specify a version number, e.g., "make install-radius RAD_VERSION=0.48.0" or "make install-radius RAD_VERSION=edge"
 	@echo -e "$(ARROW) Installing Radius..."
-	wget -q "https://raw.githubusercontent.com/radius-project/radius/main/deploy/install.sh" -O - | /bin/bash $(if $(RAD_VERSION),-s $(RAD_VERSION))
+	@.github/scripts/install-radius-cli.sh $(RAD_VERSION)
 
 .PHONY: create-radius-cluster
 create-radius-cluster: ## Create a local kind Kubernetes cluster with a default Radius workspace/group/environment.
@@ -39,6 +39,10 @@ create-radius-cluster: ## Create a local kind Kubernetes cluster with a default 
 .PHONY: test-workspace-bootstrap
 test-workspace-bootstrap: ## Run focused tests for workspace bootstrap.
 	@./.github/scripts/tests/test-create-workspace.sh
+
+.PHONY: test-install-radius-cli
+test-install-radius-cli: ## Run focused tests for Radius CLI installation.
+	@./.github/scripts/tests/test-install-radius-cli.sh
 
 .PHONY: test-recipe-namespace
 test-recipe-namespace: ## Run focused tests for immutable recipe environment namespace handling.
