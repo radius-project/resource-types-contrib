@@ -61,10 +61,10 @@ resource credentials 'core/ConfigMap@v1' = if (federate) {
   }
 }
 
-var projectEnv = context.?gcp.?project == null ? [] : [
+var projectEnv = context.?clouds.?gcp.?project == null ? [] : [
   {
     name: 'GOOGLE_CLOUD_PROJECT'
-    value: context.gcp.project
+    value: context.clouds.gcp.project
   }
 ]
 

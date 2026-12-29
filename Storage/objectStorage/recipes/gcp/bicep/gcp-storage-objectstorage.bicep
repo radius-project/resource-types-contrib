@@ -11,9 +11,9 @@ param context object
 @description('Start of every bucket name, such as contoso-dev-radius. The platform grants apps access to buckets whose names start with it followed by a hyphen. Lowercase, at most 49 characters.')
 param bucketNamePrefix string
 
-var gcpScope = context.?gcp ?? fail('The gcp-kubernetes Radius.Storage/objectStorage Recipe needs an Environment with a Google Cloud project and region. Run rad env update with --gcp-project and --gcp-region. This deploy didn\'t create or change any Google Cloud resources')
+var gcpScope = context.?clouds.?gcp ?? fail('The gcp-kubernetes Radius.Storage/objectStorage Recipe needs an Environment with a Google Cloud project and region. Run rad env update with --cloud-scope gcp=projects/<project>/locations/<region>. This deploy didn\'t create or change any Google Cloud resources')
 var project = gcpScope.project
-var region = gcpScope.region
+var region = gcpScope.location
 
 // Bucket names are global, and Radius resource IDs repeat across
 // installations, so the hash covers the project and the Environment's

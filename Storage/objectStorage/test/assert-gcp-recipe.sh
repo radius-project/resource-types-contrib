@@ -35,7 +35,7 @@ ID=/planes/radius/local/resourceGroups/test/providers/Radius.Storage/objectStora
 # and containerName. An empty project leaves the Environment without GCP.
 write_params() {
     local project="$1" namespace="$2" resource_id="$3" region="$4" prefix="$5" container="$6" gcp=""
-    [[ -z "$project" ]] || gcp="gcp: { project: '$project', region: '$region' }"
+    [[ -z "$project" ]] || gcp="clouds: { gcp: { scope: '/planes/gcp/gcp/projects/$project/locations/$region', project: '$project', location: '$region' } }"
     cat >"$WORK_DIR/recipe.bicepparam" <<EOF
 using './recipe.bicep'
 param context = {

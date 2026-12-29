@@ -151,8 +151,7 @@ kubectl create namespace <namespace>
 
 rad env create default \
   --kubernetes-namespace <namespace> \
-  --gcp-project <project-id> \
-  --gcp-region us-central1
+  --cloud-scope gcp=projects/<project-id>/locations/us-central1
 ```
 
 Deploy the Recipe Pack into that existing Environment, supplying the values that `setup/gcp-setup.sh` printed:
@@ -175,10 +174,10 @@ rad env update default \
 
 ### Using Recipes from a local registry
 
-The `gcp-kubernetes-recipes` images aren't published yet. To use Recipes from this checkout on a kind cluster that pulls from a local registry, publish them and write a copy of the pack that points at them. The Recipes use `extension gcp`, so first package the `gcp` Bicep extension from the Radius GCP types and add it to `bicepconfig.json`:
+The `gcp-kubernetes-recipes` images aren't published yet. To use Recipes from this checkout on a kind cluster that pulls from a local registry, publish them and write a copy of the pack that points at them. The Recipes use `extension gcp`, so first add the `gcp` Bicep extension to `bicepconfig.json`. `rad cloud install` writes it, `gcp.tgz`, when it installs the GCP cloud definition:
 
 ```bash
-bicep publish-extension <radius checkout>/hack/bicep-types-gcp/generated/index.json --target <dir>/gcp.tgz
+rad cloud install <radius-cloud-gcp checkout> --extension <dir>/gcp.tgz
 GCP_BICEP_EXTENSION=<dir>/gcp.tgz ./.github/scripts/update-bicepconfig.sh
 
 RECIPE_REGISTRY_HOST=localhost:5011 RECIPE_REGISTRY_CLUSTER_HOST=gcp-demo-registry:5000 \

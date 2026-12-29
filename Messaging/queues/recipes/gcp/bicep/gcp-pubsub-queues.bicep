@@ -11,7 +11,7 @@ param context object
 @description('Start of every topic and subscription name, such as contoso-dev-radius. The pack passes its objectStorageBucketNamePrefix. Lowercase, starting with a letter, at most 49 characters.')
 param namePrefix string
 
-var gcpScope = context.?gcp ?? fail('The gcp-kubernetes Radius.Messaging/queues Recipe needs an Environment with a Google Cloud project and region. Run rad env update with --gcp-project and --gcp-region. This deploy didn\'t create or change any Google Cloud resources')
+var gcpScope = context.?clouds.?gcp ?? fail('The gcp-kubernetes Radius.Messaging/queues Recipe needs an Environment with a Google Cloud project and region. Run rad env update with --cloud-scope gcp=projects/<project>/locations/<region>. This deploy didn\'t create or change any Google Cloud resources')
 var project = gcpScope.project
 
 // Pub/Sub names are unique per project, and Radius resource IDs repeat across

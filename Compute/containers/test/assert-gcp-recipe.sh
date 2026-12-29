@@ -34,7 +34,7 @@ using './$(basename "$recipe").bicep'
 param context = {
   application: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/applications/app', name: 'app' }
   environment: { id: '/planes/radius/local/resourceGroups/test/providers/Radius.Core/environments/test', name: 'test' }
-  gcp: { project: 'contoso-dev', region: 'us-central1' }
+  clouds: { gcp: { scope: '/planes/gcp/gcp/projects/contoso-dev/locations/us-central1', project: 'contoso-dev', location: 'us-central1' } }
   runtime: { kubernetes: { namespace: 'ns-a' } }
   resource: {
     id: '/planes/radius/local/resourceGroups/test/providers/Radius.Compute/containers/Web'
