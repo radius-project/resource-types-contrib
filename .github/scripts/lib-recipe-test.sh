@@ -140,7 +140,7 @@ def visit(value, target="", failure_context=False):
             isinstance(status, str) and status.lower() in {"failed", "failure", "error"}
         )
         if code:
-            if code in {"SkuNotAvailable", "ServerIsBusy"}:
+            if code in {"SkuNotAvailable", "ServerIsBusy", "RegionalAllocationFailed"}:
                 if isinstance(target, str) and server.fullmatch(target):
                     codes.append(code)
                 else:

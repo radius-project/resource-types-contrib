@@ -276,7 +276,8 @@ the remaining time when `deadlineEpochSeconds` is present in the selection
 result. Direct runs can set `RTC_POSTGRES_TEST_DEADLINE_EPOCH` to the same
 absolute Unix deadline. Without a deadline, the entry has a 30-minute budget.
 
-If a deployment reports a structured `SkuNotAvailable` or `ServerIsBusy`
+If a deployment reports a structured `SkuNotAvailable`, `ServerIsBusy`, or
+`RegionalAllocationFailed`
 error for an Azure PostgreSQL server, the runner deletes the failed app and
 checks that no new Azure resource IDs remain in the group. Only after these
 checks pass can it retry once with the other approved size and a distinct
