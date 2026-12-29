@@ -146,6 +146,12 @@ check_filter "unknown"
 check_filter "azure*"
 check_filter "azure aws"
 
+RECIPE_PLATFORM_FILTER=azure-aca \
+    bash "$REPO_ROOT/.github/scripts/generate-recipe-pack.sh" "$FIXTURE_ROOT" acatest "$TEST_ROOT/aca.bicep" >/dev/null
+grep -Fxq 'param acaEnvironmentId string' "$TEST_ROOT/aca.bicep"
+grep -Fxq '          acaEnvironmentId: acaEnvironmentId' "$TEST_ROOT/aca.bicep"
+grep -Fq '/azure-aca/bicep/' "$TEST_ROOT/aca.bicep"
+
 CONTAINER_DIR="$FIXTURE_ROOT/Compute/containers"
 SECRET_DIR="$FIXTURE_ROOT/Security/secrets"
 mkdir -p "$CONTAINER_DIR/recipes/kubernetes/bicep" "$CONTAINER_DIR/recipes/kubernetes/terraform" \

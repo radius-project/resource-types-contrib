@@ -42,11 +42,11 @@ rtc_matches_recipe_platform() {
     platform="$(printf '%s' "$platform" | tr '[:upper:]' '[:lower:]')"
     for filter in "${RTC_RECIPE_PLATFORM_FILTERS[@]}"; do
         # ACA requires its own environment; legacy Azure jobs must opt in.
-        if [[ "$platform" == azure-aca || "$filter" == azure-aca ]]; then
+        if [[ "$filter" == azure-aca || "$platform" == azure-aca ]]; then
             [[ "$platform" == "$filter" ]] && return 0
             continue
         fi
-        # Match literal prefixes: azure includes azure, azure-aci, and azure-aks.
+        # Other filters retain literal prefix matching.
         if [[ "$platform" == "$filter"* ]]; then
             return 0
         fi

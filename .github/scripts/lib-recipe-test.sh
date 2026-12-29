@@ -570,7 +570,10 @@ rtc_assert_recipe_result() {
             rtc_assert_dapr_result "$resource_type" "$app_name" "${4:-}"
             ;;
         Radius.Compute/containers)
-            rtc_assert_containers_result "$app_name" "$workspace_name"
+            # The shared app's resource names do not apply to the ACA test app.
+            if [[ "${5:-}" != */test/azure-aca/app.bicep ]]; then
+                rtc_assert_containers_result "$app_name" "$workspace_name"
+            fi
             ;;
         Radius.Data/postgreSqlDatabases)
             rtc_assert_postgresql_result "$app_name" "$workspace_name" || return 1
@@ -1158,7 +1161,8 @@ rtc_deploy_and_assert_test_app_once() {
             fi
         fi
         if [[ "$deploy_status" == 0 ]]; then
-            "${assertion_command[@]}" "$resource_type" "$app_name" "$workspace_name" "$kubernetes_namespace" || assertion_status=$?
+            "${assertion_command[@]}" "$resource_type" "$app_name" \
+                "$workspace_name" "$kubernetes_namespace" "$test_file" || assertion_status=$?
             if [[ "$assertion_status" -ne 0 ]]; then
                 deploy_status=1
                 if [[ -n "$assertion_remaining" && ( "$assertion_status" == 124 || "$assertion_status" == 137 ) ]]; then

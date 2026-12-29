@@ -15,8 +15,9 @@ case "${1:-}" in
         az containerapp env create "${scope[@]}" --location "$AZURE_LOCATION" \
             --enable-workload-profiles true --logs-destination none --output none
         az containerapp env show "${scope[@]}" --output json |
-            jq -er 'select(.properties.provisioningState == "Succeeded") |
-                .id | select(type == "string" and length > 0)'
+            jq -er 'if .properties.provisioningState == "Succeeded"
+                    and (.id | type == "string" and length > 0)
+                then .id else error("ACA environment provisioning was not confirmed") end'
         ;;
     delete)
         az containerapp env delete "${scope[@]}" --yes --output none
