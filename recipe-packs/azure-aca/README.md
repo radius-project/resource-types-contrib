@@ -74,6 +74,6 @@ AZURE_LOCATION=westus3 \
 make test-aca-e2e
 ```
 
-The service principal needs Contributor on the subscription, because the test creates its own resource group. The test needs Bash 5, Docker, kind, kubectl, Helm, the Azure CLI, the Radius CLI, jq, Node and OpenSSL. `AZURE_RESOURCE_GROUP` optionally names the new group (default `ns-aca-<random>`); the test refuses to use a group that already exists and only deletes a group that carries its own `rtcAcaRun` tag.
+The service principal needs Contributor on the subscription, because the test creates its own resource group. The test needs Bash 5, GNU `timeout`, Docker, kind, kubectl, Helm, the Azure CLI, the Radius CLI, jq, Node (the version in `.node-version`) and OpenSSL. On macOS, install `bash` and `coreutils` with Homebrew and put `$(brew --prefix coreutils)/libexec/gnubin` on your `PATH` so that `timeout` is found. `AZURE_RESOURCE_GROUP` optionally names the new group (default `ns-aca-<random>`); the test refuses to use a group that already exists and only deletes a group that carries its own `rtcAcaRun` tag.
 
 In CI, `test-azure-aca.yaml` runs the same test on pull requests that touch ACA paths (after the approval gate for external pull requests), nightly, and for Radius release candidates. A nightly job deletes any `rrttest-*-aca` resource group older than 6 hours.

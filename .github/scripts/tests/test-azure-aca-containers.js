@@ -177,7 +177,7 @@ test('the ACA test apps compile with the checkout schemas', t => {
   const app = compileApp(t, 'Compute/containers/test/azure-aca/app.bicep', { containers: 'Compute/containers/containers.yaml' });
   assert.equal(resources(app).length, 2);
   assert.ok(app.parameters.webImage && app.parameters.webWorkingDir && app.parameters.applicationName);
-  const voting = compileApp(t, 'Compute/containers/test/azure-aca/voting.bicep', {});
+  const voting = compileApp(t, 'Compute/containers/test/azure-aca/voting.bicep', { containers: 'Compute/containers/containers.yaml', routes: 'Compute/routes/routes.yaml' });
   assert.equal(resources(voting).length, 1);
   assert.equal(voting.parameters.postgresPassword.type, 'securestring');
 });

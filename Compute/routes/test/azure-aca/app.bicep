@@ -1,4 +1,6 @@
 extension radius
+extension containers
+extension routes
 
 @description('The ID of the Radius Environment. Set automatically by the rad CLI.')
 param environment string
@@ -30,7 +32,7 @@ func marker(name string) object => {
   }
 }
 
-resource a 'Radius.Compute/containers@2025-08-01-preview' = {
+resource a 'containers:Radius.Compute/containers@2025-08-01-preview' = {
   name: 'a'
   properties: {
     environment: environment
@@ -41,7 +43,7 @@ resource a 'Radius.Compute/containers@2025-08-01-preview' = {
   }
 }
 
-resource b 'Radius.Compute/containers@2025-08-01-preview' = {
+resource b 'containers:Radius.Compute/containers@2025-08-01-preview' = {
   name: 'b'
   properties: {
     environment: environment
@@ -58,7 +60,7 @@ var toB = {
   containerPort: 80
 }
 
-resource route 'Radius.Compute/routes@2025-08-01-preview' = {
+resource route 'routes:Radius.Compute/routes@2025-08-01-preview' = {
   name: 'route'
   properties: {
     environment: environment

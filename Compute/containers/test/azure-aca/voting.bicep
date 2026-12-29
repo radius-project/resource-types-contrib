@@ -1,4 +1,6 @@
 extension radius
+extension containers
+extension routes
 
 // Docker Voting sample for the Azure Container Apps live test. Native TCP
 // between Container Apps isn't supported yet, so vote, result, worker, Redis
@@ -29,7 +31,7 @@ var postgres = {
   POSTGRES_PASSWORD: { value: postgresPassword }
 }
 
-resource frontend 'Radius.Compute/containers@2025-08-01-preview' = {
+resource frontend 'containers:Radius.Compute/containers@2025-08-01-preview' = {
   name: 'voting-frontend'
   properties: {
     environment: environment
@@ -100,7 +102,7 @@ CADDY
   }
 }
 
-resource route 'Radius.Compute/routes@2025-08-01-preview' = {
+resource route 'routes:Radius.Compute/routes@2025-08-01-preview' = {
   name: 'voting-route'
   properties: {
     environment: environment

@@ -18,10 +18,10 @@
 
 # =============================================================================
 # Delete leftover ACA test resource groups: rrttest-*-aca groups whose
-# creationTime tag is older than RTC_ACA_SWEEP_MAX_AGE_HOURS (default 6). A run
-# cleans up its own group; this catches groups that a cancelled run or a lost
-# runner left behind. Groups without a valid creationTime tag are reported and
-# kept, because their age is unknown.
+# creationTime tag is older than RTC_ACA_SWEEP_MAX_AGE_HOURS (default 6) and
+# whose rtcAcaRun tag matches the name, as test-azure-aca.yaml creates them. A
+# run cleans up its own group; this catches groups that a cancelled run or a
+# lost runner left behind. Other groups are reported and kept.
 #
 # Required: AZURE_SUBSCRIPTION_ID
 # =============================================================================
@@ -39,13 +39,25 @@ readonly SCRIPT_DIR
 cutoff=$(($(date +%s) - max_age_hours * 3600))
 
 groups="$(timeout 60s az group list --subscription "$AZURE_SUBSCRIPTION_ID" \
-    --query "[?starts_with(name, 'rrttest-') && ends_with(name, '-aca')].{name: name, created: tags.creationTime}" \
+    --query "[?starts_with(name, 'rrttest-') && ends_with(name, '-aca')].{name: name, created: tags.creationTime, owner: tags.rtcAcaRun}" \
     --output json)"
+jq -e 'type == "array"' <<<"$groups" >/dev/null || {
+    echo "Error: az group list did not return a JSON array." >&2
+    exit 1
+}
+# Join with "|", which tags and group names don't contain; a tab separator
+# would collapse an empty field.
+rows="$(jq -r '.[] | [.name, (.created // ""), (.owner // "")] | join("|")' <<<"$groups")"
 
 status=0
 swept=0
-while IFS=$'\t' read -r name created; do
+while IFS='|' read -r name created owner; do
     [[ -n "$name" ]] || continue
+    # A test run names its group rrttest-<owner>-aca and tags it rtcAcaRun=<owner>.
+    if [[ "$name" != "rrttest-$owner-aca" ]]; then
+        echo "Warning: keeping $name; its rtcAcaRun tag does not match its name." >&2
+        continue
+    fi
     if [[ ! "$created" =~ ^[0-9]+$ ]]; then
         echo "Warning: keeping $name; it has no valid creationTime tag." >&2
         continue
@@ -57,7 +69,7 @@ while IFS=$'\t' read -r name created; do
     else
         status=1
     fi
-done < <(jq -r '.[] | [.name, (.created // "")] | @tsv' <<<"$groups")
+done <<<"$rows"
 
 echo "Deleted $swept leftover ACA test group(s)."
 exit "$status"

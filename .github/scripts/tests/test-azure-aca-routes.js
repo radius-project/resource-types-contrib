@@ -117,8 +117,8 @@ output app string = resolveApp(dest, id, target, '${applicationId}', '${environm
   }
 });
 
-test('the ACA routes test app compiles with the route and its route-change parameter', t => {
-  const app = compileApp(t, 'Compute/routes/test/azure-aca/app.bicep', {});
+test('the ACA routes test app compiles with the checkout schemas', t => {
+  const app = compileApp(t, 'Compute/routes/test/azure-aca/app.bicep', { containers: 'Compute/containers/containers.yaml', routes: 'Compute/routes/routes.yaml' });
   const route = Object.values(app.resources).find(r => r.type?.startsWith(`${routeType}@`));
   assert.ok(route, 'the test app must declare a route');
   assert.ok(app.parameters.routeToC && app.parameters.applicationName);

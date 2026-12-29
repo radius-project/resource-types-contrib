@@ -13,23 +13,43 @@
 // Usage: node verify-aca-voting.js https://<route hostname>/
 const { on } = require('node:events');
 
-async function vote(origin) {
-  const request = async (path, options) => {
-    const response = await fetch(new URL(path, origin), { ...options, redirect: 'error', signal: AbortSignal.timeout(10000) });
-    if (response.status !== 200) throw new Error(`${options?.method ?? 'GET'} ${path} returned HTTP ${response.status}`);
-    return response;
-  };
-  const page = await request('/');
+const request = async (origin, path, options) => {
+  const response = await fetch(new URL(path, origin), { ...options, redirect: 'error', signal: AbortSignal.timeout(10000) });
+  if (response.status !== 200) throw new Error(`${options?.method ?? 'GET'} ${path} returned HTTP ${response.status}`);
+  return response;
+};
+
+// Retry <attempt> until it succeeds, five minutes pass, or canRetry() is false.
+// A new route and the app's upstream containers can take a few minutes to serve.
+async function retry(attempt, canRetry = () => true) {
+  const deadline = Date.now() + 5 * 60 * 1000;
+  for (;;) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (Date.now() > deadline || !canRetry()) throw error;
+      console.log(`Waiting for the sample: ${error.message}`);
+      await new Promise(resolve => setTimeout(resolve, 10000));
+    }
+  }
+}
+
+async function pages(origin) {
+  const page = await request(origin, '/');
   const cookie = page.headers.getSetCookie().find(value => value.startsWith('voter_id='))?.split(';')[0];
   if (!cookie || cookie === 'voter_id=' || !(await page.text()).includes('name="vote"')) throw new Error('Vote form unavailable');
-  if (!(await (await request('/results')).text()).includes('socket.io.js')) throw new Error('Result page unavailable');
+  if (!(await (await request(origin, '/results')).text()).includes('socket.io.js')) throw new Error('Result page unavailable');
+  return cookie;
+}
 
+// Follow the result page's Socket.IO feed and post each vote after the previous
+// score appears. state.step counts the votes posted so far.
+async function watch(origin, cookie, state) {
   const socket = new WebSocket(`wss://${origin.host}/socket.io/?EIO=4&transport=websocket`);
   const controller = new AbortController();
   socket.addEventListener('error', () => controller.abort());
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]);
   const scores = ['0:0', '1:0', '0:1'];
-  let step = 0;
   try {
     for await (const [message] of on(socket, 'message', { signal, close: ['close'] })) {
       const packet = message.data;
@@ -41,21 +61,28 @@ async function vote(origin) {
       if (event !== 'scores') continue;
       const { a, b } = JSON.parse(data);
       const score = `${a}:${b}`;
-      if (score === scores[step - 1]) continue;
-      if (score !== scores[step]) throw new Error(`Unexpected score ${score}; expected ${scores[step]}`);
+      if (score === scores[state.step - 1]) continue;
+      if (score !== scores[state.step]) throw new Error(`Unexpected score ${score}; expected ${scores[state.step]}`);
       console.log(`Result page shows Cats ${a}, Dogs ${b}`);
-      if (step === 2) return;
+      if (state.step === 2) return;
       // Post each choice once, with the same voter cookie, so the second vote changes the first.
-      const response = await request('/', {
-        method: 'POST', headers: { Cookie: cookie }, body: new URLSearchParams({ vote: step === 0 ? 'a' : 'b' }),
+      const response = await request(origin, '/', {
+        method: 'POST', headers: { Cookie: cookie }, body: new URLSearchParams({ vote: state.step === 0 ? 'a' : 'b' }),
       });
       await response.body.cancel();
-      step++;
+      state.step++;
     }
     throw new Error('Socket closed before the final score');
   } finally {
     socket.close();
   }
+}
+
+async function vote(origin) {
+  const cookie = await retry(() => pages(origin));
+  const state = { step: 0 };
+  // Reconnecting is safe until the first vote is posted; after that, a retry could repeat a vote.
+  await retry(() => watch(origin, cookie, state), () => state.step === 0);
 }
 
 let url;

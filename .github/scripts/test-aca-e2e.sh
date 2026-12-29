@@ -144,8 +144,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if grep -Fxq "$KIND_CLUSTER_NAME" <<<"$(kind get clusters)" ||
-    [[ -n "$(docker ps -aq --filter name='^/reciperegistry$')" ]]; then
+# Cleanup deletes the cluster and registry, so refuse to start if either exists.
+clusters="$(kind get clusters)"
+registry="$(docker ps -aq --filter name='^/reciperegistry$')"
+if grep -Fxq "$KIND_CLUSTER_NAME" <<<"$clusters" || [[ -n "$registry" ]]; then
     echo "Error: the $KIND_CLUSTER_NAME kind cluster and the reciperegistry container must not already exist." >&2
     exit 1
 fi

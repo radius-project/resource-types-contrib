@@ -1,8 +1,9 @@
 #!/bin/bash
 
-# Offline tests for ACA test-group cleanup: test-aca-e2e.sh --cleanup deletes
-# only a group carrying the run's tag, and the nightly sweep deletes only
-# rrttest-*-aca groups older than the cutoff. Azure CLI calls are mocked.
+# Offline tests for ACA test cleanup: test-aca-e2e.sh --cleanup deletes only a
+# group carrying the run's tag, the nightly sweep deletes only old rrttest-*-aca
+# groups owned by their run, and the driver stops when it cannot tell whether
+# its kind cluster already exists. Azure, kind and Docker are mocked.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -60,20 +61,45 @@ AZURE_RESOURCE_GROUP=rrttest-1-1-aca RTC_ACA_RUN_OWNER=run-1 \
     bash "$REPO_ROOT/.github/scripts/test-aca-e2e.sh" --cleanup >/dev/null ||
     fail "--cleanup must succeed for an absent group"
 
-# The sweep deletes only groups older than the cutoff with a valid tag.
+# The sweep deletes only old groups whose ownership tag matches their name.
 now="$(date +%s)"
 old=$((now - 7 * 3600))
 young=$((now - 3600))
-printf 'rrttest-old-aca x\nrrttest-young-aca x\nrrttest-untagged-aca x\n' >"$AZ_STATE"
+printf 'rrttest-1-1-aca x\nrrttest-2-1-aca x\nrrttest-3-1-aca x\nrrttest-4-1-aca x\n' >"$AZ_STATE"
 jq -n --arg old "$old" --arg young "$young" '[
-    {name: "rrttest-old-aca", created: $old},
-    {name: "rrttest-young-aca", created: $young},
-    {name: "rrttest-untagged-aca", created: null}]' >"$AZ_LIST"
+    {name: "rrttest-1-1-aca", created: $old, owner: "1-1"},
+    {name: "rrttest-2-1-aca", created: $young, owner: "2-1"},
+    {name: "rrttest-3-1-aca", created: null, owner: "3-1"},
+    {name: "rrttest-4-1-aca", created: $old, owner: null}]' >"$AZ_LIST"
 : >"$AZ_LOG"
 bash "$REPO_ROOT/.github/scripts/sweep-aca-test-groups.sh" >"$tmp/out" 2>"$tmp/err"
-grep -q 'group delete --name rrttest-old-aca' "$AZ_LOG" || fail "the sweep did not delete the old group"
+grep -q 'group delete --name rrttest-1-1-aca' "$AZ_LOG" || fail "the sweep did not delete the old group"
 [[ "$(grep -c 'group delete' "$AZ_LOG")" == 1 ]] || fail "the sweep deleted more than the old group"
-grep -q 'keeping rrttest-untagged-aca' "$tmp/err" || fail "the sweep did not report the untagged group"
+grep -q 'keeping rrttest-3-1-aca; it has no valid creationTime' "$tmp/err" || fail "the sweep did not report the untimed group"
+grep -q 'keeping rrttest-4-1-aca; its rtcAcaRun tag' "$tmp/err" || fail "the sweep did not report the unowned group"
 grep -q 'Deleted 1 leftover' "$tmp/out" || fail "the sweep did not report its count"
+
+# The sweep fails, rather than reporting nothing to delete, on an unreadable list.
+echo 'not json' >"$AZ_LIST"
+if bash "$REPO_ROOT/.github/scripts/sweep-aca-test-groups.sh" >/dev/null 2>&1; then
+    fail "the sweep must fail when the group list is not JSON"
+fi
+
+# The driver stops before creating anything when it cannot list kind clusters,
+# so its cleanup never deletes a cluster it did not create.
+# shellcheck disable=SC2016 # The mocks expand $* and $AZ_LOG when they run.
+for tool in curl docker helm kubectl node openssl rad; do
+    printf '#!/bin/bash\necho "%s $*" >>"$AZ_LOG"\n' "$tool" >"$tmp/bin/$tool"
+    chmod +x "$tmp/bin/$tool"
+done
+# shellcheck disable=SC2016
+printf '#!/bin/bash\necho "kind $*" >>"$AZ_LOG"\n[[ "$1" != get ]] || exit 1\n' >"$tmp/bin/kind"
+chmod +x "$tmp/bin/kind"
+: >"$AZ_LOG"
+if AZURE_TENANT_ID=t AZURE_CLIENT_ID=c AZURE_LOCATION=westus3 TEST_AZURE_OIDC_JSON='{}' \
+    bash "$REPO_ROOT/.github/scripts/test-aca-e2e.sh" >/dev/null 2>&1; then
+    fail "the driver must fail when kind cannot list clusters"
+fi
+! grep -Eq 'kind delete|docker rm|az group' "$AZ_LOG" || fail "the driver acted after failed discovery: $(cat "$AZ_LOG")"
 
 echo "ACA cleanup tests passed"

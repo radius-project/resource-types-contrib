@@ -119,15 +119,18 @@ wait_ready() {
     fail "$name did not reach a new ready, Healthy revision (latest=$latest, ready=$ready, previous=$previous)."
 }
 
-# Poll <url> until it returns <expected> as the full body.
+# Poll <url> until it returns HTTP 200 with <expected> as the full body.
 wait_body() {
-    local url="$1" expected="$2" deadline=$((SECONDS + 300)) body=""
+    local url="$1" expected="$2" deadline=$((SECONDS + 300)) response="" code="" body=""
     while ((SECONDS < deadline)); do
-        body="$(curl -sS --max-time 10 "$url")" || body=""
-        [[ "$body" == "$expected" ]] && return 0
+        if response="$(curl -sS --max-time 10 -w '\n%{http_code}' "$url")"; then
+            code="${response##*$'\n'}"
+            body="${response%$'\n'*}"
+            [[ "$code" == 200 && "$body" == "$expected" ]] && return 0
+        fi
         sleep 5
     done
-    fail "$url returned '$body', expected '$expected'."
+    fail "$url returned HTTP $code '$body', expected 200 '$expected'."
 }
 
 route_hostname() {
@@ -232,16 +235,22 @@ check_routes() {
 
     step "Routes: deleting the route stops traffic and leaves the apps running"
     timeout 10m rad resource delete Radius.Compute/routes route --application "$app" --yes
+    # The route is gone once the environment no longer lists its config and its
+    # host stops serving the app. A transient error alone doesn't prove that.
     deadline=$((SECONDS + 300))
+    code=""
     while ((SECONDS < deadline)); do
-        code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "https://$host/")" || code=unreachable
-        [[ "$code" == 200 ]] || break
+        if route_configs | jq -e --arg host "$host" 'all(.value[]; .properties.fqdn != $host)' >/dev/null; then
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "https://$host/")" || code=unreachable
+            [[ "$code" == 404 || "$code" == unreachable ]] && break
+        fi
         sleep 10
     done
-    [[ "$code" != 200 ]] || fail "https://$host/ still serves traffic after the route was deleted."
-    [[ "$(wait_ready "$a" "")" == "$rev_a" && "$(wait_ready "$b" "")" == "$rev_b" ]] ||
+    [[ "$code" == 404 || "$code" == unreachable ]] ||
+        fail "the route config or traffic to https://$host/ remains after the route was deleted (last status: ${code:-config listed})."
+    [[ "$(wait_ready "$a")" == "$rev_a" && "$(wait_ready "$b")" == "$rev_b" ]] ||
         fail "the apps changed revision when the route was deleted."
-    echo "The route returns $code; both apps still run their ready revisions."
+    echo "The route config is gone and https://$host/ returns $code; both apps still run their ready revisions."
 
     step "Routes: rad app delete"
     delete_and_confirm "$app" "$host"
