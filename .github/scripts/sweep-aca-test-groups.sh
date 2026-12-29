@@ -53,8 +53,9 @@ status=0
 swept=0
 while IFS='|' read -r name created owner; do
     [[ -n "$name" ]] || continue
-    # A test run names its group rrttest-<owner>-aca and tags it rtcAcaRun=<owner>.
-    if [[ "$name" != "rrttest-$owner-aca" ]]; then
+    # A CI run names its group rrttest-<run id>-<attempt>-aca and tags it
+    # rtcAcaRun=<run id>-<attempt>. An empty or malformed tag isn't ownership.
+    if [[ ! "$owner" =~ ^[0-9]+-[0-9]+$ || "$name" != "rrttest-$owner-aca" ]]; then
         echo "Warning: keeping $name; its rtcAcaRun tag does not match its name." >&2
         continue
     fi

@@ -470,7 +470,7 @@ rtc_assert_aca_containers_result() {
 # The ACA routes test app routes / to marker container a and /b to b. Check
 # that the route publishes a hostname that serves both, not just that it deployed.
 rtc_assert_aca_routes_result() {
-    local app_name="$1" workspace_name="$2" hostname path expected body
+    local app_name="$1" workspace_name="$2" hostname path expected response code body
     hostname=$(rad resource show "Radius.Compute/routes" route \
         --application "$app_name" --workspace "$workspace_name" \
         --output json | jq -r '.properties.listener.hostname // ""') || return 1
@@ -482,13 +482,16 @@ rtc_assert_aca_routes_result() {
         expected=marker-a
         [[ "$path" != /b ]] || expected=marker-b
         # A new route can take a few minutes before the environment serves it.
+        # The status code is appended on its own line so the body can be compared exactly.
         for _ in $(seq 1 36); do
-            body=$(curl -sS --max-time 10 "https://$hostname$path" 2>/dev/null) || body=""
-            [[ "$body" == "$expected" ]] && break
+            response=$(curl -sS --max-time 10 -w '\n%{http_code}' "https://$hostname$path") || response=$'\nunreachable'
+            code="${response##*$'\n'}"
+            body="${response%$'\n'*}"
+            [[ "$code" == 200 && "$body" == "$expected" ]] && break
             sleep 5
         done
-        if [[ "$body" != "$expected" ]]; then
-            echo "Error: https://$hostname$path returned '$body', expected '$expected'."
+        if [[ "$code" != 200 || "$body" != "$expected" ]]; then
+            echo "Error: https://$hostname$path returned HTTP $code with '$body', expected HTTP 200 with '$expected'."
             return 1
         fi
     done

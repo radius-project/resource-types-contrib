@@ -65,18 +65,20 @@ AZURE_RESOURCE_GROUP=rrttest-1-1-aca RTC_ACA_RUN_OWNER=run-1 \
 now="$(date +%s)"
 old=$((now - 7 * 3600))
 young=$((now - 3600))
-printf 'rrttest-1-1-aca x\nrrttest-2-1-aca x\nrrttest-3-1-aca x\nrrttest-4-1-aca x\n' >"$AZ_STATE"
+printf 'rrttest-1-1-aca x\nrrttest-2-1-aca x\nrrttest-3-1-aca x\nrrttest-4-1-aca x\nrrttest--aca x\n' >"$AZ_STATE"
 jq -n --arg old "$old" --arg young "$young" '[
     {name: "rrttest-1-1-aca", created: $old, owner: "1-1"},
     {name: "rrttest-2-1-aca", created: $young, owner: "2-1"},
     {name: "rrttest-3-1-aca", created: null, owner: "3-1"},
-    {name: "rrttest-4-1-aca", created: $old, owner: null}]' >"$AZ_LIST"
+    {name: "rrttest-4-1-aca", created: $old, owner: null},
+    {name: "rrttest--aca", created: $old, owner: null}]' >"$AZ_LIST"
 : >"$AZ_LOG"
 bash "$REPO_ROOT/.github/scripts/sweep-aca-test-groups.sh" >"$tmp/out" 2>"$tmp/err"
 grep -q 'group delete --name rrttest-1-1-aca' "$AZ_LOG" || fail "the sweep did not delete the old group"
 [[ "$(grep -c 'group delete' "$AZ_LOG")" == 1 ]] || fail "the sweep deleted more than the old group"
 grep -q 'keeping rrttest-3-1-aca; it has no valid creationTime' "$tmp/err" || fail "the sweep did not report the untimed group"
 grep -q 'keeping rrttest-4-1-aca; its rtcAcaRun tag' "$tmp/err" || fail "the sweep did not report the unowned group"
+grep -q 'keeping rrttest--aca; its rtcAcaRun tag' "$tmp/err" || fail "an empty owner must not match an empty name segment"
 grep -q 'Deleted 1 leftover' "$tmp/out" || fail "the sweep did not report its count"
 
 # The sweep fails, rather than reporting nothing to delete, on an unreadable list.

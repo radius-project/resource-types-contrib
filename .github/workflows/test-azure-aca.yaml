@@ -32,6 +32,8 @@ permissions: {}
 jobs:
   test-aca:
     name: Test ACA Recipes
+    # Needs upstream Azure credentials, so it never runs on forks.
+    if: github.repository_owner == 'radius-project'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # Each run creates its own ACA environment; serialize runs to stay well
@@ -104,7 +106,7 @@ jobs:
   cleanup-aca-resources:
     name: Fallback ACA resource cleanup
     needs: test-aca
-    if: always()
+    if: always() && github.repository_owner == 'radius-project'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

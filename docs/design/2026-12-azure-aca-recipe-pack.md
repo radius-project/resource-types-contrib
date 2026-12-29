@@ -168,7 +168,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 **How it works:**
 
-1. **One resource group per run.** CI uses `rrttest-<run id>-<attempt>-aca`, tagged with the run ID. `make test-aca-e2e` creates `aca-e2e-<random>` and tags it the same way. The ACA environment, apps, routes, vaults, storage, identities and registries for the run all go in that group. The scripts never create test resources outside it.
+1. **One resource group per run.** CI uses `rrttest-<run id>-<attempt>-aca`, tagged with the run ID. `make test-aca-e2e` creates `aca-e2e-<random>` (or the new group named by `AZURE_RESOURCE_GROUP`) and tags it the same way. The ACA environment, apps, routes, vaults, storage, identities and registries for the run all go in that group. The scripts never create test resources outside it.
 2. **Delete through Radius first, as a test.** At the end of the run, `rad app delete` removes each test app. The test then checks that the app's Container Apps, routes, Dapr components, storage bindings, vaults and storage accounts are gone. If any remain, the test fails, because that's a recipe delete bug.
 3. **Then delete the group.** An `if: always()` step runs `make cleanup-azure-resources` (the existing script). It deletes the group and waits until Azure confirms it no longer exists.
 4. **Fallback job.** As with ACI, a separate `cleanup-aca-resources` job runs after the test job even if that job was cancelled or its runner was lost. It checks out trusted code from `main`, not the PR, and deletes the same group name.
@@ -186,7 +186,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 | 5 | PR B (first vaults) |
 | 6 | PR D |
 
-**Manual check (any PR):** after a CI run or `make test-aca-e2e`, run `az group list --query "[?starts_with(name,'rrttest-') || starts_with(name,'aca-e2e-')].name" -o tsv`. The resource group belonging to the completed run should not be listed; concurrent runs may still appear. `az keyvault list-deleted --query "[].name" -o tsv` should show none of the run's vaults.
+**Manual check (any PR):** after a CI run or `make test-aca-e2e`, run `az group exists -n <group>` with the group name the run printed → `false`. To spot leftovers from any run, `az group list --query "[?tags.rtcAcaRun].name" -o tsv` lists every group carrying a run tag; concurrent runs may still appear. `az keyvault list-deleted --query "[].name" -o tsv` should show none of the run's vaults.
 
 ---
 
@@ -224,7 +224,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 - `Compute/routes/recipes/azure-aca/bicep/azure-aca-routes.bicep`: each route owns one `managedEnvironments/httpRouteConfigs` child. Literal paths only. The recipe looks up and validates the destination container. `allowHttpRoutes` pack parameter, **off by default**; the CI pack turns it on.
 - `recipe-packs/azure-aca/azure-aca.bicep` with the containers and routes entries.
 - Live workflow `test-azure-aca.yaml`, modeled on `test-azure-aci.yaml`: approval-gated on PRs touching ACA paths, nightly, and on release candidates; per-run resource group and ACA environment; always-run cleanup.
-- `make test-aca-e2e`: the same live test runnable from a laptop with the env vars from 4.1.
+- `make test-aca-e2e`: the same live test runnable from a laptop. It doesn't use the 4.1 setup: it creates its own resource group, ACA environment and kind cluster. It needs `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, `AZURE_LOCATION`, and a service principal (`AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`) with Contributor on the subscription; see the pack README's Testing section.
 
 **Automated live checks:** app internal; latest revision ready and Healthy; image change gives a new ready revision; route serves `/` and `/b` from different apps; route change doesn't create new app revisions; route delete stops traffic but apps keep running; `rad app delete` removes every Container App and route; the run's resource group is then deleted and confirmed gone (4.4).
 

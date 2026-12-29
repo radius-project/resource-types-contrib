@@ -562,7 +562,7 @@ jobs:
     secrets: inherit
 
   # ACA is not yet released with Radius, so this tests the candidate Radius
-  # with the ACA Recipes from this repository's main branch.
+  # with the ACA Recipes built from the dispatched revision of this repository.
   rc-azure-aca-tests:
     name: Release Candidate ACA Tests
     permissions:

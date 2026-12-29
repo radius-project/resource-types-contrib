@@ -162,7 +162,7 @@ delete_and_confirm() {
 }
 
 check_containers() {
-    local app="aca-ctr-$SUFFIX" web worker web_state fqdn web_revision updated_revision output
+    local app="aca-ctr-$SUFFIX" web worker web_state fqdn code web_revision updated_revision output
     step "Containers: internal ingress, headless worker, peer connection"
     deploy Compute/containers/test/azure-aca/app.bicep "$app" --parameters webImage=docker.io/library/nginx:1.27-alpine
     web="$(container_app "$app" web)"
@@ -183,9 +183,12 @@ check_containers() {
     show_app "$worker" | jq -e --arg fqdn "$fqdn" '
         any(.properties.template.containers[].env[]?; .name == "CONNECTION_WEB_HOSTS" and (.value | fromjson) == {web: $fqdn})' \
         >/dev/null || fail "the worker must receive CONNECTION_WEB_HOSTS for its peer."
-    if curl -sS --max-time 10 "https://$fqdn/" >/dev/null 2>&1; then
-        fail "the internal web host answered from outside the environment."
-    fi
+    # From outside, the environment rejects internal hosts (404) or the name
+    # doesn't resolve. Any success or redirect means the app is reachable.
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "https://$fqdn/")" || code=unreachable
+    [[ "$code" == unreachable || "$code" =~ ^[45][0-9][0-9]$ ]] ||
+        fail "the internal web host answered from outside the environment with HTTP $code."
+    echo "Outside the environment, https://$fqdn/ returns ${code}."
     web_revision="$(wait_ready "$web")"
     wait_ready "$worker" >/dev/null
     echo "web revision $web_revision and the headless worker are ready and Healthy."
