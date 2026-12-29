@@ -184,8 +184,9 @@ for pack_id in "${packs[@]}"; do
             continue
         fi
 
-        if [[ ! -f "$resource_type_dir/test/app.bicep" ]]; then
-            echo "==> FAILED: $resource_type_dir from pack '$pack_id' has no test/app.bicep" >&2
+        test_app="$(rtc_recipe_test_app "$resource_type_dir" "$platform_group")"
+        if [[ ! -f "$test_app" ]]; then
+            echo "==> FAILED: $resource_type_dir from pack '$pack_id' has no ${test_app#"$resource_type_dir"/}" >&2
             failures=$((failures + 1))
             continue
         fi

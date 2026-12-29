@@ -52,12 +52,12 @@ echo "==> Recipe Pack Bicep file content:"
 cat "$BICEP_FILE"
 
 DEPLOY_ARGS=("deploy" "$BICEP_FILE")
-required_params="$(rtc_recipe_pack_required_params "$BICEP_FILE")"
-while IFS= read -r param_name; do
-    [[ -n "$param_name" ]] || continue
-    param_value="$(rtc_recipe_pack_param_value "$param_name")"
-    DEPLOY_ARGS+=(--parameters "${param_name}=${param_value}")
-done <<<"$required_params"
+# Generated ACA packs require the run's environment ID. Other required
+# parameters are left to the caller; CI fixture values must not leak here.
+if rtc_recipe_pack_required_params "$BICEP_FILE" | grep -Fxq acaEnvironmentId; then
+    aca_environment_id="$(rtc_recipe_pack_param_value acaEnvironmentId)"
+    DEPLOY_ARGS+=(--parameters "acaEnvironmentId=${aca_environment_id}")
+fi
 
 if [[ -n "$RESOURCE_GROUP" ]]; then
     DEPLOY_ARGS+=("--group" "$RESOURCE_GROUP")

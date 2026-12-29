@@ -46,7 +46,7 @@ The branch is a self-contained prototype under `experimental/azure-aca/`. It has
 | D3 | Shared test apps | The shared `Compute/containers/test/app.bicep` sets `workingDir`. The shared `Compute/routes/test/app.bicep` sets `hostnames`. The ACA recipes reject both. (a) Let the harness use a per-platform test app (`test/azure-aca/app.bicep`) when one exists. (b) Make ACA ignore the unsupported fields and log a warning. (c) Make the shared apps portable. | **(a) now and (c) in PR E.** Rejecting unsupported fields is safer than silently ignoring them. Portability then becomes an explicit, tested goal. |
 | D4 | ACA environment in CI | (a) Create one per run in that run's resource group. (b) Use one long-lived shared environment. | **(a).** It matches how ACI works, avoids state left over from earlier runs, and an idle Consumption environment costs almost nothing. Creating it adds about 3–5 minutes. |
 | D5 | Dapr backing services in CI | Azure Managed Redis is slow and costly to create per run. Key Vault and Service Bus are fast. | Create Key Vault and Service Bus per run. Use a **pre-provisioned, shared Managed Redis** in the test subscription, and run Dapr live tests **nightly** plus on PRs that touch Dapr. |
-| D6 | Publishing before GA | When `recipe-packs/azure-aca/` and its recipes merge, the release pipeline will publish them under `ghcr.io/radius-project/azure-aca-recipes/*`. | Add the checked-in pack file in PR A. Ask the release owners whether it may ship as "preview" in the next release, or whether the release scripts should skip it until PR E. |
+| D6 | Publishing before GA | Three separate mechanisms are involved. **Folder discovery**: once PR 0 merges, the test harness finds `recipes/azure-aca/bicep` folders, which only affects test runs. **OCI publishing**: `publish-bicep-recipes.yaml` lists each non-Kubernetes recipe file and its registry explicitly, so nothing is published under `ghcr.io/radius-project/azure-aca-recipes/*` until a PR adds those steps. **Pack release**: release tooling picks up every pack in `recipe-packs/`, so merging `recipe-packs/azure-aca/` makes the pack part of the next release. | PR A adds the checked-in pack file and the publisher steps for its recipes. D6 decides only pack release selection: ask the release owners whether the pack may ship as "preview" in the next release, or whether release selection should skip it until PR E. |
 | D7 | What happens to #610 | Close it or keep it as a reference. | Keep it as a **reference draft** and link it from each PR. Never merge it. |
 | D8 | Pack parameter names and defaults | Will's prototype uses `containerAppsEnvironmentId` and an `ingressExternal` flag. Dariusz's uses `acaEnvironmentId` and keeps ingress internal by default, with HTTP routes as the opt-in way to expose an app. | Settle in the PR 0 design review. Recommendation: Dariusz's model, which is internal by default with exposure through routes, because that is safer and keeps exposure in the application model. Use **one** name for the environment parameter and document how to migrate for the early-access customer. |
 | D9 | Who owns the Dapr state store's Redis | (a) Will's approach: the recipe **creates** its own Redis, so it is self-contained, but slow and costly per resource. (b) Dariusz's approach: the recipe **binds to an existing** Azure Managed Redis that the platform team supplies through pack parameters. | Decide in review. (a) fits how other Azure recipes in this repo provision their backing service. (b) suits shared, governed platforms. Either way, use Azure Managed Redis rather than classic Azure Cache for Redis for new work, and size D5 to match. |
@@ -132,7 +132,7 @@ rad recipe-pack show azure-aca                               # lists exactly the
 
 | Helper | Added in |
 | --- | --- |
-| `azure-aca` as an exact value of `RECIPE_PLATFORM_FILTER` (today `azure` also matches `azure-aca`) | PR 0 |
+| `azure-aca` as an exact value of `RECIPE_PLATFORM_FILTER` (before PR 0, `azure` also matched `azure-aca`) | PR 0 |
 | `RTC_ACA_TEST_SCOPE` | PR 0 |
 | Per-run ACA environment create/delete script; `<type>/test/azure-aca/app.bicep` support in `test-recipe.sh` | PR 0 |
 | `make test-azure-aca` (offline ACA checks) | PR A |
@@ -154,8 +154,11 @@ route_url() { rad resource show Radius.Compute/routes "$1" -o json | jq -r '"htt
 ```bash
 rad app delete '<app>' -y                                    # per app; should remove its Azure resources
 az resource list -g ns-aca-rg -o table                       # only ns-aca-env (and shared Redis/KV for PR D) should remain
+az keyvault list-deleted --query "[?properties.vaultId && contains(properties.vaultId, '/resourceGroups/ns-aca-rg/')].name" -o tsv   # from PR B on: vaults this group soft-deleted
 # When completely done:
 az group delete -n ns-aca-rg -y && az ad sp delete --id '<appId>' && make clean   # deletes the kind cluster
+# From PR B on, purge each vault the list-deleted command printed, or it holds its name and quota for up to 90 days:
+az keyvault purge -n '<vault>'
 ```
 
 ### 4.4 Automated cleanup (every live run)
@@ -200,7 +203,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 **Manual test (no Azure needed except step 6):**
 
-1. `make test-recipe-discovery test-recipe-platform-filter test-recipe-pack-entries-unit` — all pass, including the new `azure-aca` cases.
+1. `make test-recipe-discovery test-recipe-platform-filter test-recipe-pack-entries-unit` and `bash .github/scripts/tests/test-recipe-pack-lib.sh` — all pass, including the new `azure-aca` cases.
 2. Set `fixture=$(mktemp -d)` and create two fixture directories: `mkdir -p "$fixture"/Compute/containers/recipes/{azure,azure-aca}/bicep && touch "$fixture"/Compute/containers/recipes/{azure,azure-aca}/bicep/x.bicep`.
 3. `RECIPE_PLATFORM_FILTER=azure-aca make list-recipes RESOURCE_TYPE_ROOT="$fixture"` — lists only the ACA folder.
 4. `RECIPE_PLATFORM_FILTER=azure make list-recipes RESOURCE_TYPE_ROOT="$fixture"` — lists the ACI folder and not the ACA folder.

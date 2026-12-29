@@ -71,6 +71,17 @@ rtc_matches_aca_test_scope() {
     esac
 }
 
+# Print the test app for a Resource Type directory. ACA runs prefer
+# test/azure-aca/app.bicep because ACA rejects options the shared app uses.
+rtc_recipe_test_app() {
+    local type_dir="$1" platform="$2"
+    if [[ "$platform" == azure-aca && -f "$type_dir/test/azure-aca/app.bicep" ]]; then
+        printf '%s\n' "$type_dir/test/azure-aca/app.bicep"
+    else
+        printf '%s\n' "$type_dir/test/app.bicep"
+    fi
+}
+
 rtc_is_azure_test_dependency() {
     [[ "${RTC_ACI_TEST_SCOPE:-}" == exclude ]] || return 1
     rtc_matches_aca_test_scope azure || return 1

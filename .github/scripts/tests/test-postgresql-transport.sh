@@ -339,7 +339,7 @@ echo "PostgreSQL lifecycle failure diagnostics tests passed."
 
 fixture="$tmp/repo"
 mkdir -p "$fixture/.github/scripts" "$fixture/Data/postgreSqlDatabases/"{test,recipes/kubernetes/{bicep,terraform}}
-cp "$root/.github/scripts/"{test-recipe.sh,test-recipe-pack-entry.sh,lib-recipe-test.sh} "$fixture/.github/scripts/"
+cp "$root/.github/scripts/"{test-recipe.sh,test-recipe-pack-entry.sh,lib-recipe-test.sh,lib-recipe-platform-filter.sh} "$fixture/.github/scripts/"
 touch "$fixture/Data/postgreSqlDatabases/recipes/kubernetes/bicep/recipe.bicep" \
     "$fixture/Data/postgreSqlDatabases/recipes/kubernetes/terraform/main.tf" \
     "$fixture/Data/postgreSqlDatabases/test/app.bicep"

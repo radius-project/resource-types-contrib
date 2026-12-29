@@ -873,7 +873,7 @@ while IFS= read -r template; do
         END { if (found != 1) exit 1 }
     ' "$template" || fail "$template must use applicationName for its application"
 done < <(find "$REPO_ROOT/AI" "$REPO_ROOT/Compute" "$REPO_ROOT/Dapr" "$REPO_ROOT/Data" "$REPO_ROOT/Messaging" \
-    "$REPO_ROOT/Security" "$REPO_ROOT/Storage" -path '*/test/app.bicep' -type f)
+    "$REPO_ROOT/Security" "$REPO_ROOT/Storage" \( -path '*/test/app.bicep' -o -path '*/test/azure-aca/app.bicep' \) -type f)
 
 # The existing per-recipe caller must preserve failure and cleanup behavior.
 mkdir -p "$TEST_ROOT/Data/widgets/recipes/kubernetes/bicep" "$TEST_ROOT/Data/widgets/test"
@@ -909,6 +909,25 @@ rm "$TEST_ROOT/Data/widgets/test/azure-aca/app.bicep"
 run_recipe azure-aca >/dev/null || fail "ACA per-recipe fallback failed"
 grep -q '^rad deploy Data/widgets/test/app.bicep ' "$CALL_LOG" ||
     fail "ACA per-recipe tests must fall back to the shared app"
+
+run_entry() {
+    (
+        cd "$TEST_ROOT"
+        # shellcheck disable=SC2031 # This fixture sets PATH in its own subshell.
+        PATH="$MOCK_BIN:$PATH" CALL_LOG="$CALL_LOG" RTC_TEST_PLATFORM="$1" \
+            bash "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" Data/widgets myws myenv
+    )
+}
+cp "$TEST_APP_BICEP" "$TEST_ROOT/Data/widgets/test/azure-aca/app.bicep"
+for platform in azure-aca azure; do
+    : >"$CALL_LOG"
+    run_entry "$platform" >/dev/null || fail "$platform Recipe Pack entry success path failed"
+    expected=Data/widgets/test/app.bicep
+    [[ "$platform" != azure-aca ]] || expected=Data/widgets/test/azure-aca/app.bicep
+    grep -q "^rad deploy $expected " "$CALL_LOG" ||
+        fail "$platform Recipe Pack entries must deploy $expected"
+done
+rm "$TEST_ROOT/Data/widgets/test/azure-aca/app.bicep"
 
 run_aca_environment() (
     # shellcheck disable=SC2031 # This fixture sets PATH in its own subshell.

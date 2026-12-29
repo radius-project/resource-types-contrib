@@ -152,6 +152,35 @@ grep -Fxq 'param acaEnvironmentId string' "$TEST_ROOT/aca.bicep"
 grep -Fxq '          acaEnvironmentId: acaEnvironmentId' "$TEST_ROOT/aca.bicep"
 grep -Fq '/azure-aca/bicep/' "$TEST_ROOT/aca.bicep"
 
+# deploy-recipe-pack.sh forwards only the ACA environment ID; other required
+# parameters must never receive CI fixture values.
+DEPLOY_ROOT="$TEST_ROOT/deploy"
+mkdir -p "$DEPLOY_ROOT"
+cat >"$TEST_ROOT/bin/rad" <<'EOF'
+#!/bin/bash
+printf 'rad %s\n' "$*" >>"$CALL_LOG"
+EOF
+chmod +x "$TEST_ROOT/bin/rad"
+printf 'param eksClusterName string\nparam subnetIds string\n' >"$DEPLOY_ROOT/other.bicep"
+deploy_pack() {
+    (cd "$DEPLOY_ROOT" && bash "$REPO_ROOT/.github/scripts/deploy-recipe-pack.sh" "$@") >/dev/null
+}
+aca_id=/subscriptions/sub/resourceGroups/ns-aca-rg/providers/Microsoft.App/managedEnvironments/ns-aca-env
+: >"$CALL_LOG"
+AZURE_ACA_ENVIRONMENT_ID="$aca_id" deploy_pack "$TEST_ROOT/aca.bicep"
+grep -Fq -- "--parameters acaEnvironmentId=$aca_id" "$CALL_LOG" ||
+    { echo "FAIL: ACA pack deployment must pass the run's environment ID" >&2; exit 1; }
+if AZURE_ACA_ENVIRONMENT_ID='' deploy_pack "$TEST_ROOT/aca.bicep" 2>/dev/null; then
+    echo "FAIL: ACA pack deployment must require AZURE_ACA_ENVIRONMENT_ID" >&2
+    exit 1
+fi
+: >"$CALL_LOG"
+deploy_pack "$DEPLOY_ROOT/other.bicep"
+if ! grep -q '^rad deploy ' "$CALL_LOG" || grep -q -- '--parameters' "$CALL_LOG"; then
+    echo "FAIL: non-ACA packs must not receive CI fixture parameter values" >&2
+    exit 1
+fi
+
 CONTAINER_DIR="$FIXTURE_ROOT/Compute/containers"
 SECRET_DIR="$FIXTURE_ROOT/Security/secrets"
 mkdir -p "$CONTAINER_DIR/recipes/kubernetes/bicep" "$CONTAINER_DIR/recipes/kubernetes/terraform" \

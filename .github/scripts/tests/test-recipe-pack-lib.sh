@@ -16,10 +16,10 @@
 # limitations under the License.
 # ------------------------------------------------------------
 
-# Unit tests for lib-recipe-packs.sh. Builds a small fixture repo with two
-# packs (one "kubernetes"-style pack with only repo-owned entries, one
-# "azure-aks"-style pack with a mix of repo-owned and direct-module entries)
-# and asserts the discovery helpers return exactly what the fixture implies,
+# Unit tests for lib-recipe-packs.sh. Builds a small fixture repo with a
+# "kubernetes"-style pack with only repo-owned entries and an "azure-aks"-style
+# pack with a mix of repo-owned and direct-module entries (later cases add an
+# "azure-aca" pack to check platform-group isolation) and asserts the discovery helpers return exactly what the fixture implies,
 # with no dependency on the real repo content.
 
 set -euo pipefail
@@ -263,6 +263,10 @@ assert_eq "azure-aks" "$(run_in_fixture rtc_recipe_packs_for_platform_group azur
     "the Azure platform group must not include ACA"
 assert_eq "azure-aca" "$(RTC_ACA_TEST_SCOPE=only run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \
     "ACA-only scope keeps the ACA pack"
+for group in azure kubernetes; do
+    assert_eq "" "$(RTC_ACA_TEST_SCOPE=only run_in_fixture rtc_recipe_packs_for_platform_group "$group")" \
+        "ACA-only scope must drop $group packs"
+done
 assert_eq "" "$(RTC_ACA_TEST_SCOPE=exclude run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \
     "ACA-exclude scope drops the ACA pack"
 assert_eq "" "$(RTC_ACI_TEST_SCOPE=only run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \

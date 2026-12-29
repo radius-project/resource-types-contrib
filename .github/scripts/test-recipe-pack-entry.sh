@@ -17,7 +17,8 @@
 # ------------------------------------------------------------
 
 # =============================================================================
-# Deploys one Resource Type's test/app.bicep against an environment whose
+# Deploys one Resource Type's test app (test/app.bicep, or test/azure-aca/app.bicep
+# when RTC_TEST_PLATFORM=azure-aca and it exists) against an environment whose
 # active checked-in Recipe Pack contains the Resource Type.
 #
 # The script does not register or unregister an individual recipe. The active
@@ -38,6 +39,8 @@ RECIPE_KIND="${5:-bicep}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/lib-recipe-test.sh
 source "$SCRIPT_DIR/lib-recipe-test.sh"
+# shellcheck source=.github/scripts/lib-recipe-platform-filter.sh
+source "$SCRIPT_DIR/lib-recipe-platform-filter.sh"
 
 if [[ -z "$RESOURCE_TYPE_PATH" || -z "$WORKSPACE_NAME" || -z "$ENVIRONMENT_NAME" ]]; then
     echo "Usage: $0 <resource-type-dir> <workspace-name> <environment-name> [test-mode] [recipe-kind]" >&2
@@ -74,10 +77,7 @@ if [[ "$TEST_MODE" == verify-kubernetes-credentials ]]; then
     exec bash "$helper" "$WORKSPACE_NAME" "$ENVIRONMENT_NAME"
 fi
 
-TEST_FILE="$RESOURCE_TYPE_PATH/test/app.bicep"
-if [[ "${RTC_TEST_PLATFORM:-}" == azure-aca && -f "$RESOURCE_TYPE_PATH/test/azure-aca/app.bicep" ]]; then
-    TEST_FILE="$RESOURCE_TYPE_PATH/test/azure-aca/app.bicep"
-fi
+TEST_FILE="$(rtc_recipe_test_app "$RESOURCE_TYPE_PATH" "${RTC_TEST_PLATFORM:-}")"
 if [[ "$RESOURCE_TYPE_PATH" == "Data/postgreSqlDatabases" &&
     -n "${RTC_POSTGRES_TEST_HARNESS+x}" ]]; then
     if [[ -z "${RTC_POSTGRES_TEST_HARNESS:-}" || ! -f "$RTC_POSTGRES_TEST_HARNESS" ]]; then
