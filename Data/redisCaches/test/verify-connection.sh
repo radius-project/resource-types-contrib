@@ -42,6 +42,12 @@ case "$REDIS_PLATFORM" in
         # redis-cli treats the AVM URL's empty user name as AUTH "", not AUTH default.
         set -- --user default
         ;;
+    aws)
+        # ElastiCache Serverless requires TLS and the AWS Recipe sets no password.
+        test "$REDIS_URL" = "rediss://$REDIS_HOST:$REDIS_PORT" ||
+            fail "AWS URL must be rediss://<host>:<port>"
+        set --
+        ;;
     kubernetes)
         case "$REDIS_URL" in
             redis://*) ;;

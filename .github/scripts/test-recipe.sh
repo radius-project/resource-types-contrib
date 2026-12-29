@@ -72,6 +72,14 @@ RESOURCE_TYPE="Radius.$CATEGORY/$RESOURCE_NAME"
 RECIPES_RELATIVE="${RECIPE_PATH#"${RESOURCE_TYPE_PATH}"/recipes/}"
 PLATFORM="${RECIPES_RELATIVE%%/*}"
 
+if [[ "$RESOURCE_TYPE" == Radius.Data/sqlServerDatabases && "$PLATFORM" == kubernetes ]]; then
+    # shellcheck source=.github/scripts/lib-sqlserver-eula.sh
+    source "$SCRIPT_DIR/lib-sqlserver-eula.sh"
+    SQLSERVER_EULA="$(rtc_read_sqlserver_eula)"
+    # Status 77 lets the suite distinguish an untested Recipe from a pass.
+    [[ "$SQLSERVER_EULA" == Y ]] || exit 77
+fi
+
 # Determine workspace and environment names based on platform (with overrides)
 RADIUS_WORKSPACE_OVERRIDE="${RADIUS_WORKSPACE_OVERRIDE:-}"
 RADIUS_ENVIRONMENT_OVERRIDE="${RADIUS_ENVIRONMENT_OVERRIDE:-}"
@@ -128,6 +136,10 @@ fi
 IFS=$'\t' read -r ENVIRONMENT_PATH KUBERNETES_NAMESPACE <<<"$RESOLVED"
 echo "==> Environment path: $ENVIRONMENT_PATH"
 
+if [[ "$RESOURCE_TYPE" == "Radius.Data/mongoDatabases" && "$PLATFORM" == kubernetes ]]; then
+    exec bash "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" "$WORKSPACE_NAME" "$ENVIRONMENT_NAME" "$RECIPE_TYPE"
+fi
+
 if [[ "$RESOURCE_TYPE" == "Radius.Storage/objectStorage" && "$PLATFORM" == kubernetes && "$RECIPE_TYPE" == bicep ]]; then
     exec bash "$RESOURCE_TYPE_PATH/test/test-kubernetes.sh" "$WORKSPACE_NAME" "$ENVIRONMENT_NAME"
 fi
@@ -173,6 +185,17 @@ fi
 
 # Recipes come from the Recipe Pack bound to the Environment, so a failed test
 # has no per-type registration to undo.
+if [[ "$RESOURCE_TYPE" == "Radius.Data/mySqlDatabases" && "$PLATFORM" == kubernetes ]] &&
+    grep -Fq -- '--require-secure-transport=' "$RESOURCE_TYPE_PATH/recipes/kubernetes/bicep/kubernetes-mysql.bicep"; then
+    for tls_policy in required optional; do
+        RTC_TEST_PLATFORM="$PLATFORM" rtc_deploy_and_assert_test_app "$TEST_FILE" "$RESOURCE_TYPE" "testapp-$tls_policy" \
+            "$ENVIRONMENT_PATH" "$WORKSPACE_NAME" "$KUBERNETES_NAMESPACE" \
+            --parameters "tls=$tls_policy" --parameters "@$RESOURCE_TYPE_PATH/test/verify-transport.parameters.json" || exit 1
+    done
+    echo "==> Test completed successfully"
+    exit 0
+fi
+
 if ! RTC_TEST_PLATFORM="$PLATFORM" rtc_deploy_and_assert_test_app "$TEST_FILE" "$RESOURCE_TYPE" "testapp" "$ENVIRONMENT_PATH" "$WORKSPACE_NAME" "$KUBERNETES_NAMESPACE"; then
     exit 1
 fi

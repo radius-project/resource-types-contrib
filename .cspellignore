@@ -9,6 +9,7 @@ daprpubsubbrokers
 daprsecretstores
 daprstatestores
 Docsy
+documentdb
 eastus
 gibibyte
 gibibytes
@@ -21,9 +22,12 @@ PGDATA
 pgvector
 rrttest
 SLSA
+southcentralus
 tmpfs
 trgm
 urandom
 vnet
 westus
 ededed
+sslmode
+sslrootcert

@@ -353,7 +353,7 @@ resource recipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
 
 ### Recipe Guidelines
 
-- Published Bicep recipes use `edge` for main and `latest` for the newest stable Radius release. A namespace release (`pin_only`) publishes only the immutable source SHA. Neither a namespace nor a Recipe Pack release moves `latest`.
+- Published Bicep recipes use `edge` for main and `latest` for the newest stable Radius release. A namespace release (`pin_only`) publishes only the immutable source SHA. Neither a namespace nor a Recipe Pack release moves `latest`. The one exception: a Recipe Pack release creates `latest` for an in-repo image the pack references as `:latest` that has never had one, from the image's signed tag for the commit being released. Don't create that first `latest` by hand ([Recipe Pack step 5](../../recipe-packs/README.md#how-to-create-a-new-recipe-pack)).
 - Source publications rebuild each recipe into `build-<source-sha>`, compare the digest reported by `rad` with the registry readback, and reject conflicting source-SHA or full-version tags. A [planned Radius final](#publishing-for-a-radius-release) promotes these digests without rebuilding.
 - Prefer standard, versioned modules (for example, Azure Verified Modules) where available, and pin the version with the `:<tag>` syntax so deployments are reproducible.
 - Recipes should be idempotent, meaning they can be run multiple times without causing issues.
@@ -420,6 +420,14 @@ Some AWS services, such as Amazon S3 and Amazon SQS, authorize apps with IAM cre
 - The containers Recipe reads only `Statement`. It drops each statement's `Sid`, because IAM rejects duplicate `Sid` values and two connections can return the same one.
 
 When a container connects to the resource, the `aws-eks` containers Recipe adds these statements to the container's IAM role. The role's permissions boundary, set by the platform engineer, caps what they can grant. The Kubernetes Bicep containers Recipe doesn't turn `awsIamPolicy` into an environment variable. For the role and its limits, see [AWS credentials for containers](../../recipe-packs/aws-eks/README.md#aws-credentials-for-containers).
+
+### AWS permissions for Radius Canvas deployments
+
+Radius Canvas deploys AWS Recipes with a deploy role that has PowerUser-style access limited to the environment's region, and no IAM administration. The policy is `buildAwsEnvironmentPermissionPolicy` in `packages/core/src/platforms/aws-identity.ts` in [radius-project/ai-extensions](https://github.com/radius-project/ai-extensions).
+
+The role can create service-linked roles only for Amazon RDS (which Amazon DocumentDB also uses), Amazon ElastiCache, Amazon OpenSearch Service, and, after [radius-project/ai-extensions#1370](https://github.com/radius-project/ai-extensions/pull/1370), Amazon MQ. If your Recipe's service creates another service-linked role on first use, or calls a global endpoint that the region limit blocks, such as Amazon Route 53, Canvas deploys fail until the policy allows it.
+
+Open an issue or pull request in radius-project/ai-extensions alongside your Recipe, and state the permission in the Recipe Pack README, as the [Amazon MQ section](../../recipe-packs/aws-eks/README.md#rabbitmq-requirements-and-limitations) does. That pull request is an example.
 
 ## Testing Your Contribution
 

@@ -30,6 +30,7 @@ case "$*" in
         test "${FAIL_ACCESS_KEY:-0}" = 0 || exit 1
         ;;
     '--no-auth-warning -u rediss://:fixture+/key=@cache.example:10000 --user default PING'|\
+    '--no-auth-warning -u rediss://cache.example:6379 PING'|\
     '--no-auth-warning -u redis://cache.example:6379 PING')
         test "${FAIL_URL:-0}" = 0 || exit 1
         ;;
@@ -50,6 +51,9 @@ sh "$probe" || fail "Azure URL and separate access key must connect"
 REDIS_PLATFORM=kubernetes REDIS_URL=redis://cache.example:6379 \
     REDIS_ACCESS_KEY='' REDIS_CONNECTION_STRING='' sh "$probe" ||
     fail "Kubernetes must connect without an access key or StackExchange string"
+REDIS_PLATFORM=aws REDIS_PORT=6379 REDIS_URL=rediss://cache.example:6379 \
+    REDIS_ACCESS_KEY='' REDIS_CONNECTION_STRING='' sh "$probe" ||
+    fail "AWS must connect over TLS without an access key or StackExchange string"
 
 reject() {
     if env "$@" sh "$probe" >"$TEST_ROOT/output" 2>&1; then
@@ -75,6 +79,9 @@ reject FAIL_URL=1
 reject PING_RESULT='NOAUTH Authentication required.'
 reject PING_RESULT=
 reject REDIS_PLATFORM=unknown
+reject REDIS_PLATFORM=aws REDIS_PORT=6379 REDIS_URL=redis://cache.example:6379
+reject REDIS_PLATFORM=aws REDIS_PORT=6379 REDIS_URL=rediss://cache.example:6380
+reject REDIS_PLATFORM=aws REDIS_PORT=6379 REDIS_URL=rediss://cache.example:6379 FAIL_URL=1
 
 for invalid_format in REDIS_URL=rediss://wrong REDIS_CONNECTION_STRING=wrong; do
     reject "$invalid_format"

@@ -19,8 +19,8 @@ var region = context.aws.region
 // other account can take the name first or after a delete. Radius resource IDs
 // repeat across installations, so the hash covers the cluster and the
 // Environment's Kubernetes namespace, like the MySQL Recipe. The name doesn't
-// use containerName: Radius doesn't delete resources that a Recipe stops
-// creating, so a changed name would leave the old bucket and its objects.
+// use containerName: a changed name would replace the bucket, and S3 can't
+// delete a bucket that has objects.
 // S3 has no account regional namespace in these Regions.
 var unsupportedRegions = ['me-south-1', 'me-central-1']
 var namespace = context.runtime.?kubernetes.?namespace ?? ''

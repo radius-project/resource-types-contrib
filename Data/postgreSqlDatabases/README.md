@@ -30,13 +30,14 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 | Platform | Recipe Pack | Recipe source |
 | --- | --- | --- |
 | Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | [Authored Recipe](recipes/azure/README.md) using Azure Verified Module `avm/res/db-for-postgre-sql/flexible-server:0.15.2` |
+| AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | `ghcr.io/radius-project/aws-eks-recipes/postgresqldatabases` (Amazon RDS for PostgreSQL). See [PostgreSQL on Amazon RDS](../../recipe-packs/aws-eks/README.md#postgresql-on-amazon-rds). |
 | Kubernetes | [`recipe-packs/kubernetes/default.bicep`](../../recipe-packs/kubernetes/default.bicep) | `ghcr.io/radius-project/kube-recipes/postgresqldatabases` |
 
 ## Using the resource type
 
 Add a `postgreSqlDatabases` resource to your application and connect a container to it. Radius injects the database's connection properties into the container as environment variables named `CONNECTION_<CONNECTION-NAME>_<PROPERTY-NAME>` (for example `CONNECTION_POSTGRESQL_HOST`, `CONNECTION_POSTGRESQL_PORT`, `CONNECTION_POSTGRESQL_DATABASE`, and `CONNECTION_POSTGRESQL_TLS`). See [`test/app.bicep`](test/app.bicep) for a complete example.
 
-Because `tls` defaults to `required`, configure your PostgreSQL client for TLS and trust the server's certificate authority (CA). Both Kubernetes Recipes enable TLS for every policy and reject plaintext TCP connections when `tls` is omitted or `required`. With `optional`, both TLS and password-authenticated plaintext connections work. See the [Azure configuration rules](recipes/azure/README.md#settings-and-operator-overrides) for operator overrides and effective transport policy.
+Because `tls` defaults to `required`, configure your PostgreSQL client for TLS and trust the server's certificate authority (CA). On AWS, mount `ca.pem` from the Kubernetes Secret `<name>-postgresql-rds-ca` that the Recipe creates in the app's namespace, and use `sslmode=verify-full` with `sslrootcert`; see [Amazon RDS CA bundle](../../recipe-packs/aws-eks/README.md#amazon-rds-ca-bundle). Both Kubernetes Recipes enable TLS for every policy and reject plaintext TCP connections when `tls` is omitted or `required`. With `optional`, both TLS and password-authenticated plaintext connections work. See the [Azure configuration rules](recipes/azure/README.md#settings-and-operator-overrides) for operator overrides and effective transport policy.
 
 Use `optional` only when the server is not publicly reachable. Non-TLS connections can expose administrator credentials and query traffic in transit. Private reachability does not encrypt traffic, so TLS remains preferred; keep it required with the Azure pack as written.
 
@@ -64,6 +65,11 @@ create each extension in its database. The [Azure configuration rules](recipes/a
 define list merging, explicit clearing, operator overrides, and protected
 settings. The same document explains the AVM conversion and the publication
 prerequisite for the new Recipe image.
+
+On AWS, RDS allows the extensions it supports without a server change, so
+the application creates each extension in its database, as on Azure. Server
+settings go to the DB parameter group. See
+[PostgreSQL settings](../../recipe-packs/aws-eks/README.md#postgresql-settings).
 
 On Kubernetes, both Recipes generate `CREATE EXTENSION IF NOT EXISTS`
 statements in `/docker-entrypoint-initdb.d/00-extensions.sql`. PostgreSQL
@@ -113,7 +119,8 @@ Bicep parameter if the script contains credentials. This does not change
 the existing Kubernetes Bicep ConfigMap storage: that Recipe mounts the
 script under `/docker-entrypoint-initdb.d/` and runs it when the data
 directory is empty. It does not run changed SQL against an existing volume.
-The Kubernetes Terraform Recipe does not implement `initSql`.
+The Kubernetes Terraform Recipe does not implement `initSql`. The AWS Recipe
+rejects a nonempty `initSql` before it creates any AWS resource.
 
 ### Local settings and initialization checks
 

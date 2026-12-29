@@ -10,6 +10,7 @@ A **Recipe Pack** is a manifest of recipes by Resource Type referenced in a Radi
 | Pack | Directory | Container platform | Other resource types |
 | --- | --- | --- | --- |
 | Kubernetes (default) | [`kubernetes/`](kubernetes/) | Kubernetes | Kubernetes |
+| Kubernetes Terraform (opt-in) | [`kubernetes-terraform/`](kubernetes-terraform/) | Kubernetes | Kubernetes, with commit-pinned Terraform modules |
 | Azure AKS | [`azure-aks/`](azure-aks/) | Kubernetes | Azure managed services |
 | Azure ACI | [`azure-aci/`](azure-aci/) | Azure Container Instances | Azure Files and Key Vault only |
 | AWS EKS | [`aws-eks/`](aws-eks/) | Kubernetes (Amazon EKS) | AWS managed services (Amazon RDS for MySQL today) |
@@ -24,7 +25,7 @@ A **Recipe Pack** is a manifest of recipes by Resource Type referenced in a Radi
 2. **Declare the pack.** In the Bicep file, declare a single `Radius.Core/recipePacks` resource and nothing else (`make validate-recipe-packs` enforces this) whose `recipes` map has an entry keyed by each Resource Type (for example `Radius.Data/redisCaches`).
 3. **Wire each Recipe.** Point each entry at its module `source` and map `parameters` (using `{{context.*}}` expressions) and `outputs`. Reuse published modules such as Azure Verified Modules where possible, and reference in-repo Bicep recipes by their published OCI image.
 4. **Publish any in-repo Bicep recipes** the pack references by adding them to [`.github/workflows/publish-bicep-recipes.yaml`](../.github/workflows/publish-bicep-recipes.yaml) so the `source` images exist.
-5. **Enable releases.** Add the new folder name to the `recipe_pack` choice list in [`.github/workflows/release-recipe-pack.yaml`](../.github/workflows/release-recipe-pack.yaml). Packs are otherwise discovered automatically: any folder under `recipe-packs/` that holds at least one `.bicep` file is treated as a releasable pack. Before tagging, the release checks that every OCI Recipe `source` in the pack can be pulled anonymously, so a new registry's packages must be public and its referenced tags published first. **Publish Bicep Recipes** creates or refreshes `latest` only with a stable `release_version`; for new images, follow the [Radius publication prerequisites](https://github.com/radius-project/radius/blob/main/docs/contributing/contributing-recipe-packs.md#3-publish-new-recipe-images).
+5. **Enable releases.** Add the new folder name to the `recipe_pack` choice list in [`.github/workflows/release-recipe-pack.yaml`](../.github/workflows/release-recipe-pack.yaml). Packs are otherwise discovered automatically: any folder under `recipe-packs/` that holds at least one `.bicep` file is treated as a releasable pack. Before tagging, the release checks that every OCI Recipe `source` in the pack can be pulled anonymously, so a new registry's packages must be public, external tags must exist, and the release commit must already be published by **Publish Bicep Recipes** (every push to `main` tags each in-repo image with its commit SHA). Don't create `latest` for a new in-repo image by hand: the release creates it from that commit's signed SHA tag when the image has never had one, and a manual tag would be kept instead. After that, `latest` moves only with a stable `release_version`.
 6. **Document it.** Give the pack a `README.md` following the existing packs, listing its parameters and the Recipes it wires.
 
 For guidance on authoring the Recipes themselves, see [Contributing Resource Types and Radius Recipes](../docs/contributing/contributing-resource-types-recipes.md#recipes-and-recipe-packs).
@@ -44,6 +45,10 @@ builds, or `edge` for development builds. The separate `recipePacks[].ref` pin
 selects the pack template revision, not those per-namespace recipe tags.
 
 This is not a blanket replacement performed by `rad deploy` for every pack.
+The opt-in [Kubernetes Terraform pack](kubernetes-terraform/README.md) uses
+full-commit Git sources, not OCI tags. Its module pins do not change when
+Radius selects Bicep recipe tags. It must not be attached alongside an
+overlapping pack, including `default`.
 Direct deployments of the checked-in Azure packs, or the Kubernetes template,
 retain the authored source references. A pinned pack template therefore does
 not by itself pin its `:latest` recipe content. See the
@@ -154,8 +159,10 @@ arguments are strings, not Booleans. The client readiness probe reads
 `@@GLOBAL.require_secure_transport` from the deployed server and requires `1`
 or `0`, respectively. CI waits for that probe before it reports success.
 Reversed mappings fail even when a database connection succeeds. Pack entries
-that do not enforce transport policy, such as the Kubernetes MySQL recipe, use
-the connection-only probe.
+with current Kubernetes MySQL Recipes also run both policy checks. Test
+selection reads the namespace's Recipe source, including the source restored
+by release-candidate pin overlays. Older pinned Kubernetes sources without
+the transport argument keep the connection-only probe.
 
 ### Testing a Radius release candidate
 

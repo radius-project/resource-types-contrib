@@ -6,10 +6,11 @@ param environment string
 @description('Application name. CI supplies a unique name for deployment and cleanup.')
 param applicationName string = 'redis-azure-test'
 
-@description('Azure tests also check TLS, the separate access key, and the StackExchange.Redis connection string.')
+@description('Azure tests also check TLS, the separate access key, and the StackExchange.Redis connection string. AWS tests check the TLS URL.')
 @allowed([
   'kubernetes'
   'azure'
+  'aws'
 ])
 param cachePlatform string = 'kubernetes'
 

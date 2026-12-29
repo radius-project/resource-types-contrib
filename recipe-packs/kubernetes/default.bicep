@@ -17,6 +17,14 @@ resource kubernetesRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/containers:latest'
       }
+      'Radius.Compute/containerImages': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/containerimages:latest'
+        parameters: {
+          registry: 'localhost:31500'
+          registrySecretName: ''
+        }
+      }
       'Radius.Compute/persistentVolumes': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/persistentvolumes:latest'
@@ -37,6 +45,10 @@ resource kubernetesRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/mysqldatabases:latest'
       }
+      'Radius.Data/mongoDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/mongodatabases:latest'
+      }
       'Radius.Data/postgreSqlDatabases': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/postgresqldatabases:latest'
@@ -45,9 +57,21 @@ resource kubernetesRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/rediscaches:latest'
       }
+      'Radius.Data/sqlServerDatabases': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/sqlserverdatabases:latest'
+      }
+      'Radius.Messaging/kafka': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/kafka:latest'
+      }
       'Radius.Messaging/rabbitMQ': {
         kind: 'bicep'
         source: 'ghcr.io/radius-project/kube-recipes/rabbitmq:latest'
+      }
+      'Radius.Storage/objectStorage': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/objectstorage:latest'
       }
     }
   }

@@ -67,6 +67,7 @@ generate-recipe-pack: ## Generate a recipe pack Bicep template from available re
 .PHONY: test-generate-recipe-pack-empty
 test-generate-recipe-pack-empty: ## Test empty Recipe Pack output cleanup (no live environment needed)
 	@bash ./.github/scripts/tests/test-generate-recipe-pack-empty.sh
+	@bash ./.github/scripts/tests/test-sqlserver-eula.sh
 
 .PHONY: deploy-recipe-pack
 deploy-recipe-pack: ## Deploy a recipe pack using a Bicep template (requires BICEP_FILE parameter)
@@ -78,9 +79,14 @@ endif
 .PHONY: validate-recipe-packs
 validate-recipe-packs: ## Verify checked-in recipe packs contain only Recipe Pack resources
 	@./.github/scripts/validate-recipe-packs.sh
+	@node --test ./.github/scripts/tests/test-default-kubernetes-pack.js
 	@./.github/scripts/tests/test-validate-recipe-packs.sh
 	@./.github/scripts/tests/test-recipe-pack-lib.sh
 	@./.github/scripts/tests/test-deploy-all-checked-in-recipe-packs.sh
+
+.PHONY: test-kubernetes-terraform-pack
+test-kubernetes-terraform-pack: ## Compile and check the opt-in Terraform Recipe Pack (requires Radius Bicep)
+	@node --test ./.github/scripts/tests/test-kubernetes-terraform-pack.js
 
 .PHONY: validate-direct-module-mappings
 validate-direct-module-mappings: ## Check direct-module Radius property references and enum comparison literals
@@ -107,6 +113,10 @@ test-direct-module-recipes-unit: test-recipe-pack-entries-unit ## Compatibility 
 .PHONY: test-redis-connection-integration
 test-redis-connection-integration: ## Test the Redis probe with real local TLS Redis (requires Docker and OpenSSL)
 	@bash ./.github/scripts/tests/test-redis-connection-integration.sh
+
+.PHONY: test-redis-cluster-commands
+test-redis-cluster-commands: ## Test the Redis Cluster command rules the AWS Redis Recipe documents, against a local Valkey cluster (requires Docker and OpenSSL)
+	@bash ./.github/scripts/tests/test-redis-cluster-commands.sh
 
 .PHONY: test-recipe-pack-entries-unit
 test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pack entry test scripts (no live environment needed)
@@ -187,6 +197,17 @@ test-postgresql-inputs: ## Test PostgreSQL Kubernetes settings with a mock provi
 	terraform -chdir="$$test_dir" init -backend=false -input=false; \
 	terraform -chdir="$$test_dir" test -no-color
 
+.PHONY: test-sqlserver-inputs
+test-sqlserver-inputs: ## Test SQL Server in a temporary module (requires Terraform 1.7+)
+	@set -eu; \
+	test_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/rtc-sqlserver-inputs-XXXXXX"); \
+	trap 'rm -rf "$$test_dir"' EXIT; \
+	cp Data/sqlServerDatabases/recipes/kubernetes/terraform/main.tf Data/sqlServerDatabases/recipes/kubernetes/terraform/bootstrap.sh "$$test_dir/"; \
+	cp -R Data/sqlServerDatabases/recipes/kubernetes/terraform/tests "$$test_dir/"; \
+	terraform -chdir="$$test_dir" init -backend=false -input=false; \
+	terraform -chdir="$$test_dir" validate -no-color; \
+	terraform -chdir="$$test_dir" test -no-color
+
 .PHONY: test-kafka-inputs
 test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out of Recipe archives (requires Terraform 1.7+)
 	@set -eu; \
@@ -198,9 +219,25 @@ test-kafka-inputs: ## Test Kafka in a temporary module; keep provider files out 
 	terraform -chdir="$$test_dir" test -no-color -test-directory=contract-tests
 	@bash ./.github/scripts/tests/test-kafka-packaging.sh
 
+.PHONY: test-aws-recipe-checks-job
+test-aws-recipe-checks-job: ## Check that the AWS Recipe checks job needs every Recipe job and fails unless all succeed (requires yq and jq)
+	@bash ./.github/scripts/tests/test-aws-recipe-checks-job.sh
+
 .PHONY: test-bicepconfig
 test-bicepconfig: ## Run offline Bicep extension configuration tests
 	@./.github/scripts/tests/test-update-bicepconfig.sh
+
+.PHONY: update-rds-ca-bundles
+update-rds-ca-bundles: ## Download the Amazon RDS regional CA bundles that the AWS database Recipes use into Data/shared/aws-rds-ca (requires curl and openssl)
+	@bash ./.github/scripts/update-rds-ca-bundles.sh
+
+.PHONY: test-rds-ca-checks
+test-rds-ca-checks: ## Test the checks that the Amazon RDS CA bundles hold only self-signed root CAs, offline (requires openssl)
+	@bash ./.github/scripts/tests/test-rds-ca-checks.sh
+
+.PHONY: check-rds-ca-bundles
+check-rds-ca-bundles: ## Fail if the Amazon RDS CA bundles in Data/shared/aws-rds-ca differ from AWS (requires curl and openssl)
+	@bash ./.github/scripts/update-rds-ca-bundles.sh --check
 
 .PHONY: update-env-recipe-pack
 update-env-recipe-pack: ## Update environment with recipe pack ID (requires RECIPE_PACK_NAME and optionally RESOURCE_GROUP and ENVIRONMENT)

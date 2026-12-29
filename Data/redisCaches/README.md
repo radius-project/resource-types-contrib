@@ -14,7 +14,7 @@ Developer documentation is embedded in the resource type definition YAML file an
 | `application` | string | Optional | The Radius Application ID. |
 | `size` | string (`S`, `M`, `L`) | Optional | The size of the Redis cache. Defaults to `S`. The Recipe maps the size onto a concrete cloud SKU. |
 | `host` | string | Read only | The host name used to connect to the cache. Set from the Recipe module's output. |
-| `port` | integer | Read only | The connection port. Azure uses TLS on port 10000; Kubernetes uses port 6379 without TLS. |
+| `port` | integer | Read only | The connection port. Azure uses TLS on port 10000; AWS uses TLS on port 6379; Kubernetes uses port 6379 without TLS. |
 | `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource. The other keys are delivered through that managed secret, never stored on the resource. The keys each cache has depend on its Recipe. See [Secret keys](#secret-keys). |
 
 ### Secret keys
@@ -22,7 +22,7 @@ Developer documentation is embedded in the resource type definition YAML file an
 | Key | Description | Mapped by |
 | --- | --- | --- |
 | `url` | Redis connection URL, with an access key when required. Azure returns the raw key without percent-encoding; see the client guidance below. | All Recipes. |
-| `accessKey` | The access key on its own, for clients that take host, port, and password separately — it is the password such a client authenticates with. | Recipes that provision an authenticated cache. The in-cluster Kubernetes Recipe provisions a cache with no credential and does not map this key. |
+| `accessKey` | The access key on its own, for clients that take host, port, and password separately — it is the password such a client authenticates with. | Recipes that provision an authenticated cache. The in-cluster Kubernetes Recipe and the AWS Recipe provision a cache with no credential and do not map this key. |
 | `connectionString` | StackExchange.Redis connection string with the access key and TLS settings. This is not a Redis URL. | Azure Recipe only. |
 
 The Azure Recipe uses `avm/res/cache/redis-enterprise:0.5.1`. In that
@@ -43,7 +43,9 @@ before placing it in `rediss://:<encoded-password>@<host>:<port>`. Encode
 only the password, not the whole URL. Do not pass the raw Azure `url`
 directly to Spring Data Redis, ioredis, redis-rb, or another URI-parsing
 client without checking its parsing rules. The Kubernetes `url` has no
-password and needs no credential encoding.
+password and needs no credential encoding. The AWS `url` is
+`rediss://<host>:<port>`, also without a password; clients that use `host`
+and `port` must enable TLS.
 
 Use `connectionString` for StackExchange.Redis. Bind each secret with
 `secretKeyRef`; do not put its value in application properties or logs.
@@ -55,6 +57,7 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 | Platform | Recipe Pack | Recipe source |
 | --- | --- | --- |
 | Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | Direct module — Azure Verified Module `avm/res/cache/redis-enterprise` |
+| AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | `ghcr.io/radius-project/aws-eks-recipes/rediscaches` (Amazon ElastiCache Serverless for Valkey). See [Redis on Amazon ElastiCache Serverless](../../recipe-packs/aws-eks/README.md#redis-on-amazon-elasticache-serverless). |
 | Kubernetes | [`recipe-packs/kubernetes/default.bicep`](../../recipe-packs/kubernetes/default.bicep) | In-cluster Redis `Deployment` + `Service` [`recipes/kubernetes`](recipes/kubernetes) |
 
 ## Using the resource type
@@ -90,3 +93,18 @@ namespace and Recipe Pack:
 ```bash
 RTC_TEST_PLATFORM=azure ./.github/scripts/test-recipe-pack-entry.sh Data/redisCaches default default
 ```
+
+### Standalone and cluster Redis
+
+The Kubernetes Recipe runs a standalone Redis server. The AWS Recipe's
+ElastiCache Serverless cache speaks the Redis Cluster protocol. The connection
+values are the same, but an app that runs on both must:
+
+- Connect with a client in cluster mode on AWS, which is the only kind AWS
+  supports on ElastiCache Serverless.
+- Keep the keys of each multi-key command, transaction, and Lua script in one
+  hash slot, with a hash tag such as `{user1}:cart` and `{user1}:profile`.
+  `MGET foo bar` fails with `CROSSSLOT` on AWS.
+- Use only database `0`.
+
+See [Redis clients and commands](../../recipe-packs/aws-eks/README.md#redis-clients-and-commands).

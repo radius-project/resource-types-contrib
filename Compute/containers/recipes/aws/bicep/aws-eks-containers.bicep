@@ -11,8 +11,7 @@ param context object
 @description('Name of the EKS cluster that runs the application. The Pod Identity association is created on this cluster.')
 param eksClusterName string
 
-// Required: Radius doesn't delete resources that a Recipe stops creating, so
-// a Recipe that skipped the role without a boundary would leave it behind.
+// Required: every role gets this boundary.
 @description('ARN of the IAM managed policy that is the permissions boundary of the app roles. The roles use its path.')
 param appPermissionsBoundaryArn string
 
