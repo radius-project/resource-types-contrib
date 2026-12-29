@@ -27,6 +27,8 @@ Secrets, volumes, Dapr, autoscaling, init containers, private registries and TCP
 | `acaLocation` | `''` | Azure region of the Container Apps environment. Empty means the region of the Azure provider resource group. Set it when the two differ. |
 | `allowHttpRoutes` | `false` | Allow `Radius.Compute/routes` to expose apps on the environment's public endpoint. While `false`, deploying a route fails. |
 
+Radius applies a resource's `recipe.parameters` on top of these values, so the Recipes reject any resource that sets one of them. Only the platform engineer controls them, through the pack.
+
 ### Exposure model
 
 Every Container App the containers Recipe creates uses **internal** ingress: it is reachable only from inside the Container Apps environment, at the host published in `hosts`. Internal ingress redirects HTTP to HTTPS, so peers should call `https://<host>`. The only way to reach an app from outside is a `Radius.Compute/routes` resource, and routes work only after a platform engineer sets `allowHttpRoutes` to `true`. Each route becomes one `httpRouteConfigs` child of the environment and is served at `https://<route hostname>/` on the environment's public endpoint.
@@ -74,6 +76,6 @@ AZURE_LOCATION=westus3 \
 make test-aca-e2e
 ```
 
-The service principal needs Contributor on the subscription, because the test creates its own resource group. The test needs Bash 5, GNU `timeout`, Docker, kind, kubectl, Helm, the Azure CLI, the Radius CLI, jq, Node (the version in `.node-version`) and OpenSSL. On macOS, install `bash` and `coreutils` with Homebrew and put `$(brew --prefix coreutils)/libexec/gnubin` on your `PATH` so that `timeout` is found. `AZURE_RESOURCE_GROUP` optionally names the new group (default `ns-aca-<random>`); the test refuses to use a group that already exists and only deletes a group that carries its own `rtcAcaRun` tag.
+The service principal needs Contributor on the subscription, because the test creates its own resource group. The test needs Bash 5, GNU `timeout`, Docker, kind, kubectl, Helm, the Azure CLI, the Radius CLI, jq and Node (the version in `.node-version`). On macOS, install `bash` and `coreutils` with Homebrew and put `$(brew --prefix coreutils)/libexec/gnubin` on your `PATH` so that `timeout` is found. `AZURE_RESOURCE_GROUP` optionally names the new group (default `ns-aca-<random>`); the test refuses to use a group that already exists and only deletes a group that carries its own `rtcAcaRun` tag.
 
 In CI, `test-azure-aca.yaml` runs the same test on pull requests that touch ACA paths (after the approval gate for external pull requests), nightly, and for Radius release candidates. A nightly job deletes any `rrttest-*-aca` resource group older than 6 hours.

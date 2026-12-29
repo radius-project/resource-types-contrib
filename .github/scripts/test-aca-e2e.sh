@@ -92,7 +92,7 @@ if ((BASH_VERSINFO[0] < 5)); then
     echo "Error: run with Bash 5 or later (on macOS, install bash with Homebrew)." >&2
     exit 1
 fi
-for tool in az curl docker helm jq kind kubectl node openssl rad timeout; do
+for tool in az curl docker helm jq kind kubectl node rad timeout; do
     command -v "$tool" >/dev/null || { echo "Error: $tool is required." >&2; exit 1; }
 done
 

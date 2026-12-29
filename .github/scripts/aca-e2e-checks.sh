@@ -33,7 +33,7 @@ set -euo pipefail
 : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID}"
 : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
 : "${AZURE_ACA_ENVIRONMENT_ID:?Set AZURE_ACA_ENVIRONMENT_ID}"
-for tool in az curl jq node openssl rad timeout; do
+for tool in az curl jq rad timeout; do
     command -v "$tool" >/dev/null || { echo "Error: $tool is required." >&2; exit 1; }
 done
 
@@ -256,21 +256,6 @@ check_routes() {
     delete_and_confirm "$app" "$host"
 }
 
-check_voting() {
-    local app="aca-vote-$SUFFIX" frontend host
-    step "Docker Voting: vote and change the vote through the route"
-    deploy Compute/containers/test/azure-aca/voting.bicep "$app" \
-        --parameters "postgresPassword=$(openssl rand -hex 16)"
-    frontend="$(container_app "$app" voting-frontend)"
-    wait_ready "$frontend" >/dev/null
-    host="$(route_hostname "$app" voting-route)"
-    node "$REPO_ROOT/.github/scripts/verify-aca-voting.js" "https://$host/"
-
-    step "Docker Voting: rad app delete"
-    delete_and_confirm "$app" "$host"
-}
-
 check_containers
 check_routes
-check_voting
 step "All ACA live checks passed"

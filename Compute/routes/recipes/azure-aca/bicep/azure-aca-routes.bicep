@@ -15,7 +15,16 @@ param acaEnvironmentId string
 param allowHttpRoutes bool = false
 
 var props = context.resource.properties
-var rules = !allowHttpRoutes
+
+// Radius applies a resource's recipe.parameters on top of the Recipe Pack's
+// parameters, so an app could otherwise enable routes or pick another environment.
+// Every parameter this Recipe takes from the pack belongs in this list.
+var packParameters = ['acaenvironmentid', 'allowhttproutes']
+var overrides = filter(map(items(props.?recipe.?parameters ?? {}), p => p.key), key => contains(packParameters, toLower(key)))
+
+var rules = !empty(overrides)
+  ? fail('The resource cannot override Recipe Pack parameters: ${join(overrides, ', ')}. A platform engineer sets them in the Recipe Pack.')
+  : !allowHttpRoutes
   ? fail('HTTP routes are disabled for this Azure Container Apps environment. A platform engineer can enable them with the Recipe Pack parameter allowHttpRoutes.')
   : (props.?kind ?? 'HTTP') != 'HTTP' || !empty(props.?hostnames ?? []) || empty(props.?rules ?? [])
     ? fail('The Azure Container Apps Recipe supports kind HTTP with at least one rule and no hostnames.')

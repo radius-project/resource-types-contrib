@@ -67,6 +67,11 @@ test('rejects routes Azure Container Apps cannot serve, and routes when disabled
   const dir = recipe(t);
   const valid = { kind: 'HTTP', rules: [rule(['/'], to('a'))] };
   assert.throws(() => deploy(dir, valid, { allowHttpRoutes: false }), /HTTP routes are disabled.*allowHttpRoutes/);
+  // The override check runs first, so an app can't turn routes on for itself.
+  assert.throws(() => deploy(dir, { ...valid, recipe: { parameters: { AllowHttpRoutes: true } } }, { allowHttpRoutes: false }),
+    /cannot override Recipe Pack parameters: AllowHttpRoutes\./);
+  assert.throws(() => deploy(dir, { ...valid, recipe: { parameters: { acaEnvironmentId: 'other' } } }),
+    /cannot override Recipe Pack parameters: acaEnvironmentId\./);
   for (const [properties, reason] of [
     [{ ...valid, kind: 'TCP' }, /kind HTTP with at least one rule and no hostnames/],
     [{ ...valid, hostnames: ['example.com'] }, /no hostnames/],

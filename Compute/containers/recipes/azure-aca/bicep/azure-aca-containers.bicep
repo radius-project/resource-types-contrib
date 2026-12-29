@@ -35,7 +35,15 @@ var unsupported = concat(map(filter([
   { field: 'platformOptions', set: !empty(props.?platformOptions ?? {}) }
 ], f => f.set), f => f.field), flatten(map(declared, item => containerUnsupported(item.key, item.value))))
 
-var checkedName = !empty(unsupported)
+// Radius applies a resource's recipe.parameters on top of the Recipe Pack's
+// parameters, so an app could otherwise replace the platform's settings.
+// Every parameter this Recipe takes from the pack belongs in this list.
+var packParameters = ['acaenvironmentid', 'acalocation']
+var overrides = filter(map(items(props.?recipe.?parameters ?? {}), p => p.key), key => contains(packParameters, toLower(key)))
+
+var checkedName = !empty(overrides)
+  ? fail('The resource cannot override Recipe Pack parameters: ${join(overrides, ', ')}. A platform engineer sets them in the Recipe Pack.')
+  : !empty(unsupported)
   ? fail('The Azure Container Apps Recipe does not support: ${join(unsupported, ', ')}.')
   : empty(declared) || length(union(containerNames, [])) != length(declared)
     ? fail('Declare at least one container. Container names must be unique without regard to case.')
@@ -120,14 +128,13 @@ var totalMiB = reduce(declared, 0, (total, item) => total + (requests(item.value
 
 // Each connection must resolve to the resource it declares, regardless of its alias.
 var resolved = context.resource.?connections ?? {}
-var peers = map(items(props.?connections ?? {}), link => {
-  name: toUpper('CONNECTION_${link.key}_HOSTS')
+var links = map(items(props.?connections ?? {}), link => {
+  alias: link.key
+  source: link.value.source
   enabled: link.value.?disableDefaultEnvVars != true
-  resource: (resolved[?link.key].?id ?? '') !~ link.value.source
-    ? fail('Connection ${link.key} did not resolve to its declared source.')
-    : (resolved[link.key].?type ?? '') =~ 'Radius.Compute/containers'
-      ? resolved[link.key]
-      : fail('Connection ${link.key}: the Azure Container Apps Recipe supports connections only to Radius.Compute/containers.')
+  resource: (resolved[?link.key].?id ?? '') =~ link.value.source
+    ? resolved[link.key]
+    : fail('Connection ${link.key} did not resolve to its declared source.')
 })
 
 // A peer that no longer declares a port can still report hosts from its previous revision.
@@ -136,13 +143,39 @@ func peerHosts(properties object) object =>
     ? {}
     : properties.?hosts ?? properties.?status.?computedValues.?hosts ?? {}
 
-var generatedEnv = map(filter(peers, peer => peer.enabled), peer => {
-  name: peer.name
-  value: string(peerHosts(peer.resource.properties))
-})
+func plainEnv(alias string, values array) array =>
+  map(values, p => { name: toUpper('CONNECTION_${alias}_${p.key}'), value: string(p.value) })
+
+// Other resources follow the Kubernetes Recipe: top-level scalars and nested
+// properties become CONNECTION_<ALIAS>_<PROPERTY>, and a nested property wins
+// over a top-level one with the same name. Values Radius marks sensitive are
+// redacted to null and skipped. Secret material (Radius.Security/secrets,
+// producer secret references and secretName) needs Key Vault-backed ACA
+// secrets, which this Recipe doesn't create, so it is left out. A property
+// that shares its name with a producer secret reference is left out too,
+// because the Kubernetes Recipe replaces it with the secret.
+func keepTopLevel(p object, hidden array) bool => p.value != null && !contains(hidden, toUpper(p.key)) && !contains(['recipe', 'secrets', 'status', 'provisioningState', 'awsIamPolicy', 'properties', 'secretName'], p.key)
+
+func keepNested(p object, hidden array) bool => p.value != null && !contains(hidden, toUpper(p.key)) && !contains(['recipe', 'secrets', 'status', 'provisioningState', 'awsIamPolicy', 'secretName'], p.key)
+
+func upperKeys(values object) array => map(items(values), n => toUpper(n.key))
+
+func resourceEnv(alias string, resource object) array => concat(
+  plainEnv(alias, filter(items(resource), p => keepTopLevel(p, concat(upperKeys(resource.?properties ?? {}), upperKeys(resource.?secrets ?? {}))))),
+  plainEnv(alias, filter(items(resource.?properties ?? {}), p => keepNested(p, upperKeys(resource.?secrets ?? {}))))
+)
+
+func connectionEnv(alias string, source string, resource object) array =>
+  (resource.?type ?? '') =~ 'Radius.Compute/containers'
+    ? [{ name: toUpper('CONNECTION_${alias}_HOSTS'), value: string(peerHosts(resource.properties)) }]
+    : (resource.?type ?? '') =~ 'Radius.Security/secrets' || contains(toLower(source), '/radius.security/secrets/')
+      ? []
+      : resourceEnv(alias, resource)
+
+var generatedEnv = flatten(map(filter(links, link => link.enabled), link => connectionEnv(link.alias, link.source, link.resource)))
 var checkedGeneratedEnv = length(union(map(generatedEnv, e => e.name), [])) == length(generatedEnv)
   ? generatedEnv
-  : fail('Connection names collide after uppercasing.')
+  : fail('Connection environment variable names collide after uppercasing. Rename a connection or set disableDefaultEnvVars on one of them.')
 
 // Explicit environment variables take precedence over generated connection variables.
 func environment(env array, generated array) array => concat(

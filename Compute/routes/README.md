@@ -50,7 +50,7 @@ The Azure Container Apps (ACA) Recipe exposes apps created by the ACA containers
 
 Supported: `kind: 'HTTP'` with rules whose matches use literal absolute `httpPath` values. A path matches whole segments, so `/b` serves `/b` and `/b/x` but not `/bx`. `/` matches every request that no longer path matches. Each destination must be a `Radius.Compute/containers` resource in the same application and environment, and `containerName` and `containerPort` must name its container and its one port.
 
-Rejected with an error: other kinds, `hostnames`, header, method and query parameter matches, relative paths, the same path twice, and destinations without internal ingress in the configured environment. The Recipe reads the destination's Radius resource to check these, so a route fails rather than send traffic to the wrong app.
+Rejected with an error: other kinds, `hostnames`, header, method and query parameter matches, relative paths, the same path twice, and destinations without internal ingress in the configured environment, and a `recipe.parameters` override of the pack's `acaEnvironmentId` or `allowHttpRoutes`. The Recipe reads the destination's Radius resource to check these, so a route fails rather than send traffic to the wrong app.
 
 Changing or deleting a route doesn't create new revisions of the destination apps. Deleting it stops traffic to them; the apps keep running.
 
