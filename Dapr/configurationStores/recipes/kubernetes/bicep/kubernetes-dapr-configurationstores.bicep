@@ -54,7 +54,7 @@ var secretStoreName = resourceProperties.?auth.?secretStore ?? ''
 var requestedScopes = resourceProperties.?scopes
 var componentScopes = requestedScopes ?? daprAllowedAppIds
 var appIdCharacters = 'abcdefghijklmnopqrstuvwxyz0123456789'
-var invalidAppIds = filter(concat(componentScopes, daprAllowedAppIds), appId => empty(appId) || length(appId) > 63 || !contains(appIdCharacters, substring(appId, 0, min(length(appId), 1))) || !contains(appIdCharacters, substring(appId, max(0, length(appId) - 1), min(length(appId), 1))) || !empty(filter(range(0, length(appId)), i => !contains('${appIdCharacters}-', substring(appId, i, 1)))))
+var invalidAppIds = filter(concat(componentScopes, daprAllowedAppIds), appId => empty(appId) || length(appId) > 58 || !contains(appIdCharacters, substring(appId, 0, min(length(appId), 1))) || !empty(filter(range(0, length(appId)), i => !contains('${appIdCharacters}-', substring(appId, i, 1)))))
 var resourceMetadata = resourceProperties.?metadata ?? {}
 var whitespace = [' ', '\t', '\r', '\n']
 var invalidMetadata = filter(items(resourceMetadata), entry => empty(trim(entry.key)) || length(items(entry.value)) != 1 || (contains(entry.value, 'value') == contains(entry.value, 'secretKeyRef')) || (contains(entry.value, 'secretKeyRef') ? (length(items(entry.value.?secretKeyRef ?? {})) != 2 || empty(trim(entry.value.?secretKeyRef.?name ?? '')) || empty(trim(entry.value.?secretKeyRef.?key ?? ''))) : entry.value.?value == null))
@@ -73,8 +73,9 @@ var supportedProperties = [
   'componentName'
 ]
 var inputErrors = filter([
+  contains(resourceProperties.?recipe.?parameters ?? {}, 'daprAllowedAppIds') ? 'Set daprAllowedAppIds only in platform Recipe parameters, not resource recipe.parameters.' : ''
   empty(componentScopes) ? 'Set nonempty scopes or platform daprAllowedAppIds.' : ''
-  !empty(invalidAppIds) ? 'scopes and daprAllowedAppIds must contain 1 to 63 lowercase letters, digits, or hyphens, with a letter or digit at each end.' : ''
+  !empty(invalidAppIds) ? 'scopes and daprAllowedAppIds must contain 1 to 58 lowercase letters, digits, or hyphens, starting with a letter or digit.' : ''
   length(componentScopes) != length(union(componentScopes, componentScopes)) || length(daprAllowedAppIds) != length(union(daprAllowedAppIds, daprAllowedAppIds)) ? 'scopes and daprAllowedAppIds must not contain duplicate IDs.' : ''
   !empty(daprAllowedAppIds) && !empty(filter(componentScopes, appId => !contains(daprAllowedAppIds, appId))) ? 'scopes must be a subset of platform daprAllowedAppIds.' : ''
   !empty(invalidMetadata) ? 'Each metadata entry must set exactly one of value or secretKeyRef; secretKeyRef must contain nonempty name and key only.' : ''

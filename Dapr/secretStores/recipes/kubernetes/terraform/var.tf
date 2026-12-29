@@ -10,7 +10,7 @@ variable "daprAllowedAppIds" {
   default     = []
   nullable    = false
   validation {
-    condition     = length(distinct(var.daprAllowedAppIds)) == length(var.daprAllowedAppIds) && alltrue([for id in var.daprAllowedAppIds : can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", id)) && length(id) <= 63])
-    error_message = "daprAllowedAppIds must contain unique IDs of 1 to 63 lowercase letters, digits, or hyphens, with a letter or digit at each end."
+    condition     = length(distinct(var.daprAllowedAppIds)) == length(var.daprAllowedAppIds) && alltrue([for id in var.daprAllowedAppIds : can(regex("^[a-z0-9][-a-z0-9]*$", id)) && length(id) <= 58])
+    error_message = "daprAllowedAppIds must contain unique IDs of 1 to 58 lowercase letters, digits, or hyphens, starting with a letter or digit."
   }
 }

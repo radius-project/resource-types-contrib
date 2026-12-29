@@ -170,8 +170,8 @@ types:
               items:
                 type: string
                 minLength: 1
-                maxLength: 63
-                pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                maxLength: 58
+                pattern: '^[a-z0-9][-a-z0-9]*$'
             componentName:
               type: string
               readOnly: true

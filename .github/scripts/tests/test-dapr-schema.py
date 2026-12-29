@@ -31,7 +31,7 @@ class DaprSchemaTests(unittest.TestCase):
             # Omitted scopes are resolved by platform Recipe parameters, not the schema.
             valid = [
                 {},
-                {"scopes": ["backend", "a", "a" * 63]},
+                {"scopes": ["backend", "a", "app-", "a" * 58, "a" * 57 + "-"]},
                 {"metadata": {"plain": {"value": ""}}},
                 {"metadata": {"password": {"secretKeyRef": {"name": "creds", "key": "password"}}}},
                 {"componentType": f"{family}.custom", "version": "v2"},
@@ -39,7 +39,7 @@ class DaprSchemaTests(unittest.TestCase):
             invalid = [
                 {"scopes": []},
                 {"scopes": ["backend", "backend"]},
-                *({"scopes": [id_]} for id_ in ["", " ", "-app", "app-", "App", "a.b", "a" * 64]),
+                *({"scopes": [id_]} for id_ in ["", " ", "-app", "App", "a.b", "a" * 59, "a" * 63]),
                 {"metadata": {"password": {}}},
                 {"metadata": {"password": {"value": "fixture", "secretKeyRef": {"name": "creds", "key": "password"}}}},
                 {"metadata": {"password": {"secretKeyRef": {"name": "", "key": "password"}}}},

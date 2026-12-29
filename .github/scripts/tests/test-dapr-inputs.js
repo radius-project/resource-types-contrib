@@ -33,21 +33,42 @@ const context = (type, properties) => ({
     properties: { environment: 'fixture', ...properties },
   },
 });
+// Radius applies resource Recipe parameters after platform parameters.
+const parameters = entry => ({
+  daprAllowedAppIds: entry.allowed || [],
+  ...entry.properties.recipe?.parameters,
+});
 const cases = [
   { name: 'resource_scopes', properties: { scopes: ['backend'] }, expected: ['backend'] },
-  { name: 'valid_id_boundaries', properties: { scopes: ['a', 'a'.repeat(63)] }, expected: ['a', 'a'.repeat(63)] },
+  { name: 'valid_id_boundaries', properties: { scopes: ['a', 'app-', 'a'.repeat(58), `${'a'.repeat(57)}-`] }, expected: ['a', 'app-', 'a'.repeat(58), `${'a'.repeat(57)}-`] },
+  { name: 'platform_id_boundaries', properties: {}, allowed: ['app-', 'a'.repeat(58)], expected: ['app-', 'a'.repeat(58)] },
   { name: 'platform_only', properties: {}, allowed: ['backend', 'worker'], expected: ['backend', 'worker'] },
   { name: 'narrow_platform', properties: { scopes: ['worker'] }, allowed: ['backend', 'worker'], expected: ['worker'] },
+  ...[
+    { name: 'replace_platform', scopes: ['outsider'], override: ['outsider'] },
+    { name: 'clear_platform', scopes: ['outsider'], override: [] },
+    { name: 'repeat_platform', scopes: ['backend'], override: ['backend'] },
+    { name: 'override_platform_fallback', override: ['outsider'] },
+  ].map(({ name, scopes, override }) => ({
+    name,
+    properties: {
+      ...(scopes ? { scopes } : {}),
+      recipe: { name: 'default', parameters: { daprAllowedAppIds: override } },
+    },
+    allowed: ['backend'],
+    error: /daprAllowedAppIds only in platform Recipe parameters/,
+  })),
   { name: 'framework_fields', properties: { scopes: ['backend'], connections: {}, codeReference: 'fixture', recipe: {}, status: {} }, expected: ['backend'] },
   { name: 'metadata', properties: { scopes: ['backend'], metadata: { plain: { value: '' }, password: { secretKeyRef: { name: 'creds', key: 'password' } } } }, expected: ['backend'] },
   { name: 'omitted_access', properties: {}, error: /Set nonempty scopes/ },
   { name: 'empty_resource', properties: { scopes: [] }, allowed: ['backend'], error: /Set nonempty scopes/ },
   { name: 'broader_resource', properties: { scopes: ['backend', 'outsider'] }, allowed: ['backend'], error: /subset of platform/ },
   { name: 'duplicate_resource', properties: { scopes: ['backend', 'backend'] }, error: /duplicate IDs/ },
-  ...['', ' ', '-app', 'app-', 'App', 'a.b', 'a'.repeat(64)].map((id, i) =>
-    ({ name: `invalid_id_${i}`, properties: { scopes: [id] }, error: /1 to 63/ })),
+  ...['', ' ', '-app', 'App', 'a.b', 'a'.repeat(59), 'a'.repeat(63)].map((id, i) =>
+    ({ name: `invalid_id_${i}`, properties: { scopes: [id] }, error: /1 to 58/ })),
   { name: 'duplicate_platform', properties: { scopes: ['backend'] }, allowed: ['backend', 'backend'], error: /duplicate IDs|unique IDs/, variableError: true },
-  { name: 'invalid_platform', properties: { scopes: ['backend'] }, allowed: ['bad id'], error: /1 to 63/, variableError: true },
+  ...['bad id', 'a'.repeat(59)].map((id, i) =>
+    ({ name: `invalid_platform_${i}`, properties: { scopes: ['backend'] }, allowed: [id], error: /1 to 58/, variableError: true })),
   { name: 'empty_metadata', properties: { scopes: ['backend'], metadata: { password: {} } }, error: /exactly one/ },
   { name: 'both_metadata', properties: { scopes: ['backend'], metadata: { password: { value: 'fixture-only', secretKeyRef: { name: 'creds', key: 'password' } } } }, error: /exactly one/ },
   { name: 'unknown_metadata', properties: { scopes: ['backend'], metadata: { password: { typo: 'fixture-only' } } }, error: /exactly one/ },
@@ -97,7 +118,7 @@ for (const [type, family] of Object.entries(types)) {
         const json = JSON.stringify(context(type, entry.properties)).replaceAll("'", "\\'");
         fs.writeFileSync(path.join(dir, 'test.bicepparam'), `using './recipe.bicep'
 param context = json('${json}')
-param daprAllowedAppIds = json('${JSON.stringify(entry.allowed || [])}')
+param daprAllowedAppIds = json('${JSON.stringify(parameters(entry).daprAllowedAppIds)}')
 `);
         const result = spawnSync(bicep, ['snapshot', path.join(dir, 'test.bicepparam'), '--mode', 'Overwrite'],
           { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 30000 });
@@ -140,7 +161,7 @@ param daprAllowedAppIds = json('${JSON.stringify(entry.allowed || [])}')
   command = ${entry.command || 'plan'}
   variables {
     context = jsondecode(${JSON.stringify(JSON.stringify(context(type, entry.properties)))})
-    daprAllowedAppIds = ${JSON.stringify(entry.allowed || [])}
+    daprAllowedAppIds = ${JSON.stringify(parameters(entry).daprAllowedAppIds)}
   }
   ${entry.error ? `expect_failures = [${entry.variableError ? 'var.daprAllowedAppIds' : 'terraform_data.validate_inputs'}]` : `
   assert {

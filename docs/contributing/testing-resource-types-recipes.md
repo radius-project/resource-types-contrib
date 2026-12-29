@@ -134,7 +134,9 @@ make test-dapr-schema test-dapr-inputs
 
 The schema checks cover malformed metadata, secret references, and scope lists.
 Bicep snapshots and Terraform mock-provider tests check platform access
-parameters, subset rules, default and custom modes, root Component fields,
+parameters (including Radius's resource-over-platform parameter precedence),
+rejected resource overrides of the platform allowlist, subset rules, valid
+trailing hyphens and the 58/59-character app-ID boundary, default and custom modes, root Component fields,
 output contracts, and stable resource identity. They do not prove live Dapr
 access, ownership rejection, retained data, or cleanup safety.
 

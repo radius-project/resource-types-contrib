@@ -51,8 +51,9 @@ locals {
   ]
   supported_properties = ["environment", "application", "connections", "codeReference", "recipe", "status", "componentType", "version", "metadata", "scopes", "componentName"]
   input_errors = compact([
+    try(contains(keys(local.properties.recipe.parameters), "daprAllowedAppIds"), false) ? "Set daprAllowedAppIds only in platform Recipe parameters, not resource recipe.parameters." : "",
     length(local.scope_list) == 0 ? "Set nonempty scopes or platform daprAllowedAppIds." : "",
-    alltrue([for id in local.scope_list : can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", id)) && length(id) <= 63]) ? "" : "scopes must contain valid Dapr app IDs of 1 to 63 lowercase letters, digits, or hyphens, with a letter or digit at each end.",
+    alltrue([for id in local.scope_list : can(regex("^[a-z0-9][-a-z0-9]*$", id)) && length(id) <= 58]) ? "" : "scopes must contain valid Dapr app IDs of 1 to 58 lowercase letters, digits, or hyphens, starting with a letter or digit.",
     length(distinct(local.scope_list)) == length(local.scope_list) ? "" : "scopes must not contain duplicate IDs.",
     length(var.daprAllowedAppIds) == 0 || length(setsubtract(local.scope_list, var.daprAllowedAppIds)) == 0 ? "" : "scopes must be a subset of platform daprAllowedAppIds.",
     length(local.invalid_metadata) == 0 ? "" : "Each metadata entry must set exactly one of value or secretKeyRef; secretKeyRef must contain nonempty name and key only.",
