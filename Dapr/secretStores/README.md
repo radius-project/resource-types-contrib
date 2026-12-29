@@ -47,7 +47,7 @@ The Recipe does not set `scopes` from connections, because the Recipe context do
 
 The Dapr sidecar reads Kubernetes secrets with the ServiceAccount of its Pod. The Dapr Helm chart gives the `default` ServiceAccount read access to secrets only in the `default` namespace. In other namespaces, the sidecar cannot read secrets until you give access.
 
-The Recipe does not give this access. Radius runs Recipes with an identity that cannot create or delete Kubernetes Roles. Before you deploy an application that reads secrets, create a Role with `get` on only the secrets that the consumers can read. Then bind it to the ServiceAccount of the consumer Pods. The Kubernetes Container Recipes in this repository use the `default` ServiceAccount. Replace `<namespace>` with the namespace of the environment:
+The Recipe does not give this access. Radius runs Recipes with an identity that cannot create or delete Kubernetes Roles. Before you deploy an application that reads secrets, create a Role with `get` on only the secrets that the consumers can read. Then bind it to the ServiceAccount of the consumer Pods. The Kubernetes Container Recipes in this repository use the `default` ServiceAccount. The EKS Container Recipe uses a ServiceAccount for each container, named `radius-app-<lowercase container resource name>`. On EKS, add one subject for each consumer ServiceAccount, and do not use `default`. Replace `<namespace>` with the namespace of the environment:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -76,11 +76,11 @@ subjects:
     namespace: <namespace>
 ```
 
-Kubernetes denies reads of all other secrets. Do not give a namespace-wide secret read Role to the ServiceAccount. The automated test creates the same Role for its allowed secret, and then makes sure that a read of a different secret fails.
+Kubernetes denies reads of all other secrets. Do not give a namespace-wide secret read Role to the ServiceAccount. The automated test creates the same Role for its allowed secret and binds it to the ServiceAccount of the allowed client. Then it makes sure that a read of a different secret fails.
 
 Limits:
 
-- Every Pod in the namespace that uses the `default` ServiceAccount can read the allowed secrets. This includes reads through the Kubernetes API and through the built-in `kubernetes` Dapr secret store. `scopes` does not limit the built-in store. The Kubernetes Container Recipes in this repository do not support a ServiceAccount for each workload.
+- Every Pod in the namespace that uses a bound ServiceAccount can read the allowed secrets. With the Kubernetes Container Recipes, this is every Pod that uses `default`. This includes reads through the Kubernetes API and through the built-in `kubernetes` Dapr secret store. `scopes` does not limit the built-in store. The Kubernetes Container Recipes in this repository do not support a ServiceAccount for each workload. The EKS Container Recipe does.
 - For other component types, such as Azure Key Vault, control access in the secret store.
 
 ## Migrate from Applications.Dapr/secretStores

@@ -462,7 +462,11 @@ The default, `global.amazon.nova-2-lite-v1:0`, is an Amazon model's global profi
 
 ## Dapr
 
-The `Radius.Dapr` types use the Kubernetes Recipes. They deploy Dapr components on the EKS cluster, and not AWS managed services. The `Radius.Compute/containers` Recipe adds the Dapr sidecar annotations as the Kubernetes Recipe does, so containers can use these components. The cluster must have the Dapr control plane, for example from the [Dapr Helm chart](https://docs.dapr.io/operations/hosting/kubernetes/kubernetes-deploy/). This pack does not install Dapr. See [Prerequisite: Dapr](../kubernetes/README.md#prerequisite-dapr) for the development Redis default and secret read access. CI has no AWS account, so these entries are not tested on EKS. Nightly tests deploy the same Recipes on a local cluster through the Kubernetes pack.
+The `Radius.Dapr` types use the Kubernetes Recipes. They deploy Dapr components on the EKS cluster, and not AWS managed services. The `Radius.Compute/containers` Recipe adds the Dapr sidecar annotations as the Kubernetes Recipe does, so containers can use these components. The cluster must have the Dapr control plane, for example from the [Dapr Helm chart](https://docs.dapr.io/operations/hosting/kubernetes/kubernetes-deploy/). This pack does not install Dapr. See [Prerequisite: Dapr](../kubernetes/README.md#prerequisite-dapr) for the development Redis default and secret read access.
+
+The EKS `Radius.Compute/containers` Recipe runs each container with its own ServiceAccount, `radius-app-<lowercase container resource name>`, and not `default`. The Dapr sidecar reads Kubernetes secrets with this ServiceAccount. When you follow [Secret Read Access](../../Dapr/secretStores/README.md#secret-read-access), add one RoleBinding subject for each consumer ServiceAccount. For example, a container resource named `backend` uses `radius-app-backend`. Do not bind the Role to `default`, because the EKS containers do not use it.
+
+CI has no AWS account, so these entries are not tested on EKS. Nightly tests deploy the same Recipes on a local cluster through the Kubernetes pack.
 
 ## Deploying
 
