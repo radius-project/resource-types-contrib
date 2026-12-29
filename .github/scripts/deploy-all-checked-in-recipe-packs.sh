@@ -83,6 +83,10 @@ for pack_id in "${packs[@]}"; do
         param_value="$(rtc_recipe_pack_param_value "$param_name")"
         parameters+=(--parameters "${param_name}=${param_value}")
     done <<<"$required_params"
+    while IFS= read -r test_param; do
+        [[ -z "$test_param" ]] && continue
+        parameters+=(--parameters "$test_param")
+    done < <(rtc_recipe_pack_test_params "$pack_id")
 
     deploy_template="$template"
     if [[ "$use_local_recipes" == true ]]; then

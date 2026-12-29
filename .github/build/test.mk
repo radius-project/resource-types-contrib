@@ -37,6 +37,18 @@ build-azure-recipes: ## Build Azure recipes only
 build-azure-aca-recipes: ## Build Azure Container Apps recipes only
 	@RECIPE_PLATFORM_FILTER=azure-aca ./.github/scripts/build-all.sh "$(RESOURCE_TYPE_ROOT)"
 
+.PHONY: test-azure-aca test-azure-aca-containers test-azure-aca-routes test-aca-e2e
+test-azure-aca: test-azure-aca-containers test-azure-aca-routes ## Offline ACA checks: compile, snapshot and reject invalid inputs (requires Radius Bicep and Node)
+
+test-azure-aca-containers: ## Offline checks for the ACA containers Recipe, the ACA Recipe Pack and the ACA test apps
+	@node --test ./.github/scripts/tests/test-azure-aca-containers.js
+
+test-azure-aca-routes: ## Offline checks for the ACA routes Recipe and its test app
+	@node --test ./.github/scripts/tests/test-azure-aca-routes.js
+
+test-aca-e2e: ## Live ACA test in a new resource group, deleted on exit (requires AZURE_* env vars; KEEP_RESOURCES=1 keeps it)
+	@bash ./.github/scripts/test-aca-e2e.sh
+
 .PHONY: build-resource-type
 build-resource-type: ## Validate a resource type by running the 'rad resource-type create' and 'bicep publish-extension' commands (requires TYPE_FOLDER parameter)
 ifndef TYPE_FOLDER
@@ -141,6 +153,7 @@ test-recipe-pack-entries-unit: ## Run fixture-based unit tests for all Recipe Pa
 	@./.github/scripts/tests/test-probe-azure-postgres-capacity.sh
 	@./.github/scripts/tests/test-select-azure-test-location.sh
 	@bash ./.github/scripts/tests/test-azure-postgres-test-policy.sh
+	@bash ./.github/scripts/tests/test-aca-e2e-cleanup.sh
 	@bash ./.github/scripts/tests/test-azure-postgres-workflow.sh
 
 .PHONY: test-recipe-platform-filter

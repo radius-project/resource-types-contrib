@@ -8,9 +8,10 @@ Developer documentation is embedded in the Resource Type definition YAML file. D
 
 A list of available Recipes for this Resource Type, including links to the Bicep and Terraform templates:
 
-|Platform| IaC Language| Recipe Name | Stage |
-|---|---|---|---|
+| Platform | IaC Language | Recipe Name | Stage |
+| --- | --- | --- | --- |
 | TODO | TODO | TODO | Alpha |
+| Azure Container Apps | Bicep | recipes/azure-aca/bicep/azure-aca-containers.bicep | Alpha |
 
 ## Recipe Input Properties
 
@@ -75,3 +76,21 @@ Note: The Azure ACI recipe names its Azure resources (virtual network, load bala
 | context.resource.properties.hosts | Service in-cluster DNS names | Read-only. Map of container name to that container's Kubernetes Service DNS name (`<container-resource-name>-<container-name>.<namespace>`). The name is cluster-domain-independent, so it resolves regardless of the cluster's configured DNS domain. Populated for every container that exposes a port, so a multi-container resource publishes all of its Service hosts. Peers reference `<peer>.properties.hosts.<containerName>`. |
 
 For the Azure ACI recipe, `hosts` maps the first regular container that exposes a port to the public IP address of the recipe's load balancer. The load balancer forwards only that container's first port, so other containers are not included.
+
+## Azure Container Apps Recipe
+
+The Azure Container Apps (ACA) Recipe creates one Container App for each `Radius.Compute/containers` resource in the Container Apps environment that the [ACA Recipe Pack](../../recipe-packs/azure-aca/README.md) names with `acaEnvironmentId`. All of the resource's containers run in that app.
+
+Supported:
+
+- One or more containers with `image`, `command`, `args`, literal `env` values, `resources.requests`, and HTTP or TCP `readinessProbe` and `livenessProbe`.
+- At most one TCP port across the resource's containers. It becomes **internal** ingress, reachable only inside the environment. Internal ingress redirects HTTP to HTTPS, so peers should call `https://<host>`. With no port, the app is headless and has no ingress. Use a `Radius.Compute/routes` resource to expose an app outside the environment.
+- `replicas` from 1 to 1000, as a fixed replica count.
+- CPU and memory requests as matching pairs of 0.25 CPU and 512 MiB (for example `cpu: '0.5'` with `memoryInMib: 1024`), up to 2 CPU and 4096 MiB per replica across all containers. Without requests, each container gets 0.25 CPU and 512 MiB.
+- Connections to other `Radius.Compute/containers` resources. Each generates `CONNECTION_<CONNECTION-NAME>_HOSTS`, the peer's `hosts` map as JSON (`{}` for a headless peer). Explicit `env` values take precedence and `disableDefaultEnvVars: true` turns the variable off.
+
+Rejected with an error that names the property: `initContainers`, `workingDir`, `resources.limits`, `volumeMounts`, `volumes`, `env.valueFrom`, `autoScaling`, `extensions` (including Dapr), `platformOptions`, `restartPolicy` other than `Always`, exec probes, more than one port, and connections to any other Resource Type. Later versions of the Recipe add secrets, volumes, Dapr, autoscaling, init containers and private registries.
+
+Output: `hosts` maps the name of the container that exposes the port to the app's internal host, `ca-<hash>.internal.<environment default domain>`. A headless app publishes `{}`.
+
+The Container App is named `ca-<hash>` from the Radius resource and tagged with `radapp.io-resource`, `radapp.io-application` and `radapp.io-environment` set to the Radius names.

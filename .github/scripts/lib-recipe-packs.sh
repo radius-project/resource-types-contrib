@@ -316,6 +316,15 @@ rtc_recipe_pack_param_value() {
     esac
 }
 
+# Optional parameters that test deployments of a checked-in pack override,
+# one "<name>=<value>" per line. The ACA pack keeps routes off by default;
+# tests enable them so the routes Recipe can be exercised.
+rtc_recipe_pack_test_params() {
+    case "$1" in
+        azure-aca) echo "allowHttpRoutes=true" ;;
+    esac
+}
+
 # Print the full Bicep body (balanced braces, exclusive of the enclosing
 # `{ ... }`) of one Resource Type entry in a pack's `recipes` map. Used to
 # scan an entry's parameters/outputs for `{{context.resource.properties.*}}`

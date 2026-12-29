@@ -449,6 +449,52 @@ rtc_assert_containers_result() {
     echo "==> Containers hosts validated"
 }
 
+# The ACA test app (test/azure-aca/app.bicep) deploys web, with one port, and a
+# headless worker. Web must publish its internal Container Apps host; the
+# worker has no ingress, so it publishes none.
+rtc_assert_aca_containers_result() {
+    local app_name="$1" workspace_name="$2" web_host worker_hosts
+    web_host=$(rad resource show "Radius.Compute/containers" web \
+        --application "$app_name" --workspace "$workspace_name" \
+        --output json | jq -r '.properties.hosts.web // ""') || return 1
+    worker_hosts=$(rad resource show "Radius.Compute/containers" worker \
+        --application "$app_name" --workspace "$workspace_name" \
+        --output json | jq -c '.properties.hosts // {}') || return 1
+    if [[ ! "$web_host" =~ ^ca-[a-z0-9]+\.internal\.[a-z0-9.-]+$ || "$worker_hosts" != '{}' ]]; then
+        echo "Error: ACA web must publish one internal Container Apps host and the headless worker none (web: '$web_host', worker: $worker_hosts)."
+        return 1
+    fi
+    echo "==> ACA containers hosts validated"
+}
+
+# The ACA routes test app routes / to marker container a and /b to b. Check
+# that the route publishes a hostname that serves both, not just that it deployed.
+rtc_assert_aca_routes_result() {
+    local app_name="$1" workspace_name="$2" hostname path expected body
+    hostname=$(rad resource show "Radius.Compute/routes" route \
+        --application "$app_name" --workspace "$workspace_name" \
+        --output json | jq -r '.properties.listener.hostname // ""') || return 1
+    if [[ -z "$hostname" ]]; then
+        echo "Error: the ACA route did not publish a listener hostname."
+        return 1
+    fi
+    for path in / /b; do
+        expected=marker-a
+        [[ "$path" != /b ]] || expected=marker-b
+        # A new route can take a few minutes before the environment serves it.
+        for _ in $(seq 1 36); do
+            body=$(curl -sS --max-time 10 "https://$hostname$path" 2>/dev/null) || body=""
+            [[ "$body" == "$expected" ]] && break
+            sleep 5
+        done
+        if [[ "$body" != "$expected" ]]; then
+            echo "Error: https://$hostname$path returned '$body', expected '$expected'."
+            return 1
+        fi
+    done
+    echo "==> ACA route serves / and /b from different apps"
+}
+
 # Radius.Data/postgreSqlDatabases-specific assertion: the shared test app's
 # deployed resource must expose host/port/database and never leak secrets.
 rtc_assert_postgresql_result() {
@@ -570,7 +616,16 @@ rtc_assert_recipe_result() {
             rtc_assert_dapr_result "$resource_type" "$app_name" "${4:-}"
             ;;
         Radius.Compute/containers)
-            rtc_assert_containers_result "$app_name" "$workspace_name"
+            if [[ "${RTC_TEST_PLATFORM:-}" == azure-aca ]]; then
+                rtc_assert_aca_containers_result "$app_name" "$workspace_name"
+            else
+                rtc_assert_containers_result "$app_name" "$workspace_name"
+            fi
+            ;;
+        Radius.Compute/routes)
+            if [[ "${RTC_TEST_PLATFORM:-}" == azure-aca ]]; then
+                rtc_assert_aca_routes_result "$app_name" "$workspace_name"
+            fi
             ;;
         Radius.Data/postgreSqlDatabases)
             rtc_assert_postgresql_result "$app_name" "$workspace_name" || return 1

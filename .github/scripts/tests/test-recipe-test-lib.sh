@@ -76,6 +76,10 @@ case "$1 $2" in
         # Used by the containers/postgresql assertion helpers.
         case "$3" in
             "Radius.Compute/containers")
+                if [[ "$4" == web || "$4" == worker ]] && [[ -n "${ACA_HOSTS_JSON:-}" ]]; then
+                    jq -c --arg name "$4" '{properties: {hosts: .[$name]}}' <<<"$ACA_HOSTS_JSON"
+                    exit 0
+                fi
                 if [[ -n "${CONTAINERS_JSON:-}" ]]; then
                     echo "$CONTAINERS_JSON"
                     exit 0
@@ -84,6 +88,13 @@ case "$1 $2" in
                     echo '{"properties":{"hosts":{"orderProcessor":"host-a"}}}'
                 else
                     echo "{\"properties\":{\"hosts\":{\"simple\":\"${PEER_HOST:-host-b}\"}}}"
+                fi
+                ;;
+            "Radius.Compute/routes")
+                if [[ -n "${ROUTES_JSON:-}" ]]; then
+                    echo "$ROUTES_JSON"
+                else
+                    echo '{"properties":{"listener":{"hostname":"route.example.invalid"}}}'
                 fi
                 ;;
             "Radius.Data/postgreSqlDatabases")
@@ -186,6 +197,15 @@ esac
 EOF
 chmod +x "$MOCK_BIN/az"
 
+# The ACA route assertion reads each path's marker. CURL_SWAP_MARKERS serves both paths from one app.
+cat >"$MOCK_BIN/curl" <<'EOF'
+#!/bin/bash
+echo "curl $*" >>"$CALL_LOG"
+url="${*: -1}"
+if [[ "$url" == */b && "${CURL_SWAP_MARKERS:-0}" != 1 ]]; then echo -n marker-b; else echo -n marker-a; fi
+EOF
+chmod +x "$MOCK_BIN/curl"
+
 cat >"$MOCK_BIN/openssl" <<'EOF'
 #!/bin/bash
 echo "mock-generated-password"
@@ -196,7 +216,7 @@ cat >"$MOCK_BIN/sleep" <<'EOF'
 #!/bin/bash
 echo "sleep $*" >>"$CALL_LOG"
 case "$*" in
-    10|20) ;;
+    5|10|20) ;;
     *) exec "$REAL_SLEEP" "$@" ;;
 esac
 EOF
@@ -271,6 +291,32 @@ for invalid_result in \
         fail "missing or empty container hosts must fail"
     fi
 done
+aca_web_host=ca-abc123.internal.blue-1.eastus2.azurecontainerapps.io
+ACA_HOSTS_JSON="{\"web\":{\"web\":\"$aca_web_host\"},\"worker\":{}}" RTC_TEST_PLATFORM=azure-aca \
+    run_lib rtc_assert_recipe_result "Radius.Compute/containers" testapp myws >/dev/null ||
+    fail "ACA containers assertion should accept an internal web host and a headless worker"
+for invalid_result in \
+    "{\"web\":{\"web\":\"10.0.0.4\"},\"worker\":{}}" \
+    "{\"web\":{},\"worker\":{}}" \
+    "{\"web\":{\"web\":\"$aca_web_host\"},\"worker\":{\"worker\":\"$aca_web_host\"}}"; do
+    if ACA_HOSTS_JSON="$invalid_result" RTC_TEST_PLATFORM=azure-aca \
+        run_lib rtc_assert_recipe_result "Radius.Compute/containers" testapp myws >/dev/null; then
+        fail "ACA containers assertion must reject $invalid_result"
+    fi
+done
+: >"$CALL_LOG"
+RTC_TEST_PLATFORM=azure-aca run_lib rtc_assert_recipe_result "Radius.Compute/routes" testapp myws >/dev/null ||
+    fail "ACA routes assertion should accept a route serving / and /b from different apps"
+grep -Fxq 'curl -sS --max-time 10 https://route.example.invalid/b' "$CALL_LOG" ||
+    fail "ACA routes assertion must request /b on the route hostname"
+if CURL_SWAP_MARKERS=1 RTC_TEST_PLATFORM=azure-aca \
+    run_lib rtc_assert_recipe_result "Radius.Compute/routes" testapp myws >/dev/null; then
+    fail "ACA routes assertion must fail when /b is not served by app b"
+fi
+if ROUTES_JSON='{"properties":{}}' RTC_TEST_PLATFORM=azure-aca \
+    run_lib rtc_assert_recipe_result "Radius.Compute/routes" testapp myws >/dev/null; then
+    fail "ACA routes assertion must require a listener hostname"
+fi
 for invalid_result in \
     '{"properties":{"host":"","port":5432,"database":"appdb"}}' \
     '{"properties":{"host":"pg","port":"5432","database":"appdb"}}' \

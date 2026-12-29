@@ -8,10 +8,11 @@ Developer documentation is embedded in the Resource Type definition YAML file. D
 
 A list of available Recipes for this Resource Type, including links to the Bicep and Terraform templates:
 
-|Platform| IaC Language| Recipe Name | Stage |
-|---|---|---|---|
+| Platform | IaC Language | Recipe Name | Stage |
+| --- | --- | --- | --- |
 | Kubernetes | Bicep | recipes/kubernetes/bicep/kubernetes-routes.bicep | Alpha |
 | Kubernetes | Terraform | recipes/kubernetes/terraform/main.tf | Alpha |
+| Azure Container Apps | Bicep | recipes/azure-aca/bicep/azure-aca-routes.bicep | Alpha |
 
 ## Recipe Input Properties
 
@@ -42,3 +43,15 @@ The Kubernetes Bicep and Terraform recipes accept the following parameters. They
 - result.listener.hostname: The hostname of the listener. The listener hostname plus the paths defined by the developer constitute the URL.
 - result.listener.port: The port of the listener
 - result.listener.protocol: The protocol of the listener
+
+## Azure Container Apps Recipe
+
+The Azure Container Apps (ACA) Recipe exposes apps created by the ACA containers Recipe on the public endpoint of their Container Apps environment. Each route owns one `httpRouteConfigs` child of the environment that the [ACA Recipe Pack](../../recipe-packs/azure-aca/README.md) names with `acaEnvironmentId`. Routes are off by default: deploying one fails until a platform engineer sets the pack parameter `allowHttpRoutes` to `true`.
+
+Supported: `kind: 'HTTP'` with rules whose matches use literal absolute `httpPath` values. A path matches whole segments, so `/b` serves `/b` and `/b/x` but not `/bx`. `/` matches every request that no longer path matches. Each destination must be a `Radius.Compute/containers` resource in the same application and environment, and `containerName` and `containerPort` must name its container and its one port.
+
+Rejected with an error: other kinds, `hostnames`, header, method and query parameter matches, relative paths, the same path twice, and destinations without internal ingress in the configured environment. The Recipe reads the destination's Radius resource to check these, so a route fails rather than send traffic to the wrong app.
+
+Changing or deleting a route doesn't create new revisions of the destination apps. Deleting it stops traffic to them; the apps keep running.
+
+Output: `listener.hostname` is the route's host on the environment's public endpoint, with `port` 443 and `protocol` `HTTPS`.

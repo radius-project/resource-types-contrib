@@ -109,6 +109,24 @@ rad deploy $FIXTURE_ROOT/recipe-packs/azure-aks/azure-aks.bicep --group test-rg 
 rad env update test-env --recipe-packs azure-aks"
 diff -u <(echo "$expected") "$CALL_LOG" || fail "azure group deploy calls did not match"
 
+mkdir -p "$FIXTURE_ROOT/recipe-packs/azure-aca"
+cat >"$FIXTURE_ROOT/recipe-packs/azure-aca/azure-aca.bicep" <<'EOF'
+param acaEnvironmentId string
+param allowHttpRoutes bool = false
+resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'azure-aca'
+  properties: {
+    recipes: {}
+  }
+}
+EOF
+: >"$CALL_LOG"
+AZURE_ACA_ENVIRONMENT_ID=/subscriptions/sub/env run_deploy azure-aca test-env test-rg
+expected="rad deploy $FIXTURE_ROOT/recipe-packs/azure-aca/azure-aca.bicep --group test-rg --environment test-env --parameters acaEnvironmentId=/subscriptions/sub/env --parameters allowHttpRoutes=true
+rad env update test-env --recipe-packs azure-aca"
+diff -u <(echo "$expected") "$CALL_LOG" || fail "ACA test deployments must enable HTTP routes"
+rm -r "$FIXTURE_ROOT/recipe-packs/azure-aca"
+
 # The base pull_request_target workflow still calls the legacy entry point.
 : >"$CALL_LOG"
 (

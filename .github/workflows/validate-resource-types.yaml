@@ -339,6 +339,9 @@ jobs:
       - name: Validate AWS containers Recipe contract
         run: Compute/containers/test/assert-aws-recipe.sh
 
+      - name: Test Azure Container Apps Recipes offline
+        run: make test-azure-aca
+
       - name: Test object storage contract
         run: make test-objectstorage-contract
 
