@@ -28,6 +28,8 @@ set -euo pipefail
 BICEP_FILE="${1:-}"
 RESOURCE_GROUP="${2:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=.github/scripts/lib-recipe-packs.sh
+source "$SCRIPT_DIR/lib-recipe-packs.sh"
 
 echo "Creating bicepconfig.json with published extensions..."
 # Ensure bicepconfig.json has the base extensions and all published resource-type extensions.
@@ -50,6 +52,12 @@ echo "==> Recipe Pack Bicep file content:"
 cat "$BICEP_FILE"
 
 DEPLOY_ARGS=("deploy" "$BICEP_FILE")
+required_params="$(rtc_recipe_pack_required_params "$BICEP_FILE")"
+while IFS= read -r param_name; do
+    [[ -n "$param_name" ]] || continue
+    param_value="$(rtc_recipe_pack_param_value "$param_name")"
+    DEPLOY_ARGS+=(--parameters "${param_name}=${param_value}")
+done <<<"$required_params"
 
 if [[ -n "$RESOURCE_GROUP" ]]; then
     DEPLOY_ARGS+=("--group" "$RESOURCE_GROUP")

@@ -41,6 +41,11 @@ rtc_matches_recipe_platform() {
 
     platform="$(printf '%s' "$platform" | tr '[:upper:]' '[:lower:]')"
     for filter in "${RTC_RECIPE_PLATFORM_FILTERS[@]}"; do
+        # ACA requires its own environment; legacy Azure jobs must opt in.
+        if [[ "$platform" == azure-aca || "$filter" == azure-aca ]]; then
+            [[ "$platform" == "$filter" ]] && return 0
+            continue
+        fi
         # Match literal prefixes: azure includes azure, azure-aci, and azure-aks.
         if [[ "$platform" == "$filter"* ]]; then
             return 0
@@ -49,8 +54,26 @@ rtc_matches_recipe_platform() {
     return 1
 }
 
+rtc_validate_aca_test_scope() {
+    case "${RTC_ACA_TEST_SCOPE:-all}" in
+        all | only | exclude) ;;
+        *) echo "Error: RTC_ACA_TEST_SCOPE must be all, only, or exclude." >&2; return 1 ;;
+    esac
+}
+
+rtc_matches_aca_test_scope() {
+    local platform
+    platform="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    case "${RTC_ACA_TEST_SCOPE:-all}" in
+        only) [[ "$platform" == azure-aca ]] ;;
+        exclude) [[ "$platform" != azure-aca ]] ;;
+        all) return 0 ;;
+    esac
+}
+
 rtc_is_azure_test_dependency() {
     [[ "${RTC_ACI_TEST_SCOPE:-}" == exclude ]] || return 1
+    rtc_matches_aca_test_scope azure || return 1
     case "/${1#./}" in
         */Compute/containers/recipes/kubernetes/bicep|*/Compute/containers/recipes/kubernetes/bicep/*.bicep|\
         */Security/secrets/recipes/kubernetes/bicep|*/Security/secrets/recipes/kubernetes/bicep/*.bicep)

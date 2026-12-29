@@ -88,6 +88,9 @@ rtc_recipe_pack_platform_group() {
         azure-aks | azure-aci)
             echo "azure"
             ;;
+        azure-aca)
+            echo "azure-aca"
+            ;;
         aws-eks)
             echo "aws"
             ;;
@@ -285,6 +288,13 @@ rtc_recipe_pack_param_value() {
             ;;
         containerImagesRegistry)
             echo "localhost:5000"
+            ;;
+        acaEnvironmentId)
+            if [[ -z "${AZURE_ACA_ENVIRONMENT_ID:-}" ]]; then
+                echo "Error: AZURE_ACA_ENVIRONMENT_ID is required for the ACA Recipe Pack." >&2
+                return 1
+            fi
+            printf '%s\n' "$AZURE_ACA_ENVIRONMENT_ID"
             ;;
         eksClusterName)
             echo "validation-cluster"

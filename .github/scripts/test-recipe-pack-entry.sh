@@ -75,6 +75,9 @@ if [[ "$TEST_MODE" == verify-kubernetes-credentials ]]; then
 fi
 
 TEST_FILE="$RESOURCE_TYPE_PATH/test/app.bicep"
+if [[ "${RTC_TEST_PLATFORM:-}" == azure-aca && -f "$RESOURCE_TYPE_PATH/test/azure-aca/app.bicep" ]]; then
+    TEST_FILE="$RESOURCE_TYPE_PATH/test/azure-aca/app.bicep"
+fi
 if [[ "$RESOURCE_TYPE_PATH" == "Data/postgreSqlDatabases" &&
     -n "${RTC_POSTGRES_TEST_HARNESS+x}" ]]; then
     if [[ -z "${RTC_POSTGRES_TEST_HARNESS:-}" || ! -f "$RTC_POSTGRES_TEST_HARNESS" ]]; then

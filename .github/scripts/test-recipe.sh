@@ -93,7 +93,7 @@ WORKSPACE_NAME="$KUBERNETES_WORKSPACE_NAME"
 ENVIRONMENT_NAME="$KUBERNETES_ENVIRONMENT_NAME"
 
 case "$PLATFORM" in
-    azure)
+    azure | azure-aca)
         WORKSPACE_NAME="$AZURE_WORKSPACE_NAME"
         ENVIRONMENT_NAME="$AZURE_ENVIRONMENT_NAME"
         ;;
@@ -154,6 +154,9 @@ fi
 
 # Check if test file exists
 TEST_FILE="$RESOURCE_TYPE_PATH/test/app.bicep"
+if [[ "$PLATFORM" == azure-aca && -f "$RESOURCE_TYPE_PATH/test/azure-aca/app.bicep" ]]; then
+    TEST_FILE="$RESOURCE_TYPE_PATH/test/azure-aca/app.bicep"
+fi
 if [[ ! -f "$TEST_FILE" ]]; then
     echo "==> No test file found at $TEST_FILE, skipping deployment test"
     exit 0

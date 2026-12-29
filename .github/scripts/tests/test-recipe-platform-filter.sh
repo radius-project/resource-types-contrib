@@ -25,7 +25,7 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 FIXTURE_ROOT="$TEST_ROOT/repo with spaces [fixture]"
 TYPE_DIR="$FIXTURE_ROOT/Data/testResources"
 EMPTY_TYPE_DIR="$FIXTURE_ROOT/Data/emptyResources"
-PLATFORMS=(azure azure-aks AZURE-ACI aws aws-rds Kubernetes notazure gazure)
+PLATFORMS=(azure azure-aks AZURE-ACI azure-aca aws aws-rds Kubernetes notazure gazure)
 mkdir -p "$TYPE_DIR" "$EMPTY_TYPE_DIR" "$FIXTURE_ROOT/.github/scripts" "$TEST_ROOT/bin"
 printf 'namespace: Radius.Data\ntypes:\n' >"$TYPE_DIR/testResources.yaml"
 printf 'namespace: Radius.Data\ntypes:\n' >"$EMPTY_TYPE_DIR/emptyResources.yaml"
@@ -133,6 +133,10 @@ check_filter "AZURE" azure azure-aks AZURE-ACI
 check_filter "Az" azure azure-aks AZURE-ACI
 check_filter "azure-aks" azure-aks
 check_filter "azure-aci" AZURE-ACI
+check_filter "AZURE-ACA" azure-aca
+RTC_ACA_TEST_SCOPE=only check_selection "ACA scope only" azure-aca
+RTC_ACA_TEST_SCOPE=exclude check_selection "ACA scope exclude" \
+    azure azure-aks AZURE-ACI aws aws-rds Kubernetes notazure gazure
 check_filter "aws" aws aws-rds
 check_filter "KUBERNETES" Kubernetes
 check_filter " AZURE , aws , " azure azure-aks AZURE-ACI aws aws-rds

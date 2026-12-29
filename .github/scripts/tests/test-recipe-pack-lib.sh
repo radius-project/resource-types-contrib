@@ -255,6 +255,19 @@ assert_eq "" "$actual" "direct-module gaps for kubernetes"
 actual="$(run_in_fixture rtc_list_direct_module_types azure-aks | tr '\n' ',')"
 assert_eq "Data/gadgets," "$actual" "direct-module gaps for azure-aks"
 
+mkdir -p "$FIXTURE_ROOT/recipe-packs/azure-aca"
+touch "$FIXTURE_ROOT/recipe-packs/azure-aca/azure-aca.bicep"
+assert_eq "azure-aca" "$(run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \
+    "ACA pack must have its own platform group"
+assert_eq "azure-aks" "$(run_in_fixture rtc_recipe_packs_for_platform_group azure)" \
+    "the Azure platform group must not include ACA"
+aca_id='/subscriptions/test/resourceGroups/ns-aca-rg/providers/Microsoft.App/managedEnvironments/ns-aca-env'
+assert_eq "$aca_id" "$(AZURE_ACA_ENVIRONMENT_ID="$aca_id" run_in_fixture rtc_recipe_pack_param_value acaEnvironmentId)" \
+    "ACA parameter must use the provisioned environment ID"
+if AZURE_ACA_ENVIRONMENT_ID='' run_in_fixture rtc_recipe_pack_param_value acaEnvironmentId; then
+    fail "ACA parameter must reject a missing environment ID"
+fi
+
 mkdir -p "$FIXTURE_ROOT/recipe-packs/aaa-unmapped"
 touch "$FIXTURE_ROOT/recipe-packs/aaa-unmapped/main.bicep"
 if run_in_fixture rtc_list_platform_groups >/dev/null 2>&1; then

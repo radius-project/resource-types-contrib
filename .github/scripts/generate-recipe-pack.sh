@@ -108,9 +108,18 @@ fi
 echo "==> Found ${#RECIPE_DIRS[@]} $RECIPE_TYPE recipe(s)"
 
 # Start building the Bicep template
-cat > "$OUTPUT_FILE" << EOF
-extension radius
+printf 'extension radius\n\n' >"$OUTPUT_FILE"
+for recipe_dir in "${RECIPE_DIRS[@]}"; do
+    if [[ "$recipe_dir" == */recipes/azure-aca/bicep ]]; then
+        cat >>"$OUTPUT_FILE" <<'EOF'
+@description('ARM resource ID of the Container Apps environment.')
+param acaEnvironmentId string
 
+EOF
+        break
+    fi
+done
+cat >> "$OUTPUT_FILE" << EOF
 resource PACK_NAME_PLACEHOLDER 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'PACK_NAME_PLACEHOLDER'
   location: 'global'
@@ -157,6 +166,13 @@ for recipe_dir in "${RECIPE_DIRS[@]}"; do
         source: '$TEMPLATE_PATH'
         plainHttp: true
 EOF
+    if [[ "$RECIPES_SUBPATH" == azure-aca/bicep ]]; then
+        cat >> "$OUTPUT_FILE" <<'EOF'
+        parameters: {
+          acaEnvironmentId: acaEnvironmentId
+        }
+EOF
+    fi
     if [[ "${RTC_ACI_TEST_DESIRED_COUNT:-}" == 1 &&
           "$RESOURCE_TYPE" == Radius.Compute/containers && "$RECIPES_SUBPATH" == azure/bicep ]]; then
         cat >> "$OUTPUT_FILE" <<'EOF'
