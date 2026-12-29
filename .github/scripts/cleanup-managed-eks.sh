@@ -118,6 +118,55 @@ for ((attempt=1; attempt<=20; attempt++)); do
     sleep 10
 done
 
+groups="$(retry aws ec2 describe-security-groups --filters \
+    "Name=vpc-id,Values=$vpc" --output json)"
+orphan_groups="$(jq -er --arg vpc "$vpc" --arg key "kubernetes.io/cluster/$name" '
+    [.SecurityGroups[] | select(.VpcId == $vpc) |
+        select(.GroupName | test("^k8s-elb-[^-]{1,32}$")) |
+        select(any(.Tags[]?; .Key == $key))] |
+    if all(.[]; [.Tags[]? | select(.Key == $key) | .Value] == ["owned"])
+    then . else error("unowned ELB security group") end
+' <<<"$groups")"
+orphan_ids="$(jq -r '.[].GroupId' <<<"$orphan_groups")"
+stack_id="$(jq -er '.Stacks[0].StackId' <<<"$stack")"
+# Revoke only references to orphan ELB groups, never other ingress permissions.
+# Cluster or verified root-stack ownership is required for every target group.
+references="$(jq -ec --argjson orphans "$orphan_groups" --arg vpc "$vpc" \
+    --arg key "kubernetes.io/cluster/$name" --arg owner "$owner" --arg stack "$stack_id" '
+    [.SecurityGroups[] as $group | $group.IpPermissions[]? as $permission |
+        [$permission.UserIdGroupPairs[]? |
+            select(.GroupId as $id | any($orphans[]; .GroupId == $id)) |
+            {GroupId}] as $pairs | select($pairs | length > 0) |
+        if $group.VpcId == $vpc and (
+            ([$group.Tags[]? | select(.Key == $key) | .Value] == ["owned"]) or
+            ([$group.Tags[]? | select(.Key == "rtc-owner") | .Value] == [$owner]) or
+            ([$group.Tags[]? | select(.Key == "aws:cloudformation:stack-id") | .Value] == [$stack]))
+        then {group: $group.GroupId, permission: (
+            $permission | {IpProtocol, FromPort, ToPort} |
+            with_entries(select(.value != null)) | .UserIdGroupPairs = $pairs)}
+        else error("unowned security group references an orphan ELB group") end]
+' <<<"$groups")"
+while IFS= read -r reference; do
+    [[ -n "$reference" ]] || continue
+    target="$(jq -r '.group' <<<"$reference")"
+    permission="$(jq -c '[.permission]' <<<"$reference")"
+    retry aws ec2 revoke-security-group-ingress --group-id "$target" \
+        --ip-permissions "$permission"
+done < <(jq -c '.[]' <<<"$references")
+while IFS= read -r group; do
+    [[ -n "$group" ]] || continue
+    retry aws ec2 delete-security-group --group-id "$group"
+done <<<"$orphan_ids"
+remaining_groups="$(retry aws ec2 describe-security-groups --filters \
+    "Name=vpc-id,Values=$vpc" --output json)"
+jq -e --argjson orphans "$orphan_groups" '
+    all(.SecurityGroups[]; .GroupId as $id |
+        all($orphans[]; .GroupId != $id))
+' <<<"$remaining_groups" >/dev/null || {
+    echo "Error: orphan ELB security groups remain; refusing EKS teardown." >&2
+    exit 1
+}
+
 list_disks() {
     retry aws ec2 describe-volumes --filters \
         "Name=tag:rtc-cluster,Values=$name" \

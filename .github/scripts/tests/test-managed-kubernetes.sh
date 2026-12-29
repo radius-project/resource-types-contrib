@@ -49,7 +49,7 @@ case "$1 $2" in
             echo 'ValidationError: Stack with id eksctl-rtc-eks-123-2-cluster does not exist' >&2
             exit 1
         fi
-        jq -n --arg owner "$MOCK_OWNER" '{Stacks:[{Tags:[{Key:"rtc-owner",Value:$owner}]}]}'
+        jq -n --arg owner "$MOCK_OWNER" '{Stacks:[{StackId:"owned-root-stack",Tags:[{Key:"rtc-owner",Value:$owner}]}]}'
         ;;
     'eks describe-cluster')
         if [[ "$MOCK_CLUSTER_MISSING" == true ]]; then echo ResourceNotFoundException >&2; exit 1; fi
@@ -60,6 +60,7 @@ case "$1 $2" in
     'elb describe-load-balancers') echo '{"LoadBalancerDescriptions":[]}' ;;
     'elbv2 describe-load-balancers') echo '{"LoadBalancers":[]}' ;;
     'ec2 describe-volumes') echo '{"Volumes":[]}' ;;
+    'ec2 describe-security-groups') echo '{"SecurityGroups":[]}' ;;
     *) exit 99 ;;
 esac
 EOF

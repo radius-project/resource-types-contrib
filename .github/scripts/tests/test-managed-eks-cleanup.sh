@@ -20,7 +20,8 @@ reset_case() {
     : >"$CALL_LOG"
     mkdir -p "$MOCK_STATE"
     rm -f -- "$MOCK_STATE/lb-deleted" "$MOCK_STATE/disk-deleted" "$MOCK_STATE/nodes-deleted" \
-        "$MOCK_STATE/kube-failed" "$MOCK_STATE/pv-listed" "$MOCK_STATE/cluster-deleted"
+        "$MOCK_STATE/kube-failed" "$MOCK_STATE/pv-listed" "$MOCK_STATE/cluster-deleted" \
+        "$MOCK_STATE/sg-deleted" "$MOCK_STATE/ingress-revoked"
 }
 cat >"$tmp/bin/sleep" <<'EOF'
 #!/bin/bash
@@ -67,13 +68,14 @@ owner="$EXPECTED_OWNER"
 case "$1 $2" in
     'sts get-caller-identity') echo 123456789012 ;;
     'cloudformation describe-stacks')
-        jq -n --arg owner "$owner" '{Stacks:[{Tags:[{Key:"rtc-owner",Value:$owner}]}]}' ;;
+        jq -n --arg owner "$owner" '{Stacks:[{StackId:"owned-root-stack",Tags:[{Key:"rtc-owner",Value:$owner}]}]}' ;;
     'eks describe-cluster')
         jq -n --arg owner "$EXPECTED_OWNER" '{cluster:{status:"ACTIVE",tags:{"rtc-owner":$owner},
             resourcesVpcConfig:{vpcId:"vpc-abc123"}}}' ;;
     'eks update-kubeconfig') [[ "$MOCK_CASE" != kubeconfig-failed ]] || exit 1 ;;
     'elb describe-load-balancers')
-        if [[ "$MOCK_CASE" == classic && ! -f "$MOCK_STATE/lb-deleted" ]]; then
+        if [[ "$MOCK_CASE" == classic || "$MOCK_CASE" == api-down ]] &&
+            [[ ! -f "$MOCK_STATE/lb-deleted" ]]; then
             echo '{"LoadBalancerDescriptions":[{"LoadBalancerName":"owned-classic","VPCId":"vpc-abc123"}]}'
         else
             echo '{"LoadBalancerDescriptions":[]}'
@@ -93,6 +95,36 @@ case "$1 $2" in
     'elb delete-load-balancer'|'elbv2 delete-load-balancer')
         [[ "$MOCK_CASE" != lb-delete-failed ]] || exit 1
         [[ "$MOCK_CASE" == lb-still-present ]] || touch "$MOCK_STATE/lb-deleted" ;;
+    'ec2 describe-security-groups')
+        [[ "$MOCK_CASE" != sg-inventory-denied ]] || exit 1
+        ownership=owned
+        [[ "$MOCK_CASE" != foreign-sg ]] || ownership=shared
+        target_stack=owned-root-stack
+        [[ "$MOCK_CASE" != foreign-ingress ]] || target_stack=foreign-stack
+        jq -n --arg ownership "$ownership" --arg stack "$target_stack" \
+            --arg deleted "$(test -f "$MOCK_STATE/sg-deleted" && echo yes || echo no)" \
+            --arg revoked "$(test -f "$MOCK_STATE/ingress-revoked" && echo yes || echo no)" '{
+            SecurityGroups: ([
+                {GroupId:"sg-node",GroupName:"node",VpcId:"vpc-abc123",
+                 Tags:[{Key:"aws:cloudformation:stack-id",Value:$stack}],
+                 IpPermissions: (if $revoked == "yes" then [] else [
+                    {IpProtocol:"tcp",FromPort:30000,ToPort:32767,
+                     IpRanges:[{CidrIp:"10.0.0.0/8"}],
+                     UserIdGroupPairs:[{GroupId:"sg-elb"},{GroupId:"sg-unrelated"}]}] end)},
+                {GroupId:"sg-foreign-vpc",GroupName:"k8s-elb-other",VpcId:"vpc-foreign",
+                 Tags:[{Key:"kubernetes.io/cluster/rtc-eks-123-2",Value:"owned"}]}
+            ] + if $deleted == "yes" then [] else [
+                {GroupId:"sg-elb",GroupName:"k8s-elb-owned",VpcId:"vpc-abc123",
+                 Tags:[{Key:"kubernetes.io/cluster/rtc-eks-123-2",Value:$ownership}]}
+            ] end)}' ;;
+    'ec2 revoke-security-group-ingress')
+        [[ "$MOCK_CASE" != ingress-revoke-failed ]] || exit 1
+        [[ "$*" != *sg-unrelated* && "$*" != *CidrIp* ]] || exit 99
+        touch "$MOCK_STATE/ingress-revoked" ;;
+    'ec2 delete-security-group')
+        [[ "$MOCK_CASE" != sg-delete-failed ]] || exit 1
+        [[ -f "$MOCK_STATE/ingress-revoked" ]] || exit 1
+        [[ "$MOCK_CASE" == sg-still-present ]] || touch "$MOCK_STATE/sg-deleted" ;;
     'ec2 describe-volumes')
         [[ "$MOCK_CASE" != disk-inventory-denied ]] || { echo AccessDenied >&2; exit 1; }
         if [[ -f "$MOCK_STATE/disk-deleted" ]]; then echo '{"Volumes":[]}'; exit 0; fi
@@ -133,6 +165,10 @@ if [[ "$MOCK_CASE" == api-down && " $* " != *" --force "* ]]; then
     echo "Kubernetes API unavailable; refusing normal eksctl deletion" >&2
     exit 1
 fi
+[[ -f "$MOCK_STATE/sg-deleted" ]] || {
+    echo "VPC deletion blocked by orphan ELB security group" >&2
+    exit 1
+}
 touch "$MOCK_STATE/cluster-deleted"
 EOF
 chmod +x "$tmp/bin/"*
@@ -147,6 +183,12 @@ for failure in service-stuck namespace-stuck pv-stuck api-down kubeconfig-failed
     [[ -f "$MOCK_STATE/cluster-deleted" ]] || fail "$failure did not complete eksctl teardown"
     grep -q '^eksctl delete cluster .*--force$' "$CALL_LOG" || fail "$failure omitted checked recovery force mode"
     grep -q '^aws ec2 delete-volume --volume-id vol-abc123' "$CALL_LOG" || fail "$failure omitted owned disk recovery"
+    grep -q '^aws ec2 revoke-security-group-ingress --group-id sg-node ' "$CALL_LOG" ||
+        fail "$failure omitted the node ingress reference"
+    grep -q '^aws ec2 delete-security-group --group-id sg-elb$' "$CALL_LOG" ||
+        fail "$failure omitted the orphan ELB group"
+    ! grep -q 'delete-security-group.*sg-foreign-vpc' "$CALL_LOG" ||
+        fail "$failure deleted a group outside the owned VPC"
     ! grep -q foreign-vpc-lb "$CALL_LOG" || fail "$failure touched another VPC"
     if [[ "$failure" == pv-stuck ]]; then
         [[ "$(grep -c 'kubectl wait --for=delete persistentvolume/late-disk' "$CALL_LOG")" == 3 ]] ||
@@ -159,11 +201,18 @@ MOCK_CASE=transient run_cleanup >"$tmp/output" 2>&1 || { cat "$tmp/output"; fail
 [[ "$(grep -c 'kubectl delete service envoy' "$CALL_LOG")" == 2 ]] || fail "transient Service deletion did not retry"
 for failure in foreign-stack foreign-lb foreign-disk changed-disk foreign-workers \
     disk-still-attached lb-inventory-denied disk-inventory-denied lb-delete-failed lb-still-present \
-    worker-delete-failed worker-wait-failed; do
+    worker-delete-failed worker-wait-failed foreign-sg foreign-ingress \
+    sg-inventory-denied ingress-revoke-failed sg-delete-failed sg-still-present; do
     reset_case
     if MOCK_CASE="$failure" run_cleanup >"$tmp/output" 2>&1; then fail "$failure was accepted"; fi
     ! grep -q '^eksctl delete cluster' "$CALL_LOG" || fail "$failure blindly deleted the cluster"
     ! grep -q '^aws ec2 delete-volume' "$CALL_LOG" || fail "$failure deleted an unsafe disk"
+    if [[ "$failure" == foreign-sg || "$failure" == foreign-ingress ]]; then
+        ! grep -q '^aws ec2 revoke-security-group-ingress' "$CALL_LOG" ||
+            fail "$failure changed an unsafe ingress rule"
+        ! grep -q '^aws ec2 delete-security-group' "$CALL_LOG" ||
+            fail "$failure deleted an unsafe security group"
+    fi
 done
 for success in classic available-disk; do
     reset_case
