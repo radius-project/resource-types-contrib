@@ -17,7 +17,7 @@ Reference implementations (neither is merged; both are reused where they fit):
 | Use Will's earlier ACA and Dapr prototypes. | Use them alongside Dariusz's branch as a starting point for each recipe. Differences to settle are listed in D8 and D9. |
 | An early-access customer can use recipes that are still in development on a feature branch. | Provide [early-access drops](#early-access-drops) so the customer can move off the year-old prototypes as soon as containers and Dapr work. |
 | Docs should follow the new ACI layout. | PR E mirrors the ACI pages: a pack README like `recipe-packs/azure-aci/README.md`, a "How to deploy containers to Azure Container Apps" page under `management/container-platforms/aca/`, a row in the "Choose a container platform" table, and the ACA entry in "Configure AWS and Azure deployments". |
-| Samples for testing ACA: Docker Voting (basic), the Radius Dapr sample, and Picture Analysis (an advanced customer sample). | Voting and Radius Dapr become **live end-to-end tests**: Voting in PR A, Radius Dapr in PR D. Picture Analysis stays a proof of concept with the early-access customer outside the repository (section 5). |
+| Samples for testing ACA: Docker Voting (basic), the Radius Dapr sample, and Picture Analysis (an advanced customer sample). | Voting and Radius Dapr become **live end-to-end tests**: Voting in PR B (it needs a Radius secret for its PostgreSQL password), Radius Dapr in PR D. Picture Analysis stays a proof of concept with the early-access customer outside the repository (section 5). |
 
 ## 1. What changes compared with the branch
 
@@ -58,8 +58,8 @@ The work ships as **6 stacked PRs** (0 and A–E). PR 0 changes only the shared 
 | PR | Content | Live e2e added |
 | --- | --- | --- |
 | **0. Harness + design doc** | This plan as `docs/design/2026-12-azure-aca-recipe-pack.md`. Shared test scripts recognize `azure-aca` recipes. | None (offline only) |
-| **A. Core** | Containers recipe, ACA pack, live e2e workflow, HTTP routes | Containers, routes, **Docker Voting** |
-| **B. Secrets and volumes** | Key Vault secrets and Azure Files volumes, wired into containers | Secret value served, data persists |
+| **A. Core** | Containers recipe, ACA pack, live e2e workflow, HTTP routes | Containers, routes |
+| **B. Secrets and volumes** | Key Vault secrets and Azure Files volumes, wired into containers | Secret value served, data persists, **Docker Voting** |
 | **C. Container extras** | Autoscaling and scale to zero, init containers, private registry images | Wake from zero, init order, private pull |
 | **D. Dapr** | Sidecar, state store, secret store, configuration store, pub/sub | Dapr components, **Radius Dapr sample** |
 | **E. Docs and portability** | Pack README, docs pages in the ACI layout, nightly samples job, Kubernetes vs ACA comparison | Nightly samples, portability |
@@ -74,6 +74,7 @@ From `docs/contributing/` and `recipe-packs/README.md`:
 - Globally unique Azure names use `context.azure.resourceNameHash`.
 - The pack is one `Radius.Core/recipePacks` resource, and `make validate-recipe-packs` passes. In-repo recipes are added to `publish-bicep-recipes.yaml`. `azure-aca` is added to the `recipe_pack` choice in `release-recipe-pack.yaml` **only when we agree to release it** (D6).
 - No ACA-only fields in application definitions. A property the platform can't support is rejected with a clear error, and the README lists it.
+- Radius applies a resource's `recipe.parameters` on top of the pack's parameters. Each recipe rejects an override of any parameter the pack sets, so every new pack parameter must be added to that recipe's protected list (`packParameters`) with an offline test.
 - Offline tests (compile, snapshot of the ARM output for sample inputs, invalid inputs rejected) in `make test-azure-aca`, split per recipe.
 - A live test that checks a healthy revision and a real response, not just that `rad deploy` succeeded.
 - The live test **deletes everything it creates** and proves it (section 4.4). A PR that creates a new kind of Azure resource must show how it is removed, including anything that outlives its resource group (for example soft-deleted Key Vaults).
@@ -215,47 +216,40 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 ---
 
-### PR A: Core — containers, HTTP routes, live e2e, Docker Voting
+### PR A: Core — containers, HTTP routes, live e2e
 
 **Scope:**
 
-- `Compute/containers/recipes/azure-aca/bicep/azure-aca-containers.bicep`: one Container App per Radius container. Supports one or more containers, `image`, `command`, `args`, `env`, one HTTP port as **internal** ingress, fixed `replicas`, `resources.requests`, HTTP and TCP liveness and readiness probes, `hosts` output, headless apps (no ports, no ingress), peer connections (`CONNECTION_<ALIAS>_HOSTS`). Unsupported fields (e.g. `workingDir`, `resources.limits`) are rejected with a clear error.
+- `Compute/containers/recipes/azure-aca/bicep/azure-aca-containers.bicep`: one Container App per Radius container. Supports one or more containers, `image`, `command`, `args`, `env`, one HTTP port as **internal** ingress, fixed `replicas`, `resources.requests`, HTTP and TCP liveness and readiness probes, `hosts` output, headless apps (no ports, no ingress), peer connections (`CONNECTION_<ALIAS>_HOSTS`). Connections to other resource types give plain `CONNECTION_<ALIAS>_<PROPERTY>` variables for non-sensitive properties, as the Kubernetes recipe does; sensitive values (secret connections, producer secret references, `secretName`, redacted properties) are left out until PR B. Unsupported fields (e.g. `workingDir`, `resources.limits`, `platformOptions`) are rejected with a clear error, and so is an app's `recipe.parameters` override of a pack parameter.
 - `Compute/routes/recipes/azure-aca/bicep/azure-aca-routes.bicep`: each route owns one `managedEnvironments/httpRouteConfigs` child. Literal paths only. The recipe looks up and validates the destination container. `allowHttpRoutes` pack parameter, **off by default**; the CI pack turns it on.
 - `recipe-packs/azure-aca/azure-aca.bicep` with the containers and routes entries.
 - Live workflow `test-azure-aca.yaml`, modeled on `test-azure-aci.yaml`: approval-gated on PRs touching ACA paths, nightly, and on release candidates; per-run resource group and ACA environment; always-run cleanup.
 - `make test-aca-e2e`: the same live test runnable from a laptop with the env vars from 4.1.
-- Docker Voting sample as a test app. Native TCP between containers is held back, so vote, result, worker, Redis and PostgreSQL run as co-located containers in one app (as in Dariusz's sample), with a route to the vote and result pages.
 
-**Automated live checks:** app internal; latest revision ready and Healthy; image change gives a new ready revision; route serves `/` and `/b` from different apps; route change doesn't create new app revisions; route delete stops traffic but apps keep running; Voting: vote, see count, change vote, see count change; `rad app delete` removes every Container App and route; the run's resource group is then deleted and confirmed gone (4.4).
+**Automated live checks:** app internal; latest revision ready and Healthy; image change gives a new ready revision; route serves `/` and `/b` from different apps; route change doesn't create new app revisions; route delete stops traffic but apps keep running; `rad app delete` removes every Container App and route; the run's resource group is then deleted and confirmed gone (4.4).
 
 **Manual test** (after 4.1 and 4.2):
 
 *Containers*
 
-1. `rad deploy Compute/containers/test/azure-aca/app.bicep -e default -a ns-ctr`.
+1. `rad deploy Compute/containers/test/azure-aca/app.bicep -e default -p applicationName=ns-ctr`.
 2. `A=$(app web)`; `az containerapp show -g ns-aca-rg -n $A --query "properties.configuration.ingress.{external:external, port:targetPort}"` → `external: false` and the declared port.
 3. `rev $A` → `latest` and `ready` are the same name. `az containerapp revision show -g ns-aca-rg -n $A --revision <name> --query properties.healthState` → `Healthy`.
 4. The headless worker: `az containerapp show -g ns-aca-rg -n $(app worker) --query properties.configuration.ingress` → `null`, and it has 1 running replica (`az containerapp replica list ...`).
-5. Change the `web` image tag in the test app, redeploy, run `rev $A` again → a **new** revision name, ready == latest.
-6. Negative: add `workingDir: '/tmp'` to a container and redeploy → `rad deploy` fails with an error naming `workingDir`; `rev $A` unchanged.
+5. Redeploy with `-p webImage=docker.io/library/nginx:1.28-alpine`, run `rev $A` again → a **new** revision name, ready == latest.
+6. Negative: redeploy with `-p webWorkingDir=/tmp` → `rad deploy` fails with an error naming `workingDir`; `rev $A` unchanged.
 
 *Routes*
 
-1. `rad deploy Compute/routes/test/azure-aca/app.bicep -e default -a ns-rt` (two marker containers `a` and `b`, one route `/`→a, `/b`→b).
-2. `U=$(route_url ns-rt-route)`; `curl -s $U/` → `marker-a`; `curl -s $U/b` → `marker-b`; `curl -s $U/bx` → `marker-a` (literal prefix match, not `b`).
-3. Note `rev $(app a)` and `rev $(app b)`. Change the route so `/c` → b, redeploy. `curl -s $U/c` → `marker-b`; both `rev` outputs are **unchanged**.
-4. Delete only the route: `rad resource delete Radius.Compute/routes ns-rt-route -y`. `curl -s -o /dev/null -w '%{http_code}' $U/` → `404` (or fails to resolve); both apps still show the same ready revision.
+1. `rad deploy Compute/routes/test/azure-aca/app.bicep -e default -p applicationName=ns-rt` (two marker containers `a` and `b`, one route named `route`: `/`→a, `/b`→b).
+2. `U=$(route_url route)`; `curl -s $U/` → `marker-a`; `curl -s $U/b` → `marker-b`; `curl -s $U/bx` → `marker-a` (literal prefix match, not `b`).
+3. Note `rev $(app a)` and `rev $(app b)`. Redeploy with `-p routeToC=true`, which adds `/c` → b. `curl -s $U/c` → `marker-b`; both `rev` outputs are **unchanged**.
+4. Delete only the route: `rad resource delete Radius.Compute/routes route -a ns-rt -y`. `curl -s -o /dev/null -w '%{http_code}' $U/` → `404` (or fails to resolve); both apps still show the same ready revision.
 5. Negative: redeploy the pack with `allowHttpRoutes=false` and deploy the route again → fails with an error saying routes are disabled.
-
-*Docker Voting*
-
- 1. `rad deploy recipe-packs/azure-aca/samples/voting.bicep -e default -a ns-vote`.
- 2. Open `$(route_url ns-vote-route)/` in a browser, vote **Cats**; open `/result` → Cats 1, Dogs 0.
- 3. Vote **Dogs** from the same browser → result changes to Cats 0, Dogs 1 within a few seconds.
 
 *Automated + cleanup*
 
- 1. `make test-aca-e2e` → passes and prints the checks above. Then `rad app delete ns-ctr -y; rad app delete ns-rt -y; rad app delete ns-vote -y`; `az containerapp list -g ns-aca-rg -o table` → empty; `az rest --method get --url "$AZURE_ACA_ENVIRONMENT_ID/httpRouteConfigs?api-version=2024-10-02-preview"` → no routes.
+ 1. `make test-aca-e2e` → passes and prints the checks above. Then `rad app delete ns-ctr -y; rad app delete ns-rt -y`; `az containerapp list -g ns-aca-rg -o table` → empty; `az rest --method get --url "$AZURE_ACA_ENVIRONMENT_ID/httpRouteConfigs?api-version=2025-07-01"` → no routes.
 
 ---
 
@@ -265,16 +259,17 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 - `Security/secrets/recipes/azure-aca/bicep/azure-aca-secrets.bicep`: one Key Vault per secret, a reader identity, versionless secret URLs. Removing or renaming keys in place is rejected.
 - `Compute/persistentVolumes/recipes/azure-aca/bicep/azure-aca-persistentvolumes.bicep`: storage account, SMB share, environment storage binding.
-- Containers recipe: `secretKeyRef` and secret connections become ACA Key Vault references; `volumeMounts` mount the shares.
+- Containers recipe: `secretKeyRef` and secret connections become ACA Key Vault references; producer secret references and `secretName` connections, which PR A leaves out, become `configuration.secrets` entries with `secretRef` env vars; `volumeMounts` mount the shares.
+- Docker Voting sample as a test app, with its PostgreSQL password in a Radius secret (as in Dariusz's sample). Native TCP between containers is held back, so vote, result, worker, Redis and PostgreSQL run as co-located containers in one app, with a route to the vote and result pages.
 - Both added to the pack.
 
-**Automated live checks:** secret value served through the route; adding a key in place works; renaming a key is rejected; marker file persists across a new revision; delete removes vault, storage and binding. Nightly only: rotation is picked up (poll up to 40 min).
+**Automated live checks:** secret value served through the route; adding a key in place works; renaming a key is rejected; marker file persists across a new revision; Voting: vote, see count, change vote, see count change; delete removes vault, storage and binding. Nightly only: rotation is picked up (poll up to 40 min).
 
 **Manual test** (after 4.1 and 4.2):
 
 *Secrets*
 
-1. `rad deploy Security/secrets/test/azure-aca/app.bicep -e default -a ns-sec` (secret `creds` with keys `username`, `password`; a container that serves `password` at `/secret`; a route).
+1. `rad deploy Security/secrets/test/azure-aca/app.bicep -e default -p applicationName=ns-sec` (secret `creds` with keys `username`, `password`; a container that serves `password` at `/secret`; a route).
 2. `U=$(route_url ns-sec-route)`; `curl -s $U/secret` → the `password` value from the Bicep file.
 3. `az containerapp show -g ns-aca-rg -n $(app server) --query "properties.configuration.secrets"` → each entry has a `keyVaultUrl` **without** a version segment and an `identity` that's a user-assigned identity, not the system identity.
 4. Add a third key `token` and redeploy → succeeds; `az keyvault secret list --vault-name <vault> -o table` shows three secrets.
@@ -283,15 +278,21 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 *Volumes*
 
-1. `rad deploy Compute/persistentVolumes/test/azure-aca/app.bicep -e default -a ns-vol` (a 1 GiB volume; container writes a random marker to `/data/marker` on first start and serves it at `/marker`; a route).
+1. `rad deploy Compute/persistentVolumes/test/azure-aca/app.bicep -e default -p applicationName=ns-vol` (a 1 GiB volume; container writes a random marker to `/data/marker` on first start and serves it at `/marker`; a route).
 2. `M1=$(curl -s $(route_url ns-vol-route)/marker)` → a non-empty marker.
 3. `az containerapp env storage list -n ns-aca-env -g ns-aca-rg -o table` → one binding, `accessMode` `ReadWrite`.
 4. Change the image tag and redeploy → `rev` shows a new revision; `curl .../marker` → still `$M1`.
 5. Negative: mount the volume at `/` → `rad deploy` fails naming the mount path.
 
+*Docker Voting*
+
+ 1. `rad deploy Compute/containers/test/azure-aca/voting.bicep -e default -p applicationName=ns-vote`. The file declares a `Radius.Security/secrets` resource for the PostgreSQL password, which the containers read through secret references. (Not under `recipe-packs/`: `make validate-recipe-packs` requires every Bicep file there to declare only Recipe Packs.)
+ 2. Open `$(route_url voting-route)/` in a browser, vote **Cats**; open `/results` → Cats 1, Dogs 0.
+ 3. Vote **Dogs** from the same browser → result changes to Cats 0, Dogs 1 within a few seconds.
+
 *Automated + cleanup*
 
- 1. `make test-aca-e2e` passes. `rad app delete ns-sec -y; rad app delete ns-vol -y`. `az resource list -g ns-aca-rg -o table` → no Key Vaults, storage accounts or identities left from these apps (vaults show only under `az keyvault list-deleted`, soft-deleted); `az containerapp env storage list ...` → empty.
+ 1. `make test-aca-e2e` passes. `rad app delete ns-sec -y; rad app delete ns-vol -y; rad app delete ns-vote -y`. `az resource list -g ns-aca-rg -o table` → no Key Vaults, storage accounts or identities left from these apps (vaults show only under `az keyvault list-deleted`, soft-deleted); `az containerapp env storage list ...` → empty.
 
 ---
 
@@ -311,7 +312,7 @@ If the PR gets large, put private images in a separate PR.
 
 *Scale to zero*
 
-1. `rad deploy Compute/containers/test/azure-aca/scale.bicep -e default -a ns-scale` (`replicas: 0`, HTTP concurrency rule, a route).
+1. `rad deploy Compute/containers/test/azure-aca/scale.bicep -e default -p applicationName=ns-scale` (`replicas: 0`, HTTP concurrency rule, a route).
 2. `az containerapp show -g ns-aca-rg -n $(app web) --query "properties.template.scale"` → `minReplicas: 0`, an `http` rule with the concurrency you set.
 3. Wait ~5 minutes with no traffic: `az containerapp replica list -g ns-aca-rg -n $(app web) --revision <ready>` → empty.
 4. `time curl -s $(route_url ns-scale-route)/` → `200` with a slow first response (seconds); replica list now shows 1.
@@ -322,7 +323,7 @@ If the PR gets large, put private images in a separate PR.
 
 *Init containers*
 
-1. `rad deploy Compute/containers/test/azure-aca/init.bicep -e default -a ns-init` (init containers `init-02`, `init-01` declared in that order, each appending its name to a shared file; main container serves it).
+1. `rad deploy Compute/containers/test/azure-aca/init.bicep -e default -p applicationName=ns-init` (init containers `init-02`, `init-01` declared in that order, each appending its name to a shared file; main container serves it).
 2. `curl -s $(route_url ns-init-route)/order` → `init-01,init-02` (key order, not declaration order).
 3. Negative: give an init container a `ports` entry → deploy fails naming the init container.
 
@@ -374,7 +375,7 @@ Then redeploy the pack with the Dapr parameters pointing at these resources.
 
 *Sidecar and state store (Radius Dapr sample)*
 
-1. `rad deploy recipe-packs/azure-aca/samples/radius-dapr.bicep -e default -a ns-dapr`.
+1. `rad deploy Compute/containers/test/azure-aca/radius-dapr.bicep -e default -p applicationName=ns-dapr`. (Not under `recipe-packs/`, for the same reason as the Voting sample in PR B.)
 2. `az containerapp show -g ns-aca-rg -n $(app backend) --query properties.configuration.dapr` → `enabled: true`, the expected `appId` and `appPort`.
 3. `az containerapp env dapr-component list -n ns-aca-env -g ns-aca-rg -o table` → one `state.redis` component, `scopes` contains only the backend's app ID.
 4. Open `$(route_url ns-dapr-route)/`, submit an order (e.g. item `ns-test-1`, price 42); the page shows it.
@@ -439,4 +440,5 @@ Then redeploy the pack with the Dapr parameters pointing at these resources.
 - **Leftover resources.** A cancelled run or lost runner can skip cleanup. The fallback job, the nightly sweep and vault purging (4.4) cover this. The run fails if its group still exists at the end.
 - **Quota and cost.** Each run uses one ACA environment, plus vaults and storage accounts. Use the ACI-style capacity slots if runs collide. Azure Managed Redis is the main cost; share it (D5).
 - **Early-access customer migration.** The customer is on Will's year-old prototypes. Settle D8 and D9 early and ship migration notes with the first drop.
+- **`platformOptions`.** The containers recipe rejects `platformOptions`, and no PR in this stack adds support for it. An `allowPlatformOptions` pack parameter is an open question, not a planned PR, until we know which ACA settings users need.
 - **Redis certificate validation.** Microsoft still needs to confirm both Dapr Redis components validate the server certificate (open finding F02). Blocks PR D from GA, not from merging.
