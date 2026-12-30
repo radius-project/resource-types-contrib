@@ -327,6 +327,18 @@ jobs:
       - name: Test PostgreSQL settings
         run: make test-postgresql-settings
 
+      - name: Set up Terraform for Dapr input tests
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.16.6"
+          terraform_wrapper: false
+
+      - name: Install Dapr schema test dependencies
+        run: python -m pip install -r .github/scripts/tests/dapr-schema-requirements.txt
+
+      - name: Test Dapr schemas and Recipe inputs
+        run: make test-dapr-schema test-dapr-inputs
+
       - name: Test Kafka startup settings
         run: node --test .github/scripts/tests/test-kafka-kubernetes.js
 
