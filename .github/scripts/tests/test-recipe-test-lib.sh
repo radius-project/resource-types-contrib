@@ -137,6 +137,13 @@ cat >"$MOCK_BIN/az" <<'EOF'
 #!/bin/bash
 echo "az $*" >>"$CALL_LOG"
 case "$1 $2" in
+    "containerapp env")
+        if [[ "$3" == show ]]; then
+            jq -n --arg id "$MOCK_ACA_ENVIRONMENT_ID" \
+                --arg state "${MOCK_ACA_ENVIRONMENT_STATE:-Succeeded}" \
+                '{id: $id, properties: {provisioningState: $state}}'
+        fi
+        ;;
     "group show")
         printf '%s\n' "${AZ_GROUP_LOCATION:-centralus}"
         exit "${AZ_GROUP_SHOW_EXIT_CODE:-0}"
@@ -866,7 +873,7 @@ while IFS= read -r template; do
         END { if (found != 1) exit 1 }
     ' "$template" || fail "$template must use applicationName for its application"
 done < <(find "$REPO_ROOT/AI" "$REPO_ROOT/Compute" "$REPO_ROOT/Dapr" "$REPO_ROOT/Data" "$REPO_ROOT/Messaging" \
-    "$REPO_ROOT/Security" "$REPO_ROOT/Storage" -path '*/test/app.bicep' -type f)
+    "$REPO_ROOT/Security" "$REPO_ROOT/Storage" \( -path '*/test/app.bicep' -o -path '*/test/azure-aca/app.bicep' \) -type f)
 
 # The existing per-recipe caller must preserve failure and cleanup behavior.
 mkdir -p "$TEST_ROOT/Data/widgets/recipes/kubernetes/bicep" "$TEST_ROOT/Data/widgets/test"
@@ -877,7 +884,7 @@ run_recipe() {
         cd "$TEST_ROOT"
         # shellcheck disable=SC2031 # This fixture creates a new subshell with the mock PATH.
         PATH="$MOCK_BIN:$PATH" CALL_LOG="$CALL_LOG" \
-            bash "$REPO_ROOT/.github/scripts/test-recipe.sh" Data/widgets/recipes/kubernetes/bicep
+            bash "$REPO_ROOT/.github/scripts/test-recipe.sh" "Data/widgets/recipes/${1:-kubernetes}/bicep"
     )
 }
 run_recipe >/dev/null || fail "existing per-recipe success path failed"
@@ -888,6 +895,58 @@ fi
 grep -q '^rad app delete' "$CALL_LOG" || fail "per-recipe failure must still delete the test app"
 if grep -q '^rad recipe ' "$CALL_LOG"; then
     fail "per-recipe failure must not call the removed 'rad recipe' command"
+fi
+
+mkdir -p "$TEST_ROOT/Data/widgets/recipes/azure-aca/bicep" "$TEST_ROOT/Data/widgets/test/azure-aca"
+touch "$TEST_ROOT/Data/widgets/recipes/azure-aca/bicep/main.bicep"
+cp "$TEST_APP_BICEP" "$TEST_ROOT/Data/widgets/test/azure-aca/app.bicep"
+: >"$CALL_LOG"
+run_recipe azure-aca >/dev/null || fail "ACA per-recipe success path failed"
+grep -q '^rad deploy Data/widgets/test/azure-aca/app.bicep ' "$CALL_LOG" ||
+    fail "ACA per-recipe tests must use the platform-specific app"
+rm "$TEST_ROOT/Data/widgets/test/azure-aca/app.bicep"
+: >"$CALL_LOG"
+run_recipe azure-aca >/dev/null || fail "ACA per-recipe fallback failed"
+grep -q '^rad deploy Data/widgets/test/app.bicep ' "$CALL_LOG" ||
+    fail "ACA per-recipe tests must fall back to the shared app"
+
+run_entry() {
+    (
+        cd "$TEST_ROOT"
+        # shellcheck disable=SC2031 # This fixture sets PATH in its own subshell.
+        PATH="$MOCK_BIN:$PATH" CALL_LOG="$CALL_LOG" RTC_TEST_PLATFORM="$1" \
+            bash "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" Data/widgets myws myenv
+    )
+}
+cp "$TEST_APP_BICEP" "$TEST_ROOT/Data/widgets/test/azure-aca/app.bicep"
+for platform in azure-aca azure; do
+    : >"$CALL_LOG"
+    run_entry "$platform" >/dev/null || fail "$platform Recipe Pack entry success path failed"
+    expected=Data/widgets/test/app.bicep
+    [[ "$platform" != azure-aca ]] || expected=Data/widgets/test/azure-aca/app.bicep
+    grep -q "^rad deploy $expected " "$CALL_LOG" ||
+        fail "$platform Recipe Pack entries must deploy $expected"
+done
+rm "$TEST_ROOT/Data/widgets/test/azure-aca/app.bicep"
+
+run_aca_environment() (
+    # shellcheck disable=SC2031 # This fixture sets PATH in its own subshell.
+    PATH="$MOCK_BIN:$PATH" CALL_LOG="$CALL_LOG" AZURE_SUBSCRIPTION_ID=sub \
+        AZURE_RESOURCE_GROUP=test-rg AZURE_LOCATION=westus2 \
+        MOCK_ACA_ENVIRONMENT_ID="$aca_environment_id" \
+        bash "$REPO_ROOT/.github/scripts/aca-environment.sh" "$@"
+)
+aca_environment_id='/subscriptions/sub/resourceGroups/test-rg/providers/Microsoft.App/managedEnvironments/aca-test-env'
+: >"$CALL_LOG"
+assert_eq "$aca_environment_id" "$(run_aca_environment create)" "ACA environment ID"
+run_aca_environment delete
+aca_environment_scope='--name aca-test-env --resource-group test-rg --subscription sub'
+grep -Fxq "az containerapp env create $aca_environment_scope --location westus2 --enable-workload-profiles true --logs-destination none --output none" "$CALL_LOG" ||
+    fail "ACA must create a Consumption environment inside the run's resource group"
+grep -Fxq "az containerapp env delete $aca_environment_scope --yes --output none" "$CALL_LOG" ||
+    fail "ACA cleanup must use the same resource group and subscription"
+if MOCK_ACA_ENVIRONMENT_STATE=Failed run_aca_environment create >/dev/null; then
+    fail "ACA create must not return an ID for a failed environment"
 fi
 
 POSTGRES_CAPACITY_ERROR='Error: {"code":"DeploymentFailed","details":[{"code":"ResourceDeploymentFailure","target":"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg","message":"{\"code\":\"SkuNotAvailable\",\"message\":\"capacity unavailable\"}"}]}'

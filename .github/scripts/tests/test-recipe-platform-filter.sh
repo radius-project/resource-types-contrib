@@ -25,7 +25,7 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 FIXTURE_ROOT="$TEST_ROOT/repo with spaces [fixture]"
 TYPE_DIR="$FIXTURE_ROOT/Data/testResources"
 EMPTY_TYPE_DIR="$FIXTURE_ROOT/Data/emptyResources"
-PLATFORMS=(azure azure-aks AZURE-ACI aws aws-rds Kubernetes notazure gazure)
+PLATFORMS=(azure azure-aks AZURE-ACI azure-aca aws aws-rds Kubernetes notazure gazure)
 mkdir -p "$TYPE_DIR" "$EMPTY_TYPE_DIR" "$FIXTURE_ROOT/.github/scripts" "$TEST_ROOT/bin"
 printf 'namespace: Radius.Data\ntypes:\n' >"$TYPE_DIR/testResources.yaml"
 printf 'namespace: Radius.Data\ntypes:\n' >"$EMPTY_TYPE_DIR/emptyResources.yaml"
@@ -133,6 +133,10 @@ check_filter "AZURE" azure azure-aks AZURE-ACI
 check_filter "Az" azure azure-aks AZURE-ACI
 check_filter "azure-aks" azure-aks
 check_filter "azure-aci" AZURE-ACI
+check_filter "AZURE-ACA" azure-aca
+RTC_ACA_TEST_SCOPE=only check_selection "ACA scope only" azure-aca
+RTC_ACA_TEST_SCOPE=exclude check_selection "ACA scope exclude" \
+    azure azure-aks AZURE-ACI aws aws-rds Kubernetes notazure gazure
 check_filter "aws" aws aws-rds
 check_filter "KUBERNETES" Kubernetes
 check_filter " AZURE , aws , " azure azure-aks AZURE-ACI aws aws-rds
@@ -141,6 +145,41 @@ check_filter "azure,AZURE" azure azure-aks AZURE-ACI
 check_filter "unknown"
 check_filter "azure*"
 check_filter "azure aws"
+
+RECIPE_PLATFORM_FILTER=azure-aca \
+    bash "$REPO_ROOT/.github/scripts/generate-recipe-pack.sh" "$FIXTURE_ROOT" acatest "$TEST_ROOT/aca.bicep" >/dev/null
+grep -Fxq 'param acaEnvironmentId string' "$TEST_ROOT/aca.bicep"
+grep -Fxq '          acaEnvironmentId: acaEnvironmentId' "$TEST_ROOT/aca.bicep"
+grep -Fq '/azure-aca/bicep/' "$TEST_ROOT/aca.bicep"
+
+# deploy-recipe-pack.sh forwards only the ACA environment ID; other required
+# parameters must never receive CI fixture values.
+DEPLOY_ROOT="$TEST_ROOT/deploy"
+mkdir -p "$DEPLOY_ROOT"
+cat >"$TEST_ROOT/bin/rad" <<'EOF'
+#!/bin/bash
+printf 'rad %s\n' "$*" >>"$CALL_LOG"
+EOF
+chmod +x "$TEST_ROOT/bin/rad"
+printf 'param eksClusterName string\nparam subnetIds string\n' >"$DEPLOY_ROOT/other.bicep"
+deploy_pack() {
+    (cd "$DEPLOY_ROOT" && bash "$REPO_ROOT/.github/scripts/deploy-recipe-pack.sh" "$@") >/dev/null
+}
+aca_id=/subscriptions/sub/resourceGroups/test-rg/providers/Microsoft.App/managedEnvironments/aca-test-env
+: >"$CALL_LOG"
+AZURE_ACA_ENVIRONMENT_ID="$aca_id" deploy_pack "$TEST_ROOT/aca.bicep"
+grep -Fq -- "--parameters acaEnvironmentId=$aca_id" "$CALL_LOG" ||
+    { echo "FAIL: ACA pack deployment must pass the run's environment ID" >&2; exit 1; }
+if AZURE_ACA_ENVIRONMENT_ID='' deploy_pack "$TEST_ROOT/aca.bicep" 2>/dev/null; then
+    echo "FAIL: ACA pack deployment must require AZURE_ACA_ENVIRONMENT_ID" >&2
+    exit 1
+fi
+: >"$CALL_LOG"
+deploy_pack "$DEPLOY_ROOT/other.bicep"
+if ! grep -q '^rad deploy ' "$CALL_LOG" || grep -q -- '--parameters' "$CALL_LOG"; then
+    echo "FAIL: non-ACA packs must not receive CI fixture parameter values" >&2
+    exit 1
+fi
 
 CONTAINER_DIR="$FIXTURE_ROOT/Compute/containers"
 SECRET_DIR="$FIXTURE_ROOT/Security/secrets"

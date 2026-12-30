@@ -42,6 +42,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/lib-recipe-platform-filter.sh
 source "$SCRIPT_DIR/lib-recipe-platform-filter.sh"
 rtc_parse_recipe_platform_filter
+rtc_validate_aca_test_scope
 
 should_include_platform() {
     local recipe_path="$1"
@@ -52,7 +53,7 @@ should_include_platform() {
     # Get the first path segment (the platform)
     local platform="${rel%%/*}"
 
-    rtc_matches_recipe_platform "$platform"
+    rtc_matches_recipe_platform "$platform" && rtc_matches_aca_test_scope "$platform"
 }
 
 # Iterate over all resource type folders

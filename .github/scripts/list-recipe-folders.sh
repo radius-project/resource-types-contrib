@@ -38,6 +38,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib-recipe-platform-filter.sh"
 ACI_TEST_SCOPE="${RTC_ACI_TEST_SCOPE:-all}"
 rtc_validate_openai_test_scope
+rtc_validate_aca_test_scope
 
 case "$ACI_TEST_SCOPE" in
     all | only | exclude) ;;
@@ -93,7 +94,7 @@ add_recipe_dir() {
     if [[ "$dir" =~ /recipes/([^/]+)/ ]]; then
         platform="${BASH_REMATCH[1]}"
     fi
-    if ! rtc_matches_recipe_platform "$platform"; then
+    if ! rtc_matches_recipe_platform "$platform" || ! rtc_matches_aca_test_scope "$platform"; then
         return
     fi
 

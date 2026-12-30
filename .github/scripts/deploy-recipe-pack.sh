@@ -28,6 +28,8 @@ set -euo pipefail
 BICEP_FILE="${1:-}"
 RESOURCE_GROUP="${2:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=.github/scripts/lib-recipe-packs.sh
+source "$SCRIPT_DIR/lib-recipe-packs.sh"
 
 echo "Creating bicepconfig.json with published extensions..."
 # Ensure bicepconfig.json has the base extensions and all published resource-type extensions.
@@ -50,6 +52,12 @@ echo "==> Recipe Pack Bicep file content:"
 cat "$BICEP_FILE"
 
 DEPLOY_ARGS=("deploy" "$BICEP_FILE")
+# Generated ACA packs require the run's environment ID. Other required
+# parameters are left to the caller; CI fixture values must not leak here.
+if rtc_recipe_pack_required_params "$BICEP_FILE" | grep -Fxq acaEnvironmentId; then
+    aca_environment_id="$(rtc_recipe_pack_param_value acaEnvironmentId)"
+    DEPLOY_ARGS+=(--parameters "acaEnvironmentId=${aca_environment_id}")
+fi
 
 if [[ -n "$RESOURCE_GROUP" ]]; then
     DEPLOY_ARGS+=("--group" "$RESOURCE_GROUP")

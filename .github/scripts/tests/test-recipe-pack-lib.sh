@@ -16,10 +16,10 @@
 # limitations under the License.
 # ------------------------------------------------------------
 
-# Unit tests for lib-recipe-packs.sh. Builds a small fixture repo with two
-# packs (one "kubernetes"-style pack with only repo-owned entries, one
-# "azure-aks"-style pack with a mix of repo-owned and direct-module entries)
-# and asserts the discovery helpers return exactly what the fixture implies,
+# Unit tests for lib-recipe-packs.sh. Builds a small fixture repo with a
+# "kubernetes"-style pack with only repo-owned entries and an "azure-aks"-style
+# pack with a mix of repo-owned and direct-module entries (later cases add an
+# "azure-aca" pack to check platform-group isolation) and asserts the discovery helpers return exactly what the fixture implies,
 # with no dependency on the real repo content.
 
 set -euo pipefail
@@ -254,6 +254,29 @@ actual="$(run_in_fixture rtc_list_direct_module_types kubernetes | tr '\n' ',')"
 assert_eq "" "$actual" "direct-module gaps for kubernetes"
 actual="$(run_in_fixture rtc_list_direct_module_types azure-aks | tr '\n' ',')"
 assert_eq "Data/gadgets," "$actual" "direct-module gaps for azure-aks"
+
+mkdir -p "$FIXTURE_ROOT/recipe-packs/azure-aca"
+touch "$FIXTURE_ROOT/recipe-packs/azure-aca/azure-aca.bicep"
+assert_eq "azure-aca" "$(run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \
+    "ACA pack must have its own platform group"
+assert_eq "azure-aks" "$(run_in_fixture rtc_recipe_packs_for_platform_group azure)" \
+    "the Azure platform group must not include ACA"
+assert_eq "azure-aca" "$(RTC_ACA_TEST_SCOPE=only run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \
+    "ACA-only scope keeps the ACA pack"
+for group in azure kubernetes; do
+    assert_eq "" "$(RTC_ACA_TEST_SCOPE=only run_in_fixture rtc_recipe_packs_for_platform_group "$group")" \
+        "ACA-only scope must drop $group packs"
+done
+assert_eq "" "$(RTC_ACA_TEST_SCOPE=exclude run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \
+    "ACA-exclude scope drops the ACA pack"
+assert_eq "" "$(RTC_ACI_TEST_SCOPE=only run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \
+    "ACI-only scope must not include ACA"
+aca_id='/subscriptions/test/resourceGroups/test-rg/providers/Microsoft.App/managedEnvironments/aca-test-env'
+assert_eq "$aca_id" "$(AZURE_ACA_ENVIRONMENT_ID="$aca_id" run_in_fixture rtc_recipe_pack_param_value acaEnvironmentId)" \
+    "ACA parameter must use the provisioned environment ID"
+if AZURE_ACA_ENVIRONMENT_ID='' run_in_fixture rtc_recipe_pack_param_value acaEnvironmentId; then
+    fail "ACA parameter must reject a missing environment ID"
+fi
 
 mkdir -p "$FIXTURE_ROOT/recipe-packs/aaa-unmapped"
 touch "$FIXTURE_ROOT/recipe-packs/aaa-unmapped/main.bicep"

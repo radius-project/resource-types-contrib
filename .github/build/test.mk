@@ -33,6 +33,10 @@ build-kubernetes-recipes: ## Build Kubernetes recipes only
 build-azure-recipes: ## Build Azure recipes only
 	@RECIPE_PLATFORM_FILTER=azure ./.github/scripts/build-all.sh "$(RESOURCE_TYPE_ROOT)"
 
+.PHONY: build-azure-aca-recipes
+build-azure-aca-recipes: ## Build Azure Container Apps recipes only
+	@RECIPE_PLATFORM_FILTER=azure-aca ./.github/scripts/build-all.sh "$(RESOURCE_TYPE_ROOT)"
+
 .PHONY: build-resource-type
 build-resource-type: ## Validate a resource type by running the 'rad resource-type create' and 'bicep publish-extension' commands (requires TYPE_FOLDER parameter)
 ifndef TYPE_FOLDER

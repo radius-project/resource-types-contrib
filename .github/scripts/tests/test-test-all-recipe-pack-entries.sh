@@ -419,7 +419,7 @@ fi
 
 # Exercise the real dispatcher without cluster access or a copied Recipe helper.
 mkdir -p "$TEST_ROOT/entry-scripts"
-cp "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" "$TEST_ROOT/entry-scripts/"
+cp "$REPO_ROOT/.github/scripts/"{test-recipe-pack-entry.sh,lib-recipe-platform-filter.sh} "$TEST_ROOT/entry-scripts/"
 cat >"$TEST_ROOT/entry-scripts/lib-recipe-test.sh" <<'EOF'
 rtc_ensure_workspace_context() { :; }
 rtc_resolve_environment_path() { printf '/environment\tisolated\n'; }
@@ -821,5 +821,22 @@ if output=$(run_driver azure azure-ws azure-env 2>&1); then
 fi
 grep -q "Recipe Pack 'azure-aci' has no entries with test applications" <<<"$output" ||
     fail "expected the empty azure-aci pack rule to cause the failure"
+
+# ACA entries may provide only test/azure-aca/app.bicep; the driver must accept it.
+mkdir -p "$FIXTURE_ROOT/recipe-packs/azure-aca" "$FIXTURE_ROOT/Compute/containers/test/azure-aca"
+sed -e "s/azure-aci/azure-aca/g" "$FIXTURE_ROOT/recipe-packs/azure-aci/azure-aci.bicep" \
+    >"$FIXTURE_ROOT/recipe-packs/azure-aca/azure-aca.bicep"
+echo "param applicationName string" >"$FIXTURE_ROOT/Compute/containers/test/azure-aca/app.bicep"
+: >"$CALL_LOG"
+run_driver azure-aca aca-ws aca-env >/dev/null || fail "an ACA-only test app must satisfy the ACA pack driver"
+grep -Fxq "test-recipe-pack-entry.sh Compute/containers aca-ws aca-env" "$CALL_LOG" ||
+    fail "the ACA pack driver must run its containers entry"
+rm "$FIXTURE_ROOT/Compute/containers/test/azure-aca/app.bicep"
+if output=$(run_driver azure-aca aca-ws aca-env 2>&1); then
+    fail "an ACA entry without any test app must fail"
+fi
+grep -q "Compute/containers from pack 'azure-aca' has no test/app.bicep" <<<"$output" ||
+    fail "the missing ACA test app must be reported"
+rm -r "$FIXTURE_ROOT/recipe-packs/azure-aca"
 
 echo "Test all Recipe Pack entries tests passed"

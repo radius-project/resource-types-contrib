@@ -70,6 +70,8 @@ RTC_LIB_RECIPE_PACKS_SOURCED=1
 RTC_LIB_RECIPE_PACKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/lib-namespaces.sh
 source "$RTC_LIB_RECIPE_PACKS_DIR/lib-namespaces.sh"
+# shellcheck source=.github/scripts/lib-recipe-platform-filter.sh
+source "$RTC_LIB_RECIPE_PACKS_DIR/lib-recipe-platform-filter.sh"
 
 # Map a recipe pack id (a directory name under recipe-packs/) to the platform
 # group it targets. A platform group is what a CI job actually brings up
@@ -87,6 +89,9 @@ rtc_recipe_pack_platform_group() {
             ;;
         azure-aks | azure-aci)
             echo "azure"
+            ;;
+        azure-aca)
+            echo "azure-aca"
             ;;
         aws-eks)
             echo "aws"
@@ -131,6 +136,7 @@ rtc_list_platform_groups() {
 # line, sorted.
 rtc_recipe_packs_for_platform_group() {
     local target="$1" pack group packs groups
+    rtc_validate_aca_test_scope || return 1
     case "${RTC_ACI_TEST_SCOPE:-all}" in
         all | only | exclude) ;;
         *) echo "Error: RTC_ACI_TEST_SCOPE must be all, only, or exclude." >&2; return 1 ;;
@@ -149,6 +155,7 @@ rtc_recipe_packs_for_platform_group() {
         if ! group="$(rtc_recipe_pack_platform_group "$pack")"; then
             return 1
         fi
+        rtc_matches_aca_test_scope "$group" || continue
         [[ "$group" == "$target" ]] && echo "$pack"
     done <<<"$packs"
     return 0
@@ -285,6 +292,13 @@ rtc_recipe_pack_param_value() {
             ;;
         containerImagesRegistry)
             echo "localhost:5000"
+            ;;
+        acaEnvironmentId)
+            if [[ -z "${AZURE_ACA_ENVIRONMENT_ID:-}" ]]; then
+                echo "Error: AZURE_ACA_ENVIRONMENT_ID is required for the ACA Recipe Pack." >&2
+                return 1
+            fi
+            printf '%s\n' "$AZURE_ACA_ENVIRONMENT_ID"
             ;;
         eksClusterName)
             echo "validation-cluster"

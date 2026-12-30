@@ -922,7 +922,7 @@ with tempfile.TemporaryDirectory(prefix="rtc-approved-head-") as directory:
     tools = checkout / ".openai-workflow/.github/scripts"
     shutil.copytree(pathlib.Path(sys.argv[1]) / ".github/scripts", tools)
     head_scripts = checkout / ".github/scripts"
-    for name in ("lib-recipe-packs.sh", "lib-namespaces.sh"):
+    for name in ("lib-recipe-packs.sh", "lib-namespaces.sh", "lib-recipe-platform-filter.sh"):
         shutil.copy2(tools / name, head_scripts / name)
     library = head_scripts / "lib-recipe-packs.sh"
     library.write_text(library.read_text().replace(

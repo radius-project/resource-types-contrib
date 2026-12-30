@@ -34,6 +34,8 @@ KUBERNETES_NAMESPACE=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=.github/scripts/lib-recipe-test.sh
 source "$SCRIPT_DIR/lib-recipe-test.sh"
+# shellcheck source=.github/scripts/lib-recipe-platform-filter.sh
+source "$SCRIPT_DIR/lib-recipe-platform-filter.sh"
 
 if [[ -z "$RECIPE_PATH" ]]; then
     echo "Error: Recipe path is required"
@@ -93,7 +95,7 @@ WORKSPACE_NAME="$KUBERNETES_WORKSPACE_NAME"
 ENVIRONMENT_NAME="$KUBERNETES_ENVIRONMENT_NAME"
 
 case "$PLATFORM" in
-    azure)
+    azure | azure-aca)
         WORKSPACE_NAME="$AZURE_WORKSPACE_NAME"
         ENVIRONMENT_NAME="$AZURE_ENVIRONMENT_NAME"
         ;;
@@ -153,7 +155,7 @@ if [[ "$RESOURCE_TYPE" == "Radius.Data/postgreSqlDatabases" && "$PLATFORM" == ku
 fi
 
 # Check if test file exists
-TEST_FILE="$RESOURCE_TYPE_PATH/test/app.bicep"
+TEST_FILE="$(rtc_recipe_test_app "$RESOURCE_TYPE_PATH" "$PLATFORM")"
 if [[ ! -f "$TEST_FILE" ]]; then
     echo "==> No test file found at $TEST_FILE, skipping deployment test"
     exit 0
