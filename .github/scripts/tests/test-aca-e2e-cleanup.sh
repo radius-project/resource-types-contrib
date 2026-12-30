@@ -46,13 +46,13 @@ grep -q 'group delete --name rrttest-1-1-aca' "$AZ_LOG" || fail "--cleanup did n
 [[ ! -s "$AZ_STATE" ]] || fail "the run's group still exists"
 
 # --cleanup refuses a group tagged by another run, and fails.
-printf 'ns-shared someone-else\n' >"$AZ_STATE"
+printf 'shared-rg someone-else\n' >"$AZ_STATE"
 : >"$AZ_LOG"
-if AZURE_RESOURCE_GROUP=ns-shared RTC_ACA_RUN_OWNER=run-1 \
+if AZURE_RESOURCE_GROUP=shared-rg RTC_ACA_RUN_OWNER=run-1 \
     bash "$REPO_ROOT/.github/scripts/test-aca-e2e.sh" --cleanup 2>"$tmp/err"; then
     fail "--cleanup must fail for a group it does not own"
 fi
-grep -q 'refusing to delete ns-shared' "$tmp/err" || fail "missing refusal message"
+grep -q 'refusing to delete shared-rg' "$tmp/err" || fail "missing refusal message"
 ! grep -q 'group delete' "$AZ_LOG" || fail "--cleanup deleted a group it does not own"
 
 # --cleanup succeeds when the group is already gone.

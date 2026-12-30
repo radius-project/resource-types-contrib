@@ -85,7 +85,7 @@ test('rejects routes Azure Container Apps cannot serve, and routes when disabled
   ]) {
     assert.throws(() => deploy(dir, properties), reason, JSON.stringify(properties));
   }
-  assert.throws(() => deploy(dir, valid, { environment: acaEnvironmentId.replace('/ns-aca-rg/', '/another-rg/') }),
+  assert.throws(() => deploy(dir, valid, { environment: acaEnvironmentId.replace('/test-rg/', '/another-rg/') }),
     /managed environment in the Azure provider resource group/);
 });
 

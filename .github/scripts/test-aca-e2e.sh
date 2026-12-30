@@ -29,7 +29,7 @@
 # Required: AZURE_SUBSCRIPTION_ID, AZURE_TENANT_ID, AZURE_CLIENT_ID,
 #           AZURE_LOCATION, and either AZURE_CLIENT_SECRET (laptop, service
 #           principal) or TEST_AZURE_OIDC_JSON (CI, workload identity).
-# Optional: AZURE_RESOURCE_GROUP (must not exist; default ns-aca-<random>),
+# Optional: AZURE_RESOURCE_GROUP (must not exist; default aca-e2e-<random>),
 #           RTC_ACA_RUN_OWNER (ownership tag; default random),
 #           RTC_ACA_USE_PUBLISHED_PACK=true to use the pack's published
 #           Recipes instead of building them locally, KEEP_RESOURCES=1.
@@ -97,10 +97,10 @@ for tool in az curl docker helm jq kind kubectl node rad timeout; do
 done
 
 tmp="$(mktemp -d)"
-export AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:-ns-aca-${tmp##*.}}"
+export AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:-aca-e2e-${tmp##*.}}"
 AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP,,}"
 export RTC_ACA_RUN_OWNER="${RTC_ACA_RUN_OWNER:-${tmp##*/}}"
-export KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-ns-aca}"
+export KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-aca-e2e}"
 cluster_started=false
 group_started=false
 

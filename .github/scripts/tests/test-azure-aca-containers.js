@@ -196,7 +196,7 @@ test('rejects fields and values Azure Container Apps cannot honor', t => {
     assert.throws(() => deploy(dir, properties, { connections }), reason, JSON.stringify(properties));
   }
   assert.throws(() => deploy(dir, one({}), {
-    environment: acaEnvironmentId.replace('/ns-aca-rg/', '/another-rg/'),
+    environment: acaEnvironmentId.replace('/test-rg/', '/another-rg/'),
   }), /managed environment in the Azure provider resource group/);
 });
 
