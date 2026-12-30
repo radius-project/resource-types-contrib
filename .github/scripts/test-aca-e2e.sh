@@ -45,29 +45,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 readonly REPO_ROOT
 : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID}"
 
-# Delete the group only if this run created it, and confirm it is gone.
 cleanup_group() {
-    local exists owner
-    exists="$(timeout 30s az group exists --name "$AZURE_RESOURCE_GROUP" \
-        --subscription "$AZURE_SUBSCRIPTION_ID" --output tsv)" || return 1
-    case "$exists" in
-        false)
-            echo "Resource group $AZURE_RESOURCE_GROUP does not exist."
-            return 0
-            ;;
-        true) ;;
-        *)
-            echo "Error: could not determine whether $AZURE_RESOURCE_GROUP exists." >&2
-            return 1
-            ;;
-    esac
-    owner="$(timeout 30s az group show --name "$AZURE_RESOURCE_GROUP" \
-        --subscription "$AZURE_SUBSCRIPTION_ID" --query tags.rtcAcaRun --output tsv)" || return 1
-    if [[ "$owner" != "$RTC_ACA_RUN_OWNER" ]]; then
-        echo "Error: refusing to delete $AZURE_RESOURCE_GROUP; it does not carry this run's rtcAcaRun tag." >&2
-        return 1
-    fi
-    bash "$REPO_ROOT/.github/scripts/cleanup-azure-resources.sh"
+    bash "$REPO_ROOT/.github/scripts/cleanup-aca-test-group.sh"
 }
 
 if [[ "${1:-}" == --cleanup ]]; then
@@ -154,9 +133,11 @@ fi
 
 # Work in a copy so building types and Recipes does not touch the checkout, and
 # use a private kubeconfig, rad config and Azure CLI login.
-mkdir -p "$tmp/bin" "$tmp/.github" "$tmp/Compute" "$tmp/recipe-packs"
+mkdir -p "$tmp/bin" "$tmp/.github" "$tmp/Compute" "$tmp/Security" "$tmp/recipe-packs"
 ln -s "$REPO_ROOT/.github/scripts" "$tmp/.github/scripts"
-cp -R "$REPO_ROOT/Compute/containers" "$REPO_ROOT/Compute/routes" "$tmp/Compute/"
+cp -R "$REPO_ROOT/Compute/containers" "$REPO_ROOT/Compute/routes" \
+    "$REPO_ROOT/Compute/persistentVolumes" "$tmp/Compute/"
+cp -R "$REPO_ROOT/Security/secrets" "$tmp/Security/"
 cp -R "$REPO_ROOT/recipe-packs/azure-aca" "$tmp/recipe-packs/"
 export KUBECONFIG="$tmp/kubeconfig"
 export RTC_ACA_RAD RTC_ACA_RAD_CONFIG="$tmp/radius.yaml"
@@ -211,6 +192,8 @@ fi
 echo "==> Deploying the ACA Recipe Pack"
 bash .github/scripts/build-resource-type.sh Compute/containers
 bash .github/scripts/build-resource-type.sh Compute/routes
+bash .github/scripts/build-resource-type.sh Compute/persistentVolumes
+bash .github/scripts/build-resource-type.sh Security/secrets
 bash .github/scripts/update-bicepconfig.sh
 if [[ "${RTC_ACA_USE_PUBLISHED_PACK:-false}" == true ]]; then
     bash .github/scripts/deploy-all-checked-in-recipe-packs.sh azure-aca

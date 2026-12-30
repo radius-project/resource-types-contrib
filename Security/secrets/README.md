@@ -1,24 +1,25 @@
 ## Overview
+
 The Radius.Security/secrets Resource Type stores sensitive data such as tokens, passwords, keys, and certificates. It is used by developers as part of their applications as well as by platform engineers to configure authentication for Radius to access Bicep Recipes stored in OCI registries and Terraform Recipes stored in Git repositories.
 
-Developer documentation is embedded in the Resource Type definition YAML file. Developer documentation is accessible via `rad resource-type show Radius.Security/secrets`. 
+Developer documentation is embedded in the Resource Type definition YAML file. Developer documentation is accessible via `rad resource-type show Radius.Security/secrets`.
 
 ## Recipes
 
 A list of available Recipes for this Resource Type, including links to the Bicep and Terraform templates:
 
-|Platform| IaC Language| Recipe Name | Stage |
-|---|---|---|---|
+| Platform | IaC Language | Recipe Name | Stage |
+| --- | --- | --- | --- |
 | Kubernetes | Bicep | recipes/kubernetes/bicep/kubernetes-secrets.bicep | Alpha |
 | Kubernetes | Terraform | recipes/kubernetes/terraform/main.tf | Alpha |
 | Azure (ACI) | Bicep | recipes/azure/bicep/azure-keyvault-secrets.bicep | Alpha |
-
+| Azure Container Apps | Bicep | recipes/azure-aca/bicep/azure-aca-secrets.bicep | Alpha |
 
 ## Recipe Input Properties
 
 Properties for the Secrets resource are provided to the recipe via the [Recipe Context](https://docs.radapp.io/reference/context-schema/) object. These properties include:
 
-- `context.resource.properties.kind` (string, optional): The kind of content of the Secret. This optional property allows the developer to specify what kind of data is stored in the Secret. When not specified, Recipes should assume `generic`. Recipes may store Secrets as key-value pairs or use secret store-specific features to store as other types. For example, certificates may be stored as Kubernetes secrets of type `tls`. 
+- `context.resource.properties.kind` (string, optional): The kind of content of the Secret. This optional property allows the developer to specify what kind of data is stored in the Secret. When not specified, Recipes should assume `generic`. Recipes may store Secrets as key-value pairs or use secret store-specific features to store as other types. For example, certificates may be stored as Kubernetes secrets of type `tls`.
 
 - `context.resource.properties.data` (object, required): A map of secret names to objects containing values and optional encoding. Each key in the `data` object maps to an object with:
   - `value` (string, required): The secret value. This field is annotated with `x-radius-sensitive`, which means Radius will encrypt it before database storage and redact it during deployment.
@@ -34,12 +35,18 @@ Set `disableDefaultEnvVars: true` on the connection to disable injection. An exp
 
 The Secrets resource does not have any properties which must be set by a Recipe.
 
+### Azure Container Apps Recipe
+
+The [ACA Recipe Pack](../../recipe-packs/azure-aca/README.md) creates one RBAC-enabled Key Vault per Radius secret. It accepts `kind: 'generic'` (the default) and nonempty string values in `data`; other kinds and base64 values are rejected. Use a secure Bicep parameter for secret values. Values can change and keys can be added; to remove or rename a key, create a new Radius secret and update its consumers.
+
+The Recipe returns `keyVaultUrls` (a map of data keys to versionless URLs) and `userAssignedIdentityId` (a reader with Key Vault Secrets User scoped to this vault) as computed values. It never outputs the secret values. To use it, [connect the secret to a container](../../Compute/containers/README.md#azure-container-apps-recipe). Deleting the Radius app deletes its vault and identity. Azure reserves the soft-deleted vault's name until its retention period ends, so redeploying the same Radius secret into the same group fails. An authorized operator can purge that specific vault, or the app can use a new Radius secret name.
+
 ### Azure ACI Key Vault Recipe Outputs
 
 The Azure ACI recipe (`azure-keyvault-secrets.bicep`) provisions an Azure Key Vault and a User Assigned Managed Identity (UAI) with Key Vault Administrator access. It outputs the following values via the Radius `result` object:
 
 | Output Property | Description |
-|---|---|
+| --- | --- |
 | `keyVaultId` | Resource ID of the created Azure Key Vault |
 | `keyVaultUri` | URI of the Key Vault (used by Azure SDK to connect) |
 | `userAssignedIdentityId` | Resource ID of the UAI |

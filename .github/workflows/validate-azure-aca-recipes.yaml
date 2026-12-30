@@ -11,6 +11,8 @@ on:
     paths:
       - "Compute/containers/**"
       - "Compute/routes/**"
+      - "Compute/persistentVolumes/**"
+      - "Security/secrets/**"
       - "recipe-packs/azure-aca/**"
       - ".github/workflows/validate-azure-aca-recipes.yaml"
       - ".github/workflows/test-azure-aca.yaml"
@@ -56,6 +58,8 @@ jobs:
           files: |
             Compute/containers/**
             Compute/routes/**
+            Compute/persistentVolumes/**
+            Security/secrets/**
             recipe-packs/azure-aca/**
             .github/workflows/validate-azure-aca-recipes.yaml
             .github/workflows/test-azure-aca.yaml

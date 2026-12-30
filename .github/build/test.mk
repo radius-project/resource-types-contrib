@@ -37,14 +37,20 @@ build-azure-recipes: ## Build Azure recipes only
 build-azure-aca-recipes: ## Build Azure Container Apps recipes only
 	@RECIPE_PLATFORM_FILTER=azure-aca ./.github/scripts/build-all.sh "$(RESOURCE_TYPE_ROOT)"
 
-.PHONY: test-azure-aca test-azure-aca-containers test-azure-aca-routes test-aca-e2e
-test-azure-aca: test-azure-aca-containers test-azure-aca-routes ## Offline ACA checks: compile, snapshot and reject invalid inputs (requires Radius Bicep and Node)
+.PHONY: test-azure-aca test-azure-aca-containers test-azure-aca-routes test-azure-aca-secrets test-azure-aca-persistent-volumes test-aca-e2e
+test-azure-aca: test-azure-aca-containers test-azure-aca-routes test-azure-aca-secrets test-azure-aca-persistent-volumes ## Offline ACA checks: compile, snapshot and reject invalid inputs (requires Radius Bicep and Node)
 
 test-azure-aca-containers: ## Offline checks for the ACA containers Recipe, the ACA Recipe Pack and the ACA test apps
 	@node --test ./.github/scripts/tests/test-azure-aca-containers.js
 
 test-azure-aca-routes: ## Offline checks for the ACA routes Recipe and its test app
 	@node --test ./.github/scripts/tests/test-azure-aca-routes.js
+
+test-azure-aca-secrets: ## Offline checks for the ACA secrets Recipe and the shared secrets test app
+	@node --test ./.github/scripts/tests/test-azure-aca-secrets.js
+
+test-azure-aca-persistent-volumes: ## Offline checks for the ACA persistent volumes Recipe and its test app
+	@node --test ./.github/scripts/tests/test-azure-aca-persistent-volumes.js
 
 test-aca-e2e: ## Live ACA test in a new resource group, deleted on exit (requires AZURE_* env vars; KEEP_RESOURCES=1 keeps it)
 	@bash ./.github/scripts/test-aca-e2e.sh

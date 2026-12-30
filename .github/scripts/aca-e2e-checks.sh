@@ -25,7 +25,8 @@
 #
 # Required: AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_ACA_ENVIRONMENT_ID
 # Optional: RAD_ENVIRONMENT (default "default"), RTC_ACA_RUN_SUFFIX (app name
-#           suffix, default random), KEEP_RESOURCES=1 to keep apps on failure.
+#           suffix, default random), RTC_ACA_CHECK_SECRET_ROTATION=true for the
+#           longer rotation check, KEEP_RESOURCES=1 to keep apps on failure.
 # =============================================================================
 
 set -euo pipefail
@@ -33,7 +34,7 @@ set -euo pipefail
 : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID}"
 : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
 : "${AZURE_ACA_ENVIRONMENT_ID:?Set AZURE_ACA_ENVIRONMENT_ID}"
-for tool in az curl jq rad timeout; do
+for tool in az curl jq openssl rad timeout; do
     command -v "$tool" >/dev/null || { echo "Error: $tool is required." >&2; exit 1; }
 done
 
@@ -121,7 +122,7 @@ wait_ready() {
 
 # Poll <url> until it returns HTTP 200 with <expected> as the full body.
 wait_body() {
-    local url="$1" expected="$2" deadline=$((SECONDS + 300)) response="" code="" body=""
+    local url="$1" expected="$2" deadline=$((SECONDS + ${3:-300})) response="" code="" body=""
     while ((SECONDS < deadline)); do
         if response="$(curl -sS --max-time 10 -w '\n%{http_code}' "$url")"; then
             code="${response##*$'\n'}"
@@ -130,7 +131,7 @@ wait_body() {
         fi
         sleep 5
     done
-    fail "$url returned HTTP $code '$body', expected 200 '$expected'."
+    fail "$url did not return HTTP 200 with the expected body (last status: $code)."
 }
 
 route_hostname() {
@@ -163,8 +164,26 @@ delete_and_confirm() {
 
 check_containers() {
     local app="aca-ctr-$SUFFIX" web worker web_state fqdn code web_revision updated_revision output
+    local password digest host marker vault_before vault_after storage_name secret_name retry=0
+    local test_file=Compute/containers/test/azure-aca/app.bicep
+    local -a initial_image=(--parameters webImage=docker.io/library/nginx:1.27-alpine)
+    local -a updated_image=(--parameters webImage=docker.io/library/nginx:1.28-alpine)
+    local -a route=(-p enableRoute=on)
+    password="$(openssl rand -hex 24)"
+    digest="$(printf '%s' "$password" | openssl dgst -sha256 -r | cut -d ' ' -f 1)"
     step "Containers: internal ingress, headless worker, peer connection"
-    deploy Compute/containers/test/azure-aca/app.bicep "$app" --parameters webImage=docker.io/library/nginx:1.27-alpine
+    deployed_apps+=("$app")
+    until output="$(deploy "$test_file" "$app" "${initial_image[@]}" \
+        --parameters "password=$password" "${route[@]}" 2>&1)"; do
+        if ((retry >= 2)) || ! grep -qi 'unable to get value using managed identity' <<<"$output"; then
+            printf '%s\n' "${output//"$password"/[redacted]}" >&2
+            fail "Could not deploy the Key Vault-backed ACA test app."
+        fi
+        retry=$((retry + 1))
+        echo "Waiting for the ACA Key Vault reader role to propagate (retry $retry/2)." >&2
+        sleep "$((retry * 30))"
+    done
+    printf '%s\n' "${output//"$password"/[redacted]}"
     web="$(container_app "$app" web)"
     worker="$(container_app "$app" worker)"
     web_state="$(show_app "$web")"
@@ -193,25 +212,85 @@ check_containers() {
     wait_ready "$worker" >/dev/null
     echo "web revision $web_revision and the headless worker are ready and Healthy."
 
-    step "Containers: an image change produces a new ready revision"
-    deploy Compute/containers/test/azure-aca/app.bicep "$app" --parameters webImage=docker.io/library/nginx:1.28-alpine
+    step "Containers: Key Vault-backed env and secret volume, plus a writable Azure Files mount"
+    host="$(route_hostname "$app" route)"
+    wait_body "https://$host/digest" "$digest"
+    marker="$(curl -fsS --max-time 10 "https://$host/marker")"
+    [[ "$marker" =~ ^[0-9a-f-]{36}$ ]] || fail "the volume did not return a UUID marker."
+    jq -e '(.properties.configuration.secrets | length == 2 and
+        all(.[]; (.keyVaultUrl | test("^https://[^/]+/secrets/[^/]+$")) and
+            (.identity | test("/userAssignedIdentities/"; "i"))))
+        and (.properties.configuration.identitySettings | all(.[]; .lifecycle == "None"))' \
+        <<<"$web_state" >/dev/null || fail "Container App must use versionless Key Vault references."
+    secret_name="$(rad resource list Radius.Security/secrets --application "$app" -o json |
+        jq -er 'if length == 1 then .[0].name else error("Expected one Radius secret") end')"
+    vault_before="$(rad resource show Radius.Security/secrets "$secret_name" --application "$app" -o json |
+        jq -ce '.properties.status.computedValues.keyVaultUrls')"
+    storage_name="$(rad resource show Radius.Compute/persistentVolumes testvolume --application "$app" -o json |
+        jq -er '.properties.status.computedValues.storageName')"
+
+    step "Containers: an image change produces a new revision without losing the volume marker"
+    deploy "$test_file" "$app" "${updated_image[@]}" \
+        --parameters "password=$password" "${route[@]}"
     updated_revision="$(wait_ready "$web" "$web_revision")"
     timeout 60s az containerapp revision show --name "$web" --revision "$updated_revision" "${ACA_SCOPE[@]}" --output json |
         jq -e '.properties.template.containers[0].image == "docker.io/library/nginx:1.28-alpine"' >/dev/null ||
         fail "the new revision does not run the updated image."
     echo "New revision $updated_revision replaced $web_revision."
+    wait_body "https://$host/marker" "$marker"
 
     step "Containers: an unsupported field is rejected without changing the app"
-    if output="$(deploy Compute/containers/test/azure-aca/app.bicep "$app" \
-        --parameters webImage=docker.io/library/nginx:1.28-alpine --parameters webWorkingDir=/tmp 2>&1)"; then
+    if output="$(deploy "$test_file" "$app" "${updated_image[@]}" \
+        --parameters "password=$password" "${route[@]}" \
+        --parameters webWorkingDir=/tmp 2>&1)"; then
         fail "deploying workingDir must fail."
     fi
-    grep -q 'workingDir' <<<"$output" || { echo "$output" >&2; fail "the error must name workingDir."; }
+    grep -q 'workingDir' <<<"$output" || fail "the error must name workingDir."
     [[ "$(latest_revision "$web")" == "$updated_revision" ]] || fail "a rejected deployment changed the web revision."
     echo "workingDir was rejected; web still runs $updated_revision."
+    if output="$(deploy "$test_file" "$app" "${updated_image[@]}" \
+        --parameters "password=$password" "${route[@]}" \
+        --parameters dataMountPath=/ 2>&1)"; then
+        fail "mounting a persistent volume at / must fail."
+    fi
+    grep -q 'Mount path / must be' <<<"$output" || fail "the error must name the invalid mount path."
+
+    step "Containers: growing a secret keeps existing URLs; renaming a key fails"
+    deploy "$test_file" "$app" "${updated_image[@]}" \
+        --parameters "password=$password" "${route[@]}" --parameters keySet=expanded
+    updated_revision="$(wait_ready "$web" "$updated_revision")"
+    wait_body "https://$host/digest" "$digest"
+    vault_after="$(rad resource show Radius.Security/secrets "$secret_name" --application "$app" -o json |
+        jq -ce '.properties.status.computedValues.keyVaultUrls')"
+    jq -e --argjson before "$vault_before" '
+        keys == ["password", "token", "username"] and del(.token) == $before' \
+        <<<"$vault_after" >/dev/null || fail "adding a key changed existing Key Vault URLs."
+
+    if [[ "${RTC_ACA_CHECK_SECRET_ROTATION:-false}" == true ]]; then
+        step "Containers: ACA picks up a rotated value without creating a revision"
+        password="$(openssl rand -hex 24)"
+        digest="$(printf '%s' "$password" | openssl dgst -sha256 -r | cut -d ' ' -f 1)"
+        deploy "$test_file" "$app" "${updated_image[@]}" \
+            --parameters "password=$password" "${route[@]}" --parameters keySet=expanded
+        wait_body "https://$host/digest" "$digest" 2400
+        [[ "$(latest_revision "$web")" == "$updated_revision" ]] || fail "secret rotation created a new app revision."
+    fi
+    if output="$(deploy "$test_file" "$app" "${updated_image[@]}" \
+        --parameters "password=$password" "${route[@]}" \
+        --parameters keySet=renamed 2>&1)"; then
+        fail "renaming a Key Vault key must fail."
+    fi
+    grep -q 'Removing or renaming Key Vault keys' <<<"$output" || fail "the error must explain why the rename failed."
+    [[ "$(latest_revision "$web")" == "$updated_revision" ]] || fail "the rejected rename changed the web revision."
 
     step "Containers: rad app delete"
-    delete_and_confirm "$app"
+    delete_and_confirm "$app" "$host"
+    timeout 60s az resource list "${ACA_SCOPE[@]}" --tag "radapp.io-application=$app" --output json |
+        jq -e 'length == 0' >/dev/null || fail "tagged Azure resources of $app remain after deletion."
+    timeout 60s az containerapp env storage list --name "${AZURE_ACA_ENVIRONMENT_ID##*/}" \
+        "${ACA_SCOPE[@]}" --output json |
+        jq -e --arg name "$storage_name" 'all(.[]; .name != $name)' >/dev/null ||
+        fail "the Azure Files binding remains after app deletion."
 }
 
 check_routes() {
