@@ -132,6 +132,15 @@ PVC creation alone does not prove that storage works. Verify that a consuming Po
 
 The `Radius.Dapr` Recipes deploy only Dapr components. They need the Dapr control plane on the cluster, and this pack does not install it. Install Dapr before you deploy an application that uses a `Radius.Dapr` type, for example with `dapr init -k` or the [Dapr Helm chart](https://docs.dapr.io/operations/hosting/kubernetes/kubernetes-deploy/). Consumer containers get a Dapr sidecar from `extensions.daprSidecar` on the `Radius.Compute/containers` resource.
 
+Radius does not register the `Radius.Dapr` types by default yet, so an application that uses them fails even when this pack and Dapr are installed. Until a Radius release registers them ([radius-project/radius#14317](https://github.com/radius-project/radius/pull/14317)), register them from the root of this repository:
+
+```bash
+rad resource-type create --from-file Dapr/stateStores/stateStores.yaml
+rad resource-type create --from-file Dapr/pubSubBrokers/pubSubBrokers.yaml
+rad resource-type create --from-file Dapr/secretStores/secretStores.yaml
+rad resource-type create --from-file Dapr/configurationStores/configurationStores.yaml
+```
+
 The `stateStores`, `pubSubBrokers`, and `configurationStores` Recipes also deploy a single-replica, non-persistent Redis instance when the resource does not set `componentType`. Use that mode for development and test only. The `secretStores` Recipe does not give Kubernetes secret read access to the sidecar. See [Secret Read Access](../../Dapr/secretStores/README.md#secret-read-access) before you read secrets through Dapr.
 
 ## Prerequisite: `bicepconfig.json`
