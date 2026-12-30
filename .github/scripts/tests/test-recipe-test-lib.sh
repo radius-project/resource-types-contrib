@@ -932,15 +932,15 @@ rm "$TEST_ROOT/Data/widgets/test/azure-aca/app.bicep"
 run_aca_environment() (
     # shellcheck disable=SC2031 # This fixture sets PATH in its own subshell.
     PATH="$MOCK_BIN:$PATH" CALL_LOG="$CALL_LOG" AZURE_SUBSCRIPTION_ID=sub \
-        AZURE_RESOURCE_GROUP=ns-aca-rg AZURE_LOCATION=westus2 \
+        AZURE_RESOURCE_GROUP=test-rg AZURE_LOCATION=westus2 \
         MOCK_ACA_ENVIRONMENT_ID="$aca_environment_id" \
         bash "$REPO_ROOT/.github/scripts/aca-environment.sh" "$@"
 )
-aca_environment_id='/subscriptions/sub/resourceGroups/ns-aca-rg/providers/Microsoft.App/managedEnvironments/ns-aca-env'
+aca_environment_id='/subscriptions/sub/resourceGroups/test-rg/providers/Microsoft.App/managedEnvironments/aca-test-env'
 : >"$CALL_LOG"
 assert_eq "$aca_environment_id" "$(run_aca_environment create)" "ACA environment ID"
 run_aca_environment delete
-aca_environment_scope='--name ns-aca-env --resource-group ns-aca-rg --subscription sub'
+aca_environment_scope='--name aca-test-env --resource-group test-rg --subscription sub'
 grep -Fxq "az containerapp env create $aca_environment_scope --location westus2 --enable-workload-profiles true --logs-destination none --output none" "$CALL_LOG" ||
     fail "ACA must create a Consumption environment inside the run's resource group"
 grep -Fxq "az containerapp env delete $aca_environment_scope --yes --output none" "$CALL_LOG" ||

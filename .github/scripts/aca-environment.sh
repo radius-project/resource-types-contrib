@@ -5,7 +5,7 @@ set -euo pipefail
 
 : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID}"
 : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
-name="${AZURE_ACA_ENVIRONMENT_NAME:-ns-aca-env}"
+name="${AZURE_ACA_ENVIRONMENT_NAME:-aca-test-env}"
 scope=(--name "$name" --resource-group "$AZURE_RESOURCE_GROUP"
     --subscription "$AZURE_SUBSCRIPTION_ID")
 

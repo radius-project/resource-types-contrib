@@ -165,7 +165,7 @@ printf 'param eksClusterName string\nparam subnetIds string\n' >"$DEPLOY_ROOT/ot
 deploy_pack() {
     (cd "$DEPLOY_ROOT" && bash "$REPO_ROOT/.github/scripts/deploy-recipe-pack.sh" "$@") >/dev/null
 }
-aca_id=/subscriptions/sub/resourceGroups/ns-aca-rg/providers/Microsoft.App/managedEnvironments/ns-aca-env
+aca_id=/subscriptions/sub/resourceGroups/test-rg/providers/Microsoft.App/managedEnvironments/aca-test-env
 : >"$CALL_LOG"
 AZURE_ACA_ENVIRONMENT_ID="$aca_id" deploy_pack "$TEST_ROOT/aca.bicep"
 grep -Fq -- "--parameters acaEnvironmentId=$aca_id" "$CALL_LOG" ||

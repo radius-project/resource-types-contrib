@@ -271,7 +271,7 @@ assert_eq "" "$(RTC_ACA_TEST_SCOPE=exclude run_in_fixture rtc_recipe_packs_for_p
     "ACA-exclude scope drops the ACA pack"
 assert_eq "" "$(RTC_ACI_TEST_SCOPE=only run_in_fixture rtc_recipe_packs_for_platform_group azure-aca)" \
     "ACI-only scope must not include ACA"
-aca_id='/subscriptions/test/resourceGroups/ns-aca-rg/providers/Microsoft.App/managedEnvironments/ns-aca-env'
+aca_id='/subscriptions/test/resourceGroups/test-rg/providers/Microsoft.App/managedEnvironments/aca-test-env'
 assert_eq "$aca_id" "$(AZURE_ACA_ENVIRONMENT_ID="$aca_id" run_in_fixture rtc_recipe_pack_param_value acaEnvironmentId)" \
     "ACA parameter must use the provisioned environment ID"
 if AZURE_ACA_ENVIRONMENT_ID='' run_in_fixture rtc_recipe_pack_param_value acaEnvironmentId; then

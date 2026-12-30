@@ -87,12 +87,12 @@ The early-access customer can use recipes from a feature branch without waiting 
 
 ### 4.1 One-time setup (reused by PRs A–E)
 
-Run in your own subscription. All names use the `ns-` prefix. Everything lives in one resource group, so cleanup is one command.
+Run in your own subscription. The names below are examples; change any that clash with resources in your subscription. Everything lives in one resource group, so cleanup is one command.
 
 ```bash
 # 1. Azure basics
 export AZURE_SUBSCRIPTION_ID='<sub>' AZURE_TENANT_ID='<tenant>' AZURE_LOCATION=westus2
-export AZURE_RESOURCE_GROUP=ns-aca-rg
+export AZURE_RESOURCE_GROUP=aca-test-rg
 az account set -s "$AZURE_SUBSCRIPTION_ID"
 az provider register -n Microsoft.App --wait
 az group create -n "$AZURE_RESOURCE_GROUP" -l "$AZURE_LOCATION"
@@ -102,7 +102,7 @@ AZURE_ACA_ENVIRONMENT_ID=$(bash .github/scripts/aca-environment.sh create)
 export AZURE_ACA_ENVIRONMENT_ID
 
 # 3. Service principal Radius deploys with
-az ad sp create-for-rbac -n ns-aca-radius --role Contributor \
+az ad sp create-for-rbac -n aca-test-radius --role Contributor \
   --scopes "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP"
 #    -> note appId and password
 az role assignment create --assignee '<appId>' --role "User Access Administrator" \
@@ -115,7 +115,7 @@ rad env update default --azure-subscription-id "$AZURE_SUBSCRIPTION_ID" --azure-
 rad credential register azure sp --client-id '<appId>' --client-secret '<password>' --tenant-id "$AZURE_TENANT_ID"
 ```
 
-**Check:** `az containerapp env show -n ns-aca-env -g ns-aca-rg --query properties.provisioningState` prints `Succeeded`, and `rad env show default` lists the Azure provider.
+**Check:** `az containerapp env show -n aca-test-env -g aca-test-rg --query properties.provisioningState` prints `Succeeded`, and `rad env show default` lists the Azure provider.
 
 ### 4.2 Load a PR (repeat for each PR A–E)
 
@@ -145,8 +145,8 @@ The automated live test for the PR is `make test-aca-e2e` (added in PR A). The s
 Useful helpers used below:
 
 ```bash
-app() { az containerapp list -g ns-aca-rg --query "[?tags.\"radapp.io-resource\"=='$1'].name | [0]" -o tsv; }   # ACA name for a Radius container (exact tag set in PR A)
-rev() { az containerapp show -g ns-aca-rg -n "$1" --query "{latest:properties.latestRevisionName, ready:properties.latestReadyRevisionName}" -o tsv; }
+app() { az containerapp list -g aca-test-rg --query "[?tags.\"radapp.io-resource\"=='$1'].name | [0]" -o tsv; }   # ACA name for a Radius container (exact tag set in PR A)
+rev() { az containerapp show -g aca-test-rg -n "$1" --query "{latest:properties.latestRevisionName, ready:properties.latestReadyRevisionName}" -o tsv; }
 route_url() { rad resource show Radius.Compute/routes "$1" -o json | jq -r '"https://" + .properties.listener.hostname'; }
 ```
 
@@ -154,10 +154,10 @@ route_url() { rad resource show Radius.Compute/routes "$1" -o json | jq -r '"htt
 
 ```bash
 rad app delete '<app>' -y                                    # per app; should remove its Azure resources
-az resource list -g ns-aca-rg -o table                       # only ns-aca-env (and shared Redis/KV for PR D) should remain
-az keyvault list-deleted --query "[?properties.vaultId && contains(properties.vaultId, '/resourceGroups/ns-aca-rg/')].name" -o tsv   # from PR B on: vaults this group soft-deleted
+az resource list -g aca-test-rg -o table                       # only aca-test-env (and shared Redis/KV for PR D) should remain
+az keyvault list-deleted --query "[?properties.vaultId && contains(properties.vaultId, '/resourceGroups/aca-test-rg/')].name" -o tsv   # from PR B on: vaults this group soft-deleted
 # When completely done:
-az group delete -n ns-aca-rg -y && az ad sp delete --id '<appId>' && make clean   # deletes the kind cluster
+az group delete -n aca-test-rg -y && az ad sp delete --id '<appId>' && make clean   # deletes the kind cluster
 # From PR B on, purge each vault the list-deleted command printed, or it holds its name and quota for up to 90 days:
 az keyvault purge -n '<vault>'
 ```
@@ -168,7 +168,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 **How it works:**
 
-1. **One resource group per run.** CI uses `rrttest-<run id>-<attempt>-aca`, tagged with the run ID. `make test-aca-e2e` creates `ns-aca-e2e-<random>` and tags it the same way. The ACA environment, apps, routes, vaults, storage, identities and registries for the run all go in that group. The scripts never create test resources outside it.
+1. **One resource group per run.** CI uses `rrttest-<run id>-<attempt>-aca`, tagged with the run ID. `make test-aca-e2e` creates `aca-e2e-<random>` and tags it the same way. The ACA environment, apps, routes, vaults, storage, identities and registries for the run all go in that group. The scripts never create test resources outside it.
 2. **Delete through Radius first, as a test.** At the end of the run, `rad app delete` removes each test app. The test then checks that the app's Container Apps, routes, Dapr components, storage bindings, vaults and storage accounts are gone. If any remain, the test fails, because that's a recipe delete bug.
 3. **Then delete the group.** An `if: always()` step runs `make cleanup-azure-resources` (the existing script). It deletes the group and waits until Azure confirms it no longer exists.
 4. **Fallback job.** As with ACI, a separate `cleanup-aca-resources` job runs after the test job even if that job was cancelled or its runner was lost. It checks out trusted code from `main`, not the PR, and deletes the same group name.
@@ -186,7 +186,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 | 5 | PR B (first vaults) |
 | 6 | PR D |
 
-**Manual check (any PR):** after a CI run or `make test-aca-e2e`, run `az group list --query "[?starts_with(name,'rrttest-') || starts_with(name,'ns-aca-e2e-')].name" -o tsv`. The resource group belonging to the completed run should not be listed; concurrent runs may still appear. `az keyvault list-deleted --query "[].name" -o tsv` should show none of the run's vaults.
+**Manual check (any PR):** after a CI run or `make test-aca-e2e`, run `az group list --query "[?starts_with(name,'rrttest-') || starts_with(name,'aca-e2e-')].name" -o tsv`. The resource group belonging to the completed run should not be listed; concurrent runs may still appear. `az keyvault list-deleted --query "[].name" -o tsv` should show none of the run's vaults.
 
 ---
 
@@ -209,7 +209,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 3. `RECIPE_PLATFORM_FILTER=azure-aca make list-recipes RESOURCE_TYPE_ROOT="$fixture"` — lists only the ACA folder.
 4. `RECIPE_PLATFORM_FILTER=azure make list-recipes RESOURCE_TYPE_ROOT="$fixture"` — lists the ACI folder and not the ACA folder.
 5. `RTC_ACI_TEST_SCOPE=only make list-recipes RESOURCE_TYPE_ROOT="$fixture"` lists only ACI; `RTC_ACA_TEST_SCOPE=only make list-recipes RESOURCE_TYPE_ROOT="$fixture"` lists only ACA. Remove the fixture files and directories when finished.
-6. Optional Azure check: use a disposable group with no `ns-aca-env` environment. With `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` exported as in section 4.1, run `bash .github/scripts/aca-environment.sh create`. It prints an environment ID in the test group. Confirm it with `az containerapp env list -g "$AZURE_RESOURCE_GROUP" -o table`, run `bash .github/scripts/aca-environment.sh delete`, and confirm the environment is no longer listed.
+6. Optional Azure check: use a disposable group with no `aca-test-env` environment. With `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION` exported as in section 4.1, run `bash .github/scripts/aca-environment.sh create`. It prints an environment ID in the test group. Confirm it with `az containerapp env list -g "$AZURE_RESOURCE_GROUP" -o table`, run `bash .github/scripts/aca-environment.sh delete`, and confirm the environment is no longer listed.
 7. Read the design doc in the PR's rendered view: links work and decisions D1–D9 are listed.
 
 **Expected outcome:** steps 1–5 and 7 do not deploy anything; existing ACI and Kubernetes test selection is unchanged (step 4 and the existing unit tests prove that).
@@ -232,24 +232,24 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 *Containers*
 
-1. `rad deploy Compute/containers/test/azure-aca/app.bicep -e default -p applicationName=ns-ctr`.
-2. `A=$(app web)`; `az containerapp show -g ns-aca-rg -n $A --query "properties.configuration.ingress.{external:external, port:targetPort}"` → `external: false` and the declared port.
-3. `rev $A` → `latest` and `ready` are the same name. `az containerapp revision show -g ns-aca-rg -n $A --revision <name> --query properties.healthState` → `Healthy`.
-4. The headless worker: `az containerapp show -g ns-aca-rg -n $(app worker) --query properties.configuration.ingress` → `null`, and it has 1 running replica (`az containerapp replica list ...`).
+1. `rad deploy Compute/containers/test/azure-aca/app.bicep -e default -p applicationName=aca-ctr`.
+2. `A=$(app web)`; `az containerapp show -g aca-test-rg -n $A --query "properties.configuration.ingress.{external:external, port:targetPort}"` → `external: false` and the declared port.
+3. `rev $A` → `latest` and `ready` are the same name. `az containerapp revision show -g aca-test-rg -n $A --revision <name> --query properties.healthState` → `Healthy`.
+4. The headless worker: `az containerapp show -g aca-test-rg -n $(app worker) --query properties.configuration.ingress` → `null`, and it has 1 running replica (`az containerapp replica list ...`).
 5. Redeploy with `-p webImage=docker.io/library/nginx:1.28-alpine`, run `rev $A` again → a **new** revision name, ready == latest.
 6. Negative: redeploy with `-p webWorkingDir=/tmp` → `rad deploy` fails with an error naming `workingDir`; `rev $A` unchanged.
 
 *Routes*
 
-1. `rad deploy Compute/routes/test/azure-aca/app.bicep -e default -p applicationName=ns-rt` (two marker containers `a` and `b`, one route named `route`: `/`→a, `/b`→b).
+1. `rad deploy Compute/routes/test/azure-aca/app.bicep -e default -p applicationName=aca-rt` (two marker containers `a` and `b`, one route named `route`: `/`→a, `/b`→b).
 2. `U=$(route_url route)`; `curl -s $U/` → `marker-a`; `curl -s $U/b` → `marker-b`; `curl -s $U/bx` → `marker-a` (literal prefix match, not `b`).
 3. Note `rev $(app a)` and `rev $(app b)`. Redeploy with `-p routeToC=true`, which adds `/c` → b. `curl -s $U/c` → `marker-b`; both `rev` outputs are **unchanged**.
-4. Delete only the route: `rad resource delete Radius.Compute/routes route -a ns-rt -y`. `curl -s -o /dev/null -w '%{http_code}' $U/` → `404` (or fails to resolve); both apps still show the same ready revision.
+4. Delete only the route: `rad resource delete Radius.Compute/routes route -a aca-rt -y`. `curl -s -o /dev/null -w '%{http_code}' $U/` → `404` (or fails to resolve); both apps still show the same ready revision.
 5. Negative: redeploy the pack with `allowHttpRoutes=false` and deploy the route again → fails with an error saying routes are disabled.
 
 *Automated + cleanup*
 
- 1. `make test-aca-e2e` → passes and prints the checks above. Then `rad app delete ns-ctr -y; rad app delete ns-rt -y`; `az containerapp list -g ns-aca-rg -o table` → empty; `az rest --method get --url "$AZURE_ACA_ENVIRONMENT_ID/httpRouteConfigs?api-version=2025-07-01"` → no routes.
+ 1. `make test-aca-e2e` → passes and prints the checks above. Then `rad app delete aca-ctr -y; rad app delete aca-rt -y`; `az containerapp list -g aca-test-rg -o table` → empty; `az rest --method get --url "$AZURE_ACA_ENVIRONMENT_ID/httpRouteConfigs?api-version=2025-07-01"` → no routes.
 
 ---
 
@@ -269,30 +269,30 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 *Secrets*
 
-1. `rad deploy Security/secrets/test/azure-aca/app.bicep -e default -p applicationName=ns-sec` (secret `creds` with keys `username`, `password`; a container that serves `password` at `/secret`; a route).
-2. `U=$(route_url ns-sec-route)`; `curl -s $U/secret` → the `password` value from the Bicep file.
-3. `az containerapp show -g ns-aca-rg -n $(app server) --query "properties.configuration.secrets"` → each entry has a `keyVaultUrl` **without** a version segment and an `identity` that's a user-assigned identity, not the system identity.
+1. `rad deploy Security/secrets/test/azure-aca/app.bicep -e default -p applicationName=aca-sec` (secret `creds` with keys `username`, `password`; a container that serves `password` at `/secret`; a route).
+2. `U=$(route_url aca-sec-route)`; `curl -s $U/secret` → the `password` value from the Bicep file.
+3. `az containerapp show -g aca-test-rg -n $(app server) --query "properties.configuration.secrets"` → each entry has a `keyVaultUrl` **without** a version segment and an `identity` that's a user-assigned identity, not the system identity.
 4. Add a third key `token` and redeploy → succeeds; `az keyvault secret list --vault-name <vault> -o table` shows three secrets.
 5. Negative: rename `username` to `user` and redeploy → fails with "Removing or renaming Key Vault keys in place is unsupported"; vault unchanged.
 6. Rotation: change the `password` value and redeploy. Note `rev $(app server)` (unchanged). Poll `curl -s $U/secret` every few minutes; within ~30 minutes it returns the new value, still with **no** new revision.
 
 *Volumes*
 
-1. `rad deploy Compute/persistentVolumes/test/azure-aca/app.bicep -e default -p applicationName=ns-vol` (a 1 GiB volume; container writes a random marker to `/data/marker` on first start and serves it at `/marker`; a route).
-2. `M1=$(curl -s $(route_url ns-vol-route)/marker)` → a non-empty marker.
-3. `az containerapp env storage list -n ns-aca-env -g ns-aca-rg -o table` → one binding, `accessMode` `ReadWrite`.
+1. `rad deploy Compute/persistentVolumes/test/azure-aca/app.bicep -e default -p applicationName=aca-vol` (a 1 GiB volume; container writes a random marker to `/data/marker` on first start and serves it at `/marker`; a route).
+2. `M1=$(curl -s $(route_url aca-vol-route)/marker)` → a non-empty marker.
+3. `az containerapp env storage list -n aca-test-env -g aca-test-rg -o table` → one binding, `accessMode` `ReadWrite`.
 4. Change the image tag and redeploy → `rev` shows a new revision; `curl .../marker` → still `$M1`.
 5. Negative: mount the volume at `/` → `rad deploy` fails naming the mount path.
 
 *Docker Voting*
 
- 1. `rad deploy Compute/containers/test/azure-aca/voting.bicep -e default -p applicationName=ns-vote`. The file declares a `Radius.Security/secrets` resource for the PostgreSQL password, which the containers read through secret references. (Not under `recipe-packs/`: `make validate-recipe-packs` requires every Bicep file there to declare only Recipe Packs.)
+ 1. `rad deploy Compute/containers/test/azure-aca/voting.bicep -e default -p applicationName=aca-vote`. The file declares a `Radius.Security/secrets` resource for the PostgreSQL password, which the containers read through secret references. (Not under `recipe-packs/`: `make validate-recipe-packs` requires every Bicep file there to declare only Recipe Packs.)
  2. Open `$(route_url voting-route)/` in a browser, vote **Cats**; open `/results` → Cats 1, Dogs 0.
  3. Vote **Dogs** from the same browser → result changes to Cats 0, Dogs 1 within a few seconds.
 
 *Automated + cleanup*
 
- 1. `make test-aca-e2e` passes. `rad app delete ns-sec -y; rad app delete ns-vol -y; rad app delete ns-vote -y`. `az resource list -g ns-aca-rg -o table` → no Key Vaults, storage accounts or identities left from these apps (vaults show only under `az keyvault list-deleted`, soft-deleted); `az containerapp env storage list ...` → empty.
+ 1. `make test-aca-e2e` passes. `rad app delete aca-sec -y; rad app delete aca-vol -y; rad app delete aca-vote -y`. `az resource list -g aca-test-rg -o table` → no Key Vaults, storage accounts or identities left from these apps (vaults show only under `az keyvault list-deleted`, soft-deleted); `az containerapp env storage list ...` → empty.
 
 ---
 
@@ -312,10 +312,10 @@ If the PR gets large, put private images in a separate PR.
 
 *Scale to zero*
 
-1. `rad deploy Compute/containers/test/azure-aca/scale.bicep -e default -p applicationName=ns-scale` (`replicas: 0`, HTTP concurrency rule, a route).
-2. `az containerapp show -g ns-aca-rg -n $(app web) --query "properties.template.scale"` → `minReplicas: 0`, an `http` rule with the concurrency you set.
-3. Wait ~5 minutes with no traffic: `az containerapp replica list -g ns-aca-rg -n $(app web) --revision <ready>` → empty.
-4. `time curl -s $(route_url ns-scale-route)/` → `200` with a slow first response (seconds); replica list now shows 1.
+1. `rad deploy Compute/containers/test/azure-aca/scale.bicep -e default -p applicationName=aca-scale` (`replicas: 0`, HTTP concurrency rule, a route).
+2. `az containerapp show -g aca-test-rg -n $(app web) --query "properties.template.scale"` → `minReplicas: 0`, an `http` rule with the concurrency you set.
+3. Wait ~5 minutes with no traffic: `az containerapp replica list -g aca-test-rg -n $(app web) --revision <ready>` → empty.
+4. `time curl -s $(route_url aca-scale-route)/` → `200` with a slow first response (seconds); replica list now shows 1.
 
 *CPU scale (optional, slow)*
 
@@ -323,21 +323,21 @@ If the PR gets large, put private images in a separate PR.
 
 *Init containers*
 
-1. `rad deploy Compute/containers/test/azure-aca/init.bicep -e default -p applicationName=ns-init` (init containers `init-02`, `init-01` declared in that order, each appending its name to a shared file; main container serves it).
-2. `curl -s $(route_url ns-init-route)/order` → `init-01,init-02` (key order, not declaration order).
+1. `rad deploy Compute/containers/test/azure-aca/init.bicep -e default -p applicationName=aca-init` (init containers `init-02`, `init-01` declared in that order, each appending its name to a shared file; main container serves it).
+2. `curl -s $(route_url aca-init-route)/order` → `init-01,init-02` (key order, not declaration order).
 3. Negative: give an init container a `ports` entry → deploy fails naming the init container.
 
 *Private images*
 
-1. `az acr create -n nsacr$RANDOM -g ns-aca-rg --sku Basic`; `az acr import -n <acr> --source docker.io/library/nginx:stable --image demo/nginx:v1`.
-2. `az identity create -n ns-aca-pull -g ns-aca-rg`; grant it `AcrPull` on the registry.
+1. `az acr create -n acatestacr$RANDOM -g aca-test-rg --sku Basic`; `az acr import -n <acr> --source docker.io/library/nginx:stable --image demo/nginx:v1`.
+2. `az identity create -n aca-test-pull -g aca-test-rg`; grant it `AcrPull` on the registry.
 3. Redeploy the pack with `-p acrLoginServer=<acr>.azurecr.io -p acrPullIdentityId=<identity resource id>`.
 4. Deploy a container using `<acr>.azurecr.io/demo/nginx:v1` → `rev` ready and Healthy; `az containerapp show ... --query properties.configuration.registries` shows the identity, no username or password.
 5. Negative: point the image at a tag that doesn't exist → deploy reports success (known ACA behavior) but `az containerapp revision show ... --query properties.healthState` is `Unhealthy` and the **previous** revision keeps serving. This is why the e2e checks revision health.
 
 *Automated + cleanup*
 
- 1. `make test-aca-e2e` passes, and its group is gone afterwards (4.4 manual check). For the manual steps, create the ACR and pull identity **inside `ns-aca-rg`** so deleting the group removes them. Delete the apps, then check `az containerapp list -g ns-aca-rg -o table` is empty.
+ 1. `make test-aca-e2e` passes, and its group is gone afterwards (4.4 manual check). For the manual steps, create the ACR and pull identity **inside `aca-test-rg`** so deleting the group removes them. Delete the apps, then check `az containerapp list -g aca-test-rg -o table` is empty.
 
 ---
 
@@ -362,23 +362,23 @@ Split into D1 (sidecar + state store + Radius Dapr sample) and D2 (secret store,
 
 ```bash
 # Shared backing services (D5). Redis takes ~10-15 min.
-az redisenterprise create -n ns-aca-redis -g ns-aca-rg -l $AZURE_LOCATION --sku Balanced_B0
-az identity create -n ns-aca-dapr -g ns-aca-rg            # identity Dapr components use
-# grant ns-aca-dapr data access on Redis (Entra access policy), Key Vault Secrets User on ns-aca-kv, Service Bus Data Owner on ns-aca-sb
-az keyvault create -n ns-aca-kv -g ns-aca-rg --enable-rbac-authorization
-az keyvault secret set --vault-name ns-aca-kv -n allowed -v hello
-az keyvault secret set --vault-name ns-aca-kv -n denied  -v nope
-az servicebus namespace create -n ns-aca-sb -g ns-aca-rg --sku Standard
+az redisenterprise create -n aca-test-redis -g aca-test-rg -l $AZURE_LOCATION --sku Balanced_B0
+az identity create -n aca-test-dapr -g aca-test-rg            # identity Dapr components use
+# grant aca-test-dapr data access on Redis (Entra access policy), Key Vault Secrets User on aca-test-kv, Service Bus Data Owner on aca-test-sb
+az keyvault create -n aca-test-kv -g aca-test-rg --enable-rbac-authorization
+az keyvault secret set --vault-name aca-test-kv -n allowed -v hello
+az keyvault secret set --vault-name aca-test-kv -n denied  -v nope
+az servicebus namespace create -n aca-test-sb -g aca-test-rg --sku Standard
 ```
 
 Then redeploy the pack with the Dapr parameters pointing at these resources.
 
 *Sidecar and state store (Radius Dapr sample)*
 
-1. `rad deploy Compute/containers/test/azure-aca/radius-dapr.bicep -e default -p applicationName=ns-dapr`. (Not under `recipe-packs/`, for the same reason as the Voting sample in PR B.)
-2. `az containerapp show -g ns-aca-rg -n $(app backend) --query properties.configuration.dapr` → `enabled: true`, the expected `appId` and `appPort`.
-3. `az containerapp env dapr-component list -n ns-aca-env -g ns-aca-rg -o table` → one `state.redis` component, `scopes` contains only the backend's app ID.
-4. Open `$(route_url ns-dapr-route)/`, submit an order (e.g. item `ns-test-1`, price 42); the page shows it.
+1. `rad deploy Compute/containers/test/azure-aca/radius-dapr.bicep -e default -p applicationName=aca-dapr`. (Not under `recipe-packs/`, for the same reason as the Voting sample in PR B.)
+2. `az containerapp show -g aca-test-rg -n $(app backend) --query properties.configuration.dapr` → `enabled: true`, the expected `appId` and `appPort`.
+3. `az containerapp env dapr-component list -n aca-test-env -g aca-test-rg -o table` → one `state.redis` component, `scopes` contains only the backend's app ID.
+4. Open `$(route_url aca-dapr-route)/`, submit an order (e.g. item `order-test-1`, price 42); the page shows it.
 5. Change the backend image tag and redeploy; `rev $(app backend)` → new revision; reload the page in a **new** browser window → the same order is still shown (read back from Redis).
 6. Negative: set `appPort: 3500` → deploy fails (reserved Dapr port).
 
@@ -392,12 +392,12 @@ Then redeploy the pack with the Dapr parameters pointing at these resources.
 
 *Pub/sub*
 
-1. Deploy the pub/sub test app (publisher with a route, headless subscriber with `appPort` callback). `curl -X POST .../publish?id=ns-$RANDOM` → `204`; `curl .../received` within 30 s lists that ID.
-2. `az servicebus topic list --namespace-name ns-aca-sb -g ns-aca-rg -o table` → the topic exists; subscription for the subscriber only.
+1. Deploy the pub/sub test app (publisher with a route, headless subscriber with `appPort` callback). `curl -X POST .../publish?id=msg-$RANDOM` → `204`; `curl .../received` within 30 s lists that ID.
+2. `az servicebus topic list --namespace-name aca-test-sb -g aca-test-rg -o table` → the topic exists; subscription for the subscriber only.
 
 *Automated + cleanup*
 
- 1. `make test-aca-e2e` passes (with Dapr enabled), and its group is gone afterwards. No keys with the run's prefix remain in the shared Redis. For the manual steps, delete the apps; `az containerapp env dapr-component list ...` should be empty. Then **delete** `ns-aca-redis`, `ns-aca-kv` (and purge it with `az keyvault purge -n ns-aca-kv`) and `ns-aca-sb`. They are the expensive part, and deleting `ns-aca-rg` at the end (4.3) removes anything left.
+ 1. `make test-aca-e2e` passes (with Dapr enabled), and its group is gone afterwards. No keys with the run's prefix remain in the shared Redis. For the manual steps, delete the apps; `az containerapp env dapr-component list ...` should be empty. Then **delete** `aca-test-redis`, `aca-test-kv` (and purge it with `az keyvault purge -n aca-test-kv`) and `aca-test-sb`. They are the expensive part, and deleting `aca-test-rg` at the end (4.3) removes anything left.
 
 ---
 
@@ -416,12 +416,12 @@ Then redeploy the pack with the Dapr parameters pointing at these resources.
 
 **Manual test:**
 
-1. **Docs, from scratch:** in a fresh resource group `ns-aca-docs-rg` and a fresh kind cluster, follow only the new docs page — no steps from this plan. Every command works as written and the sample app ends up reachable. Note any step you had to guess; each is a docs bug.
+1. **Docs, from scratch:** in a fresh resource group `aca-docs-rg` and a fresh kind cluster, follow only the new docs page — no steps from this plan. Every command works as written and the sample app ends up reachable. Note any step you had to guess; each is a docs bug.
 2. Check the three docs locations render on the docs preview build: the ACA page, the platform table row, and the AWS-and-Azure section link to each other.
 3. **Pack README:** every parameter in `azure-aca.bicep` appears in the README table with the same name and default (`grep param recipe-packs/azure-aca/azure-aca.bicep` vs the table).
 4. **Portability:** deploy `Compute/containers/test/app.bicep` to the Kubernetes environment (`rad deploy ... -e kube`) and to ACA (`-e default`). For each, `rad resource show Radius.Compute/containers <name> -o json | jq .properties` — same connection variables (`CONNECTION_*`) and `hosts` keys; app responds the same through its route. Differences are listed in the README's "Platform differences" section.
 5. **Nightly job:** trigger the samples workflow with `workflow_dispatch` on the PR branch (after approval). Voting and Radius Dapr should pass, and both the run's group and the Kubernetes test namespace are deleted afterwards.
-6. **Cleanup:** `rad app delete` both portability apps; delete `ns-aca-docs-rg` and purge its vaults; `make clean`.
+6. **Cleanup:** `rad app delete` both portability apps; delete `aca-docs-rg` and purge its vaults; `make clean`.
 
 ## 5. Held back from this stack
 
