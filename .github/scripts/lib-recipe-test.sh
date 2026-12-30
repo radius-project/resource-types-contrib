@@ -630,6 +630,11 @@ rtc_assert_recipe_result() {
                 rtc_assert_aca_routes_result "$app_name" "$workspace_name"
             fi
             ;;
+        Radius.Security/secrets|Radius.Compute/persistentVolumes)
+            if [[ "${RTC_TEST_PLATFORM:-}" == azure-aca ]]; then
+                bash "${resource_type#Radius.}/test/assert-azure-aca-recipe.sh" "$app_name" "$workspace_name"
+            fi
+            ;;
         Radius.Data/postgreSqlDatabases)
             rtc_assert_postgresql_result "$app_name" "$workspace_name" || return 1
             if [[ "${RTC_POSTGRES_FEATURE_TESTS:-0}" == 1 ]]; then

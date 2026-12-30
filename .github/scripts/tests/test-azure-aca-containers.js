@@ -19,6 +19,21 @@ const containerType = 'Radius.Compute/containers';
 const webId = `${radiusGroup}/providers/${containerType}/web`;
 const image = 'example.invalid/web:v1';
 const appId = `${scope}/providers/Microsoft.App/containerApps/ca-1234567890abcdef`;
+const secretId = `${radiusGroup}/providers/Radius.Security/secrets/creds`;
+const diskId = `${radiusGroup}/providers/Radius.Compute/persistentVolumes/data`;
+const readerId = `${scope}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/test-reader`;
+const keyVaultUrls = {
+  password: 'https://test-vault.vault.azure.net/secrets/password',
+  username: 'https://test-vault.vault.azure.net/secrets/username',
+};
+const credential = {
+  id: secretId, name: 'creds', type: 'Radius.Security/secrets',
+  properties: { status: { computedValues: { keyVaultUrls, userAssignedIdentityId: readerId } } },
+};
+const disk = {
+  id: diskId, type: 'Radius.Compute/persistentVolumes',
+  properties: { status: { computedValues: { acaEnvironmentId, storageName: 'files-test' } } },
+};
 
 function recipe(t) {
   return stage(t, { 'recipe.bicep': 'Compute/containers/recipes/azure-aca/bicep/azure-aca-containers.bicep' });
@@ -62,6 +77,8 @@ test('maps a multi-container resource to one internal Container App', t => {
   assert.equal(env, acaEnvironmentId);
   assert.deepEqual(configuration, {
     activeRevisionsMode: 'Single',
+    secrets: [],
+    identitySettings: [],
     ingress: { external: false, allowInsecure: false, transport: 'auto', targetPort: 8080 },
   });
   assert.deepEqual(template.scale, { minReplicas: 2, maxReplicas: 2 });
@@ -104,18 +121,12 @@ test('a headless resource has no ingress and gets connected peer hosts', t => {
   ]);
 });
 
-test('other connections become plain env vars without secret material', t => {
+test('producer references take precedence over plain values without exposing values', t => {
   const redisId = `${radiusGroup}/providers/Radius.Data/redisCaches/cache`;
-  const secretId = `${radiusGroup}/providers/Radius.Security/secrets/creds`;
-  const vaultId = `${radiusGroup}/providers/Example.Vaults/vaults/vault`;
-  const untypedId = `${radiusGroup}/providers/Radius.Security/secrets/untyped`;
   const result = deploy(recipe(t), {
     connections: {
       cache: { source: redisId },
-      creds: { source: secretId },
-      // Secret detection works from the resolved type alone and from the declared source alone.
-      vault: { source: vaultId },
-      untyped: { source: untypedId },
+      creds: { source: secretId, disableDefaultEnvVars: true },
       quiet: { source: redisId, disableDefaultEnvVars: true },
     },
     containers: { worker: { image, env: { CONNECTION_CACHE_PORT: { value: '7000' } } } },
@@ -129,16 +140,14 @@ test('other connections become plain env vars without secret material', t => {
         secrets: { password: 'x' }, secretName: 'cache-secret', awsIamPolicy: '{}',
       },
     },
-    creds: { id: secretId, name: 'creds', type: 'Radius.Security/secrets', properties: { data: { password: { value: 'x' } } } },
-    vault: { id: vaultId, type: 'Radius.Security/secrets', properties: { data: { token: { value: 'x' } } } },
-    untyped: { id: untypedId, properties: { data: { token: { value: 'x' } } } },
+    creds: credential,
     quiet: { id: redisId, name: 'cache', type: 'Radius.Data/redisCaches', properties: { host: 'redis.internal' } },
   } });
-  const { env } = result.predictedResources[0].properties.template.containers[0];
+  const { configuration, template } = result.predictedResources[0].properties;
+  const { env } = template.containers[0];
   // The explicit variable wins and the nested Name wins over the top-level name.
-  // Nulls (redacted sensitive values), excluded properties, a property named
-  // like a producer secret reference, the secret connections and the disabled
-  // connection produce nothing.
+  // Redacted and excluded properties produce nothing. The producer's password
+  // reference, not its ordinary property of the same name, wins.
   assert.deepEqual(env, [
     { name: 'CONNECTION_CACHE_PORT', value: '7000' },
     { name: 'CONNECTION_CACHE_ID', value: redisId },
@@ -146,7 +155,72 @@ test('other connections become plain env vars without secret material', t => {
     { name: 'CONNECTION_CACHE_HOST', value: 'redis.internal' },
     { name: 'CONNECTION_CACHE_NAME', value: 'cache-db' },
     { name: 'CONNECTION_CACHE_TLS', value: 'True' },
+    { name: 'CONNECTION_CACHE_PASSWORD', secretRef: configuration.secrets[0].name },
   ]);
+  assert.deepEqual(configuration.secrets, [
+    { name: configuration.secrets[0].name, keyVaultUrl: keyVaultUrls.password, identity: readerId },
+  ]);
+});
+
+test('direct env and secret volumes reuse Key Vault references; SMB mounts use the matching environment binding', t => {
+  const producer = `${radiusGroup}/providers/Radius.Data/redisCaches/producer`;
+  const result = deploy(recipe(t), {
+    connections: { credentials: { source: secretId }, producer: { source: producer }, disk: { source: diskId } },
+    containers: { web: { image,
+      env: { PASSWORD: { valueFrom: { secretKeyRef: { secretName: 'creds', key: 'password' } } } },
+      volumeMounts: [{ volumeName: 'secrets', mountPath: '/run/secret' }, { volumeName: 'data', mountPath: '/data' }],
+    } },
+    volumes: { secrets: { secretName: 'creds' }, data: { persistentVolume: { resourceId: diskId, accessMode: 'ReadWriteMany' } } },
+  }, { connections: {
+    credentials: { ...credential, type: undefined }, disk,
+    producer: { id: producer, type: 'Radius.Data/redisCaches', properties: { secretName: 'creds' } },
+  } });
+  const [app] = result.predictedResources;
+  const { configuration, template } = app.properties;
+  assert.equal(configuration.secrets.length, 2);
+  assert.deepEqual(app.identity, { type: 'UserAssigned', userAssignedIdentities: { [readerId]: {} } });
+  assert.deepEqual(configuration.identitySettings, [{ identity: readerId, lifecycle: 'None' }]);
+  const password = configuration.secrets.find(entry => entry.keyVaultUrl === keyVaultUrls.password).name;
+  const env = Object.fromEntries(template.containers[0].env.map(entry => [entry.name, entry]));
+  for (const name of ['PASSWORD', 'CONNECTION_CREDENTIALS_PASSWORD', 'CONNECTION_PRODUCER_PASSWORD']) {
+    assert.deepEqual(env[name], { name, secretRef: password });
+  }
+  const [smb, secret] = template.volumes;
+  assert.deepEqual(smb, { name: smb.name, storageType: 'AzureFile', storageName: 'files-test' });
+  assert.equal(secret.storageType, 'Secret');
+  assert.deepEqual(secret.secrets.find(entry => entry.path === 'password'), { path: 'password', secretRef: password });
+  assert.deepEqual(template.containers[0].volumeMounts, [
+    { volumeName: secret.name, mountPath: '/run/secret' }, { volumeName: smb.name, mountPath: '/data' },
+  ]);
+});
+
+test('rejects missing secret references and invalid volume bindings without falling back to plain env', t => {
+  const dir = recipe(t);
+  const producer = `${radiusGroup}/providers/Radius.Data/redisCaches/producer`;
+  const input = {
+    connections: { backing: { source: diskId } },
+    volumes: { data: { persistentVolume: { resourceId: diskId, accessMode: 'ReadWriteMany' } } },
+    containers: { web: { image, volumeMounts: [{ volumeName: 'data', mountPath: '/data' }] } },
+  };
+  assert.throws(() => deploy(dir, input, { connections: { backing: {
+    ...disk, properties: { status: { computedValues: { acaEnvironmentId: `${acaEnvironmentId}-wrong`, storageName: 'files-test' } } },
+  } } }), /binding for this ACA environment/);
+  const atRoot = structuredClone(input);
+  atRoot.containers.web.volumeMounts[0].mountPath = '/';
+  assert.throws(() => deploy(dir, atRoot, { connections: { backing: disk } }), /non-root/);
+  const defaultMode = structuredClone(input);
+  delete defaultMode.volumes.data.persistentVolume.accessMode;
+  assert.throws(() => deploy(dir, defaultMode, { connections: { backing: disk } }), /accessMode ReadWriteMany/);
+  const producerOnly = {
+    connections: { producer: { source: producer } }, containers: { web: { image } },
+  };
+  assert.throws(() => deploy(dir, producerOnly, { connections: { producer: {
+    id: producer, properties: { password: 'must-not-be-emitted', secretName: 'creds' },
+  } } }), /Connect exactly one Key Vault-backed Radius secret/);
+  assert.throws(() => deploy(dir, {
+    containers: { web: { image, env: { KEY: { valueFrom: { secretKeyRef: { secretName: 'creds', key: 'missing' } } } } } },
+    connections: { creds: { source: secretId, disableDefaultEnvVars: true } },
+  }, { connections: { creds: credential } }), /does not have key missing/);
 });
 
 test('a peer that no longer declares a port publishes no stale hosts', t => {
@@ -167,10 +241,10 @@ test('rejects fields and values Azure Container Apps cannot honor', t => {
     [one({ workingDir: '/tmp' }), /does not support: containers\.web\.workingDir/],
     [one({ resources: { limits: { cpu: '1' } } }), /containers\.web\.resources\.limits/],
     [one({ initContainer: true }), /containers\.web\.initContainer/],
-    [one({ volumeMounts: [{ volumeName: 'data', mountPath: '/data' }] }), /containers\.web\.volumeMounts/],
+    [one({ volumeMounts: [{ volumeName: 'data', mountPath: '/data' }] }), /undeclared volume data/],
     [{ ...one({}), autoScaling: { metrics: [] } }, /does not support: autoScaling/],
     [{ ...one({}), extensions: { daprSidecar: { appId: 'web' } } }, /does not support: extensions/],
-    [{ ...one({}), volumes: { data: { emptyDir: {} } } }, /does not support: volumes/],
+    [{ ...one({ volumeMounts: [{ volumeName: 'data', mountPath: '/data' }] }), volumes: { data: { emptyDir: {} } } }, /does not support emptyDir/],
     [{ ...one({}), platformOptions: { location: 'x' } }, /does not support: platformOptions/],
     [{ ...one({}), restartPolicy: 'Never' }, /restartPolicy other than Always/],
     [{ containers: { web: { image }, WEB: { image } } }, /unique without regard to case/],
@@ -182,7 +256,7 @@ test('rejects fields and values Azure Container Apps cannot honor', t => {
     [one({ readinessProbe: { exec: { command: ['true'] } } }), /does not support exec probes/],
     [one({ livenessProbe: { tcpSocket: { port: 80 }, successThreshold: 2 } }), /successThreshold must be between 1 and 1/],
     [one({ readinessProbe: { httpGet: { path: 'ready', port: 80 } } }), /absolute path/],
-    [one({ env: { PASSWORD: { valueFrom: { secretKeyRef: { secretName: 'creds', key: 'password' } } } } }), /only literal values/],
+    [one({ env: { PASSWORD: { valueFrom: { secretKeyRef: { secretName: 'creds' } } } } }), /specify a literal value or a secretKeyRef/],
     [{ ...one({}), replicas: 0 }, /between 1 and 1000/],
     [{ ...one({}), recipe: { parameters: { ACAEnvironmentId: 'x', acaLocation: 'y' } } },
       /cannot override Recipe Pack parameters: ACAEnvironmentId, acaLocation\./],
@@ -200,7 +274,7 @@ test('rejects fields and values Azure Container Apps cannot honor', t => {
   }), /managed environment in the Azure provider resource group/);
 });
 
-test('the checked-in pack wires both Recipes and keeps routes off by default', t => {
+test('the checked-in pack wires all four Recipes and keeps routes off by default', t => {
   const dir = stage(t, { 'pack.bicep': 'recipe-packs/azure-aca/azure-aca.bicep' });
   const recipes = params => snapshot(dir, 'pack.bicep', params).predictedResources[0].properties.properties.recipes;
   assert.deepEqual(recipes({ acaEnvironmentId }), {
@@ -214,6 +288,16 @@ test('the checked-in pack wires both Recipes and keeps routes off by default', t
       source: 'ghcr.io/radius-project/azure-aca-recipes/routes:latest',
       parameters: { acaEnvironmentId, allowHttpRoutes: false },
     },
+    'Radius.Compute/persistentVolumes': {
+      kind: 'bicep',
+      source: 'ghcr.io/radius-project/azure-aca-recipes/persistentvolumes:latest',
+      parameters: { acaEnvironmentId, acaLocation: '' },
+    },
+    'Radius.Security/secrets': {
+      kind: 'bicep',
+      source: 'ghcr.io/radius-project/azure-aca-recipes/secrets:latest',
+      parameters: { acaLocation: '' },
+    },
   });
   const enabled = recipes({ acaEnvironmentId, acaLocation: 'westus3', allowHttpRoutes: true });
   assert.equal(enabled['Radius.Compute/routes'].parameters.allowHttpRoutes, true);
@@ -222,7 +306,10 @@ test('the checked-in pack wires both Recipes and keeps routes off by default', t
 
 test('the ACA containers test app compiles with the checkout schema', t => {
   const resources = template => Object.values(template.resources).filter(r => r.type?.startsWith(`${containerType}@`));
-  const app = compileApp(t, 'Compute/containers/test/azure-aca/app.bicep', { containers: 'Compute/containers/containers.yaml' });
+  const app = compileApp(t, 'Compute/containers/test/azure-aca/app.bicep', {
+    containers: 'Compute/containers/containers.yaml',
+    routes: 'Compute/routes/routes.yaml',
+  });
   assert.equal(resources(app).length, 2);
   assert.ok(app.parameters.webImage && app.parameters.webWorkingDir && app.parameters.applicationName);
 });

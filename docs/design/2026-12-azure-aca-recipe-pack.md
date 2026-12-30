@@ -17,7 +17,7 @@ Reference implementations (neither is merged; both are reused where they fit):
 | Use Will's earlier ACA and Dapr prototypes. | Use them alongside Dariusz's branch as a starting point for each recipe. Differences to settle are listed in D8 and D9. |
 | An early-access customer can use recipes that are still in development on a feature branch. | Provide [early-access drops](#early-access-drops) so the customer can move off the year-old prototypes as soon as containers and Dapr work. |
 | Docs should follow the new ACI layout. | PR E mirrors the ACI pages: a pack README like `recipe-packs/azure-aci/README.md`, a "How to deploy containers to Azure Container Apps" page under `management/container-platforms/aca/`, a row in the "Choose a container platform" table, and the ACA entry in "Configure AWS and Azure deployments". |
-| Samples for testing ACA: Docker Voting (basic), the Radius Dapr sample, and Picture Analysis (an advanced customer sample). | Voting and Radius Dapr become **live end-to-end tests**: Voting in PR B (it needs a Radius secret for its PostgreSQL password), Radius Dapr in PR D. Picture Analysis stays a proof of concept with the early-access customer outside the repository (section 5). |
+| Samples for testing ACA: Docker Voting (basic), the Radius Dapr sample, and Picture Analysis (an advanced customer sample). | This stack uses Resource Type test apps and assertions, not samples. Voting and Radius Dapr are separate samples repository work. Picture Analysis stays a proof of concept with the early-access customer (section 5). |
 
 ## 1. What changes compared with the branch
 
@@ -59,10 +59,10 @@ The work ships as **6 stacked PRs** (0 and A–E). PR 0 changes only the shared 
 | --- | --- | --- |
 | **0. Harness + design doc** | This plan as `docs/design/2026-12-azure-aca-recipe-pack.md`. Shared test scripts recognize `azure-aca` recipes. | None (offline only) |
 | **A. Core** | Containers recipe, ACA pack, live e2e workflow, HTTP routes | Containers, routes |
-| **B. Secrets and volumes** | Key Vault secrets and Azure Files volumes, wired into containers | Secret value served, data persists, **Docker Voting** |
+| **B. Secrets and volumes** | Key Vault secrets and Azure Files volumes, wired into containers | Secret references resolve, data persists across revisions |
 | **C. Container extras** | Autoscaling and scale to zero, init containers, private registry images | Wake from zero, init order, private pull |
-| **D. Dapr** | Sidecar, state store, secret store, configuration store, pub/sub | Dapr components, **Radius Dapr sample** |
-| **E. Docs and portability** | Pack README, docs pages in the ACI layout, nightly samples job, Kubernetes vs ACA comparison | Nightly samples, portability |
+| **D. Dapr** | Sidecar, state store, secret store, configuration store, pub/sub | Dapr components |
+| **E. Docs and portability** | Pack README, docs pages in the ACI layout, Kubernetes vs ACA comparison | Portability |
 
 **PR D can come before PR C** if the early-access customer needs Dapr sooner; D only depends on A.
 
@@ -172,10 +172,10 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 2. **Delete through Radius first, as a test.** At the end of the run, `rad app delete` removes each test app. The test then checks that the app's Container Apps, routes, Dapr components, storage bindings, vaults and storage accounts are gone. If any remain, the test fails, because that's a recipe delete bug.
 3. **Then delete the group.** An `if: always()` step runs `make cleanup-azure-resources` (the existing script). It deletes the group and waits until Azure confirms it no longer exists.
 4. **Fallback job.** As with ACI, a separate `cleanup-aca-resources` job runs after the test job even if that job was cancelled or its runner was lost. It checks out trusted code from `main`, not the PR, and deletes the same group name.
-5. **Purge soft-deleted Key Vaults.** Deleting a group only soft-deletes its vaults, and those count toward quotas and names for up to 90 days. Before deleting the group, cleanup records the run's vaults. After deletion, it runs `az keyvault purge` for each recorded vault. Test vaults are created without purge protection. The CI identity needs permission to purge vaults (added in PR B, when vaults first appear).
+5. **Purge soft-deleted Key Vaults.** Deleting a group only soft-deletes its vaults, and those count toward quotas and names for up to 90 days. Cleanup records the live vault names before group deletion. Afterward it purges only deleted vaults whose original resource group and `rtcAcaRun` tags match the run. This also covers vaults Radius already deleted and allows fallback cleanup after the group is gone. Test vaults are created without purge protection. Before enabling the live workflow, grant the CI identity read and purge permissions for deleted vaults at subscription scope, plus permission to assign and remove the per-vault Key Vault Secrets User role.
 6. **Shared Redis (PR D only).** The shared Azure Managed Redis (D5) is not deleted. Each run writes its keys under a run-ID prefix and deletes them at the end. Its Dapr components live in the run's ACA environment, so they go away with the group.
 7. **Laptop runs.** `make test-aca-e2e` deletes its group on exit, including on failure or Ctrl+C, using a shell `trap`. It only deletes a group carrying its own run tag. Set `KEEP_RESOURCES=1` to keep everything for debugging. The script then prints the group name and the command to delete it later.
-8. **Leftover sweep.** A nightly job deletes any `rrttest-*-aca` group older than 6 hours and purges the vaults it held. This catches anything that steps 3–4 missed. If the repository already has a similar sweep for other platforms, extend it rather than adding a new one.
+8. **Leftover sweep.** A nightly job deletes owned `rrttest-*-aca` groups older than 6 hours and purges the vaults they held. If a group is already gone, the sweep retries purge when a vault's original group and owner tag identify the same CI run and the vault was soft-deleted more than 6 hours ago. It does not delete groups from this second pass.
 9. **Proof in the logs.** The final step prints `az group exists` = `false` and the list of purged vaults. The job fails if the group still exists.
 
 **Where each step is added:**
@@ -259,40 +259,19 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 - `Security/secrets/recipes/azure-aca/bicep/azure-aca-secrets.bicep`: one Key Vault per secret, a reader identity, versionless secret URLs. Removing or renaming keys in place is rejected.
 - `Compute/persistentVolumes/recipes/azure-aca/bicep/azure-aca-persistentvolumes.bicep`: storage account, SMB share, environment storage binding.
-- Containers recipe: `secretKeyRef` and secret connections become ACA Key Vault references; producer secret references and `secretName` connections, which PR A leaves out, become `configuration.secrets` entries with `secretRef` env vars; `volumeMounts` mount the shares.
-- Docker Voting sample as a test app, with its PostgreSQL password in a Radius secret (as in Dariusz's sample). Native TCP between containers is held back, so vote, result, worker, Redis and PostgreSQL run as co-located containers in one app, with a route to the vote and result pages.
+- Containers recipe: `secretKeyRef` and secret connections become ACA Key Vault references; producer secret references and `secretName` connections use the Key Vault metadata of a directly connected backing secret. `volumeMounts` mount SMB shares or project secret files.
 - Both added to the pack.
 
-**Automated live checks:** secret value served through the route; adding a key in place works; renaming a key is rejected; marker file persists across a new revision; Voting: vote, see count, change vote, see count change; delete removes vault, storage and binding. Nightly only: rotation is picked up (poll up to 40 min).
+**Automated live checks:** the route serves a digest of a disposable value only after explicit, generated and mounted secret references agree. Adding a key preserves existing URLs, renaming a key is rejected, a marker file persists across a new revision, and deletion removes the vault, reader identity, storage and binding. Nightly only: rotation is picked up (poll up to 40 min).
 
 **Manual test** (after 4.1 and 4.2):
 
-*Secrets*
-
-1. `rad deploy Security/secrets/test/azure-aca/app.bicep -e default -p applicationName=aca-sec` (secret `creds` with keys `username`, `password`; a container that serves `password` at `/secret`; a route).
-2. `U=$(route_url aca-sec-route)`; `curl -s $U/secret` → the `password` value from the Bicep file.
-3. `az containerapp show -g aca-test-rg -n $(app server) --query "properties.configuration.secrets"` → each entry has a `keyVaultUrl` **without** a version segment and an `identity` that's a user-assigned identity, not the system identity.
-4. Add a third key `token` and redeploy → succeeds; `az keyvault secret list --vault-name <vault> -o table` shows three secrets.
-5. Negative: rename `username` to `user` and redeploy → fails with "Removing or renaming Key Vault keys in place is unsupported"; vault unchanged.
-6. Rotation: change the `password` value and redeploy. Note `rev $(app server)` (unchanged). Poll `curl -s $U/secret` every few minutes; within ~30 minutes it returns the new value, still with **no** new revision.
-
-*Volumes*
-
-1. `rad deploy Compute/persistentVolumes/test/azure-aca/app.bicep -e default -p applicationName=aca-vol` (a 1 GiB volume; container writes a random marker to `/data/marker` on first start and serves it at `/marker`; a route).
-2. `M1=$(curl -s $(route_url aca-vol-route)/marker)` → a non-empty marker.
-3. `az containerapp env storage list -n aca-test-env -g aca-test-rg -o table` → one binding, `accessMode` `ReadWrite`.
-4. Change the image tag and redeploy → `rev` shows a new revision; `curl .../marker` → still `$M1`.
-5. Negative: mount the volume at `/` → `rad deploy` fails naming the mount path.
-
-*Docker Voting*
-
- 1. `rad deploy Compute/containers/test/azure-aca/voting.bicep -e default -p applicationName=aca-vote`. The file declares a `Radius.Security/secrets` resource for the PostgreSQL password, which the containers read through secret references. (Not under `recipe-packs/`: `make validate-recipe-packs` requires every Bicep file there to declare only Recipe Packs.)
- 2. Open `$(route_url voting-route)/` in a browser, vote **Cats**; open `/results` → Cats 1, Dogs 0.
- 3. Vote **Dogs** from the same browser → result changes to Cats 0, Dogs 1 within a few seconds.
-
-*Automated + cleanup*
-
- 1. `make test-aca-e2e` passes. `rad app delete aca-sec -y; rad app delete aca-vol -y; rad app delete aca-vote -y`. `az resource list -g aca-test-rg -o table` → no Key Vaults, storage accounts or identities left from these apps (vaults show only under `az keyvault list-deleted`, soft-deleted); `az containerapp env storage list ...` → empty.
+1. Use a disposable password: `password=$(openssl rand -hex 24)`. Deploy the shared secrets app with `rad deploy Security/secrets/test/app.bicep -e default -p applicationName=aca-sec -p "password=$password"`. Run `bash Security/secrets/test/assert-azure-aca-recipe.sh aca-sec default` and expect versionless Key Vault URLs and a reader identity.
+2. Deploy `rad deploy Compute/persistentVolumes/test/azure-aca/app.bicep -e default -p applicationName=aca-vol`. The shared `Compute/persistentVolumes/test/app.bicep` is unchanged and requests `ReadWriteOnce`, which ACA SMB cannot enforce; the ACA fixture requests `ReadWriteMany`. Run `bash Compute/persistentVolumes/test/assert-azure-aca-recipe.sh aca-vol default` and expect a read-write binding in the selected ACA environment.
+3. Use the existing ACA containers test app because the shared containers test uses fields ACA rejects, including `workingDir` and `emptyDir`. Set `test_app=Compute/containers/test/azure-aca/app.bicep`, then run `rad deploy "$test_app" -e default -p applicationName=aca-mount -p enableRoute=on -p "password=$password"`. Use `rad resource show Radius.Compute/routes route -a aca-mount -o json` to look up the hostname. At `https://<route hostname>/digest`, expect `printf '%s' "$password" | openssl dgst -sha256 -r | cut -d ' ' -f 1`. Save the random marker from `https://<route hostname>/marker`. The app serves these endpoints only after all three secret references agree.
+4. Repeat step 3 with `-p webImage=docker.io/library/nginx:1.28-alpine`. Expect a new healthy revision and the same marker. Repeat with the new image and `-p dataMountPath=/`; expect rejection naming the mount path.
+5. Repeat with the new image and `-p keySet=expanded`. Expect the original two URLs to stay unchanged and one new URL. Adding `-p keySet=renamed` instead must fail with "Removing or renaming Key Vault keys in place is unsupported." To check rotation, redeploy the expanded key set with a new disposable password and the same image. Poll `/digest` for the new digest for up to 40 minutes, then confirm the revision name did not change.
+6. Delete the three test apps with `rad app delete <name> --yes` (add `--force` after a rejected deploy if Radius requires it). Verify that no test vault, identity, storage account or binding remains active. Run the group cleanup and purge only that group's soft-deleted vaults as in section 4.3.
 
 ---
 
@@ -343,7 +322,7 @@ If the PR gets large, put private images in a separate PR.
 
 ### PR D: Dapr — sidecar, state store, secret store, configuration store, pub/sub
 
-Split into D1 (sidecar + state store + Radius Dapr sample) and D2 (secret store, configuration store, pub/sub) if review gets heavy.
+Split into D1 (sidecar and state store) and D2 (secret store, configuration store, pub/sub) if review gets heavy.
 
 **Scope:**
 
@@ -354,9 +333,8 @@ Split into D1 (sidecar + state store + Radius Dapr sample) and D2 (secret store,
   - secret store: scoped `secretstores.azure.keyvault`
   - pub/sub: scoped `pubsub.azure.servicebus.topics`
 - How Redis is supplied follows decision D9.
-- Radius Dapr sample ([radius-project/samples `samples/dapr`](https://github.com/radius-project/samples/tree/edge/samples/dapr)) as a test app.
 
-**Automated live checks** (nightly, and on PRs touching Dapr paths): Radius Dapr order saved and read back across a backend revision; secret store allow and deny; configuration read and missing key; pub/sub message delivered.
+**Automated live checks** (nightly, and on PRs touching Dapr paths): state saved and read back across a client revision; secret store allow and deny; configuration read and missing key; pub/sub message delivered.
 
 **Manual test** (after 4.1 and 4.2, plus these one-time resources):
 
@@ -373,14 +351,13 @@ az servicebus namespace create -n aca-test-sb -g aca-test-rg --sku Standard
 
 Then redeploy the pack with the Dapr parameters pointing at these resources.
 
-*Sidecar and state store (Radius Dapr sample)*
+*Sidecar and state store*
 
-1. `rad deploy Compute/containers/test/azure-aca/radius-dapr.bicep -e default -p applicationName=aca-dapr`. (Not under `recipe-packs/`, for the same reason as the Voting sample in PR B.)
-2. `az containerapp show -g aca-test-rg -n $(app backend) --query properties.configuration.dapr` → `enabled: true`, the expected `appId` and `appPort`.
-3. `az containerapp env dapr-component list -n aca-test-env -g aca-test-rg -o table` → one `state.redis` component, `scopes` contains only the backend's app ID.
-4. Open `$(route_url aca-dapr-route)/`, submit an order (e.g. item `order-test-1`, price 42); the page shows it.
-5. Change the backend image tag and redeploy; `rev $(app backend)` → new revision; reload the page in a **new** browser window → the same order is still shown (read back from Redis).
-6. Negative: set `appPort: 3500` → deploy fails (reserved Dapr port).
+1. Use the shared `Dapr/stateStores/test/app.bicep` if its probes are supported by the ACA recipe. The current fixture uses an exec probe; if ACA still rejects exec probes, use a minimal ACA variant with a supported readiness probe.
+2. `az containerapp show -g aca-test-rg -n "$(app daprstateclient)" --query properties.configuration.dapr` → `enabled: true` and the expected `appId`.
+3. `az containerapp env dapr-component list -n aca-test-env -g aca-test-rg -o table` → one `state.redis` component scoped to the client's app ID.
+4. Verify the client can save and read a test key through Dapr. Change its image tag and redeploy; check `rev "$(app daprstateclient)"` for a new revision, then verify the key is still present.
+5. Negative: set `appPort: 3500` → deploy fails (reserved Dapr port).
 
 *Secret store*
 
@@ -405,7 +382,6 @@ Then redeploy the pack with the Dapr parameters pointing at these resources.
 
 **Scope:**
 
-- Voting and Radius Dapr samples run in a nightly **samples** job instead of on every PR.
 - `recipe-packs/azure-aca/README.md`, modeled on `recipe-packs/azure-aci/README.md`: prerequisites, parameters, recipes, support matrix, limits.
 - Separate docs PR in radius-project/docs, matching the [ACI guide](https://docs.radapp.io/edge/management/container-platforms/aci/):
   - `management/container-platforms/aca/`: "How to deploy containers to Azure Container Apps" — prerequisites (Azure credentials, Environment with the Azure provider, **an existing ACA environment**), `rad deploy .../recipe-packs/azure-aca/azure-aca.bicep -p acaEnvironmentId=...`, `rad environment update --recipe-packs azure-aca`, deploy an app.
@@ -420,13 +396,13 @@ Then redeploy the pack with the Dapr parameters pointing at these resources.
 2. Check the three docs locations render on the docs preview build: the ACA page, the platform table row, and the AWS-and-Azure section link to each other.
 3. **Pack README:** every parameter in `azure-aca.bicep` appears in the README table with the same name and default (`grep param recipe-packs/azure-aca/azure-aca.bicep` vs the table).
 4. **Portability:** deploy `Compute/containers/test/app.bicep` to the Kubernetes environment (`rad deploy ... -e kube`) and to ACA (`-e default`). For each, `rad resource show Radius.Compute/containers <name> -o json | jq .properties` — same connection variables (`CONNECTION_*`) and `hosts` keys; app responds the same through its route. Differences are listed in the README's "Platform differences" section.
-5. **Nightly job:** trigger the samples workflow with `workflow_dispatch` on the PR branch (after approval). Voting and Radius Dapr should pass, and both the run's group and the Kubernetes test namespace are deleted afterwards.
-6. **Cleanup:** `rad app delete` both portability apps; delete `aca-docs-rg` and purge its vaults; `make clean`.
+5. **Cleanup:** `rad app delete` both portability apps; delete `aca-docs-rg` and purge its vaults; `make clean`.
 
 ## 5. Held back from this stack
 
 | Item | Why | Where it goes |
 | --- | --- | --- |
+| Docker Voting and Radius Dapr sample | Samples are separate from recipe validation. | Separate effort in the [radius-project samples repository](https://github.com/radius-project/samples). |
 | Picture Analysis sample and the `Radius.Dapr/blobBindings` type | Out of scope for the repository; stays a proof of concept with the early-access customer. | Built with the customer outside this stack, on the early-access releases. |
 | Native TCP delegation, `tcpIngress`, `appProtocol` on the containers schema, the Kubernetes routes change for TCP | Needs the unreleased runtime from radius#13772 and the delegated provisioning design radius#13481. Overlaps Brooke's TCP recipes (#509). | A separate TCP track after the delegated provisioning refinement is agreed. The `appProtocol` schema change should be its own PR because it affects every platform. |
 | `validation/live.js` and fixtures (`compete.js`, `ownership.js`, `observe.*`, `rotation.js`, `private-probe.js`) | Replaced by the standard live workflow. | Revisit only if maintainers want the same-resource race test. |

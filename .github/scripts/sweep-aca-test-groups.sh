@@ -21,7 +21,7 @@
 # creationTime tag is older than RTC_ACA_SWEEP_MAX_AGE_HOURS (default 6) and
 # whose rtcAcaRun tag matches the name, as test-azure-aca.yaml creates them. A
 # run cleans up its own group; this catches groups that a cancelled run or a
-# lost runner left behind. Other groups are reported and kept.
+# lost runner left behind, and retries purge for old orphaned vaults.
 #
 # Required: AZURE_SUBSCRIPTION_ID
 # =============================================================================
@@ -65,7 +65,8 @@ while IFS='|' read -r name created owner; do
     fi
     ((created < cutoff)) || continue
     echo "==> Deleting leftover ACA test group $name (creationTime $created)"
-    if AZURE_RESOURCE_GROUP="$name" bash "$SCRIPT_DIR/cleanup-azure-resources.sh"; then
+    if AZURE_RESOURCE_GROUP="$name" RTC_ACA_RUN_OWNER="$owner" \
+        bash "$SCRIPT_DIR/cleanup-aca-test-group.sh"; then
         swept=$((swept + 1))
     else
         status=1
@@ -73,4 +74,27 @@ while IFS='|' read -r name created owner; do
 done <<<"$rows"
 
 echo "Deleted $swept leftover ACA test group(s)."
+
+# Deleted vaults retain the original group ID and owner tag even if group
+# cleanup finished but purge did not. Never delete a group from this pass.
+orphaned_runs="$(timeout 60s az keyvault list-deleted --subscription "$AZURE_SUBSCRIPTION_ID" --output json |
+    jq -r --arg subscription "${AZURE_SUBSCRIPTION_ID,,}" --argjson cutoff "$cutoff" '
+        if type != "array" then error("Expected an array of deleted vaults") else
+            [.[] | .properties
+                | (.tags.rtcAcaRun // "") as $owner
+                | select($owner | test("^[0-9]+-[0-9]+$"))
+                | select((.vaultId // "" | ascii_downcase) | startswith(
+                    "/subscriptions/\($subscription)/resourcegroups/rrttest-\($owner)-aca/providers/microsoft.keyvault/vaults/"))
+                | select((.deletionDate // "" | sub("\\.[0-9]+(Z|\\+00:00)$|\\+00:00$"; "Z")
+                    | fromdateiso8601?) < $cutoff)
+                | $owner] | unique[]
+        end')"
+while IFS= read -r owner; do
+    [[ -n "$owner" ]] || continue
+    if ! AZURE_RESOURCE_GROUP="rrttest-$owner-aca" RTC_ACA_RUN_OWNER="$owner" \
+        bash "$SCRIPT_DIR/cleanup-aca-test-group.sh" --orphaned; then
+        status=1
+    fi
+done <<<"$orphaned_runs"
+
 exit "$status"

@@ -16,7 +16,7 @@ A list of available Recipes for this Resource Type, including links to the Bicep
 ## Recipe Input Properties
 
 | Radius Property | Kubernetes Property |
-|---|---|
+| --- | --- |
 | context.resource.properties.containers | PodSpec.containers |
 | context.resource.properties.containers.image | PodSpec.containers.image |
 | context.resource.properties.containers.cmd | PodSpec.containers.cmd |
@@ -72,7 +72,7 @@ Note: The Azure ACI recipe names its Azure resources (virtual network, load bala
 ## Recipe Output Properties
 
 | Radius Property | Kubernetes Property | Notes |
-|---|---|---|
+| --- | --- | --- |
 | context.resource.properties.hosts | Service in-cluster DNS names | Read-only. Map of container name to that container's Kubernetes Service DNS name (`<container-resource-name>-<container-name>.<namespace>`). The name is cluster-domain-independent, so it resolves regardless of the cluster's configured DNS domain. Populated for every container that exposes a port, so a multi-container resource publishes all of its Service hosts. Peers reference `<peer>.properties.hosts.<containerName>`. |
 
 For the Azure ACI recipe, `hosts` maps the first regular container that exposes a port to the public IP address of the recipe's load balancer. The load balancer forwards only that container's first port, so other containers are not included.
@@ -91,9 +91,11 @@ Supported:
 - Connections to any other Resource Type. As in the Kubernetes Recipe, each non-null top-level value and property of the connected resource becomes `CONNECTION_<CONNECTION-NAME>_<PROPERTY>`, except `recipe`, `secrets`, `status`, `provisioningState`, `secretName`, `awsIamPolicy` and any name that is also one of the resource's producer secret references. Objects and arrays are set as JSON. A property wins over a top-level value with the same name.
 - For every connection, explicit `env` values take precedence and `disableDefaultEnvVars: true` turns the generated variables off. Generated names that collide after uppercasing fail the deployment.
 
-Sensitive connection values are not available yet: connections to `Radius.Security/secrets`, the producer secret references a connected resource's Recipe outputs, `secretName`, and properties Radius marks sensitive (which reach the Recipe as `null`) produce no variables. The connection still deploys, so graph-only connections work. A later version of the Recipe delivers these values as ACA secrets backed by Key Vault.
+- Connected [Radius secrets](../../Security/secrets/README.md#azure-container-apps-recipe) become ACA Key Vault references. Use `env.<NAME>.valueFrom.secretKeyRef` with the Radius secret name and key, or use the generated `CONNECTION_<ALIAS>_<KEY>` variables. A volume with `secretName` projects the keys of that directly connected secret as files. The vault reader identity is not available to the running workload.
+- A connected producer's secret references (or its `secretName`) generate `CONNECTION_<ALIAS>_<KEY>` variables when the backing Radius secret is also connected and has ACA Key Vault outputs. Disable defaults on the backing secret connection to avoid duplicate variables. A Kubernetes-only secret or missing Key Vault metadata fails rather than falling back to plain env. Independently redacted properties stay omitted.
+- Connect an [ACA persistent volume](../persistentVolumes/README.md#azure-container-apps-recipe), declare a `volumes` entry with its `resourceId` and `accessMode: 'ReadWriteMany'`, and mount it with `volumeMounts`. The binding must be in the same ACA environment. Every declared volume must have at least one container mount. Mount paths must be distinct, non-overlapping, absolute and not `/`.
 
-Rejected with an error that names the property: `initContainers`, `workingDir`, `resources.limits`, `volumeMounts`, `volumes`, `env.valueFrom`, `autoScaling`, `extensions` (including Dapr), `platformOptions`, `restartPolicy` other than `Always`, exec probes, and more than one port. Later versions of the Recipe add secrets, volumes, Dapr, autoscaling, init containers and private registries. A later version could also accept `platformOptions` behind an `allowPlatformOptions` pack switch, as the ACI Recipe does.
+Rejected with an error that names the property: `initContainers`, `workingDir`, `resources.limits`, `emptyDir` volumes, `env.valueFrom` other than `secretKeyRef`, `autoScaling`, `extensions` (including Dapr), `platformOptions`, `restartPolicy` other than `Always`, exec probes, and more than one port. Later versions of the Recipe add Dapr, autoscaling, init containers and private registries. A later version could also accept `platformOptions` behind an `allowPlatformOptions` pack switch, as the ACI Recipe does.
 
 The resource cannot override the pack's `acaEnvironmentId` or `acaLocation` through `recipe.parameters`; the Recipe fails and names the parameter.
 

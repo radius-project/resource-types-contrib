@@ -17,6 +17,9 @@ on:
       checkout_ref:
         type: string
         default: ""
+      check_secret_rotation:
+        type: boolean
+        default: false
     secrets:
       AZURE_CLIENT_ID:
         required: true
@@ -96,6 +99,7 @@ jobs:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           TEST_AZURE_OIDC_JSON: ${{ secrets.TEST_AZURE_OIDC_JSON }}
+          RTC_ACA_CHECK_SECRET_ROTATION: ${{ inputs.check_secret_rotation }}
         run: make test-aca-e2e
 
       - name: Delete the run's resource group
@@ -130,12 +134,16 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      # The trusted checkout may predate test-aca-e2e.sh --cleanup, so check
-      # the run's ownership tag here before using the shared cleanup script.
-      - name: Confirm resource-group deletion
+      # Use only the trusted checkout. Before this layer reaches main, it may
+      # not have the vault-aware cleanup helper yet.
+      - name: Confirm resource-group deletion and vault purge
         timeout-minutes: 15
         run: |
           set -euo pipefail
+          if [[ -f .github/scripts/cleanup-aca-test-group.sh ]]; then
+            bash .github/scripts/cleanup-aca-test-group.sh
+            exit
+          fi
           exists="$(az group exists --name "$AZURE_RESOURCE_GROUP" --subscription "$AZURE_SUBSCRIPTION_ID" --output tsv)"
           if [[ "$exists" == true ]]; then
             owner="$(az group show --name "$AZURE_RESOURCE_GROUP" --subscription "$AZURE_SUBSCRIPTION_ID" \

@@ -25,6 +25,7 @@ jobs:
     uses: ./.github/workflows/test-azure-aca.yaml
     with:
       version: ${{ inputs.version || 'edge' }}
+      check_secret_rotation: true
     secrets: inherit
 
   sweep-aca-groups:

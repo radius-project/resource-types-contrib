@@ -9,7 +9,8 @@ param environment string
 param applicationName string = 'aca-routes-testapp'
 
 @description('Add a /c rule for container b. The live test sets it to prove that a route change does not create app revisions.')
-param routeToC bool = false
+@allowed(['false', 'true'])
+param routeToC string = 'false'
 
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
@@ -79,7 +80,7 @@ resource route 'routes:Radius.Compute/routes@2025-08-01-preview' = {
         matches: [{ httpPath: '/b' }]
         destinationContainer: toB
       }
-    ], routeToC ? [
+    ], routeToC == 'true' ? [
       {
         matches: [{ httpPath: '/c' }]
         destinationContainer: toB

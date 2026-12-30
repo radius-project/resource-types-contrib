@@ -24,14 +24,12 @@ func containerUnsupported(name string, spec object) array => map(filter([
   { field: 'initContainer', set: spec.?initContainer == true }
   { field: 'workingDir', set: spec.?workingDir != null }
   { field: 'resources.limits', set: spec.?resources.?limits != null }
-  { field: 'volumeMounts', set: !empty(spec.?volumeMounts ?? []) }
 ], f => f.set), f => 'containers.${name}.${f.field}')
 
 var unsupported = concat(map(filter([
   { field: 'restartPolicy other than Always', set: (props.?restartPolicy ?? 'Always') != 'Always' }
   { field: 'autoScaling', set: props.?autoScaling != null }
   { field: 'extensions', set: !empty(props.?extensions ?? {}) }
-  { field: 'volumes', set: !empty(props.?volumes ?? {}) }
   { field: 'platformOptions', set: !empty(props.?platformOptions ?? {}) }
 ], f => f.set), f => f.field), flatten(map(declared, item => containerUnsupported(item.key, item.value))))
 
@@ -149,41 +147,143 @@ func plainEnv(alias string, values array) array =>
 // Other resources follow the Kubernetes Recipe: top-level scalars and nested
 // properties become CONNECTION_<ALIAS>_<PROPERTY>, and a nested property wins
 // over a top-level one with the same name. Values Radius marks sensitive are
-// redacted to null and skipped. Secret material (Radius.Security/secrets,
-// producer secret references and secretName) needs Key Vault-backed ACA
-// secrets, which this Recipe doesn't create, so it is left out. A property
-// that shares its name with a producer secret reference is left out too,
-// because the Kubernetes Recipe replaces it with the secret.
+// redacted to null. Secret-backed names take precedence over plain values.
 func keepTopLevel(p object, hidden array) bool => p.value != null && !contains(hidden, toUpper(p.key)) && !contains(['recipe', 'secrets', 'status', 'provisioningState', 'awsIamPolicy', 'properties', 'secretName'], p.key)
 
 func keepNested(p object, hidden array) bool => p.value != null && !contains(hidden, toUpper(p.key)) && !contains(['recipe', 'secrets', 'status', 'provisioningState', 'awsIamPolicy', 'secretName'], p.key)
 
 func upperKeys(values object) array => map(items(values), n => toUpper(n.key))
 
-func resourceEnv(alias string, resource object) array => concat(
-  plainEnv(alias, filter(items(resource), p => keepTopLevel(p, concat(upperKeys(resource.?properties ?? {}), upperKeys(resource.?secrets ?? {}))))),
-  plainEnv(alias, filter(items(resource.?properties ?? {}), p => keepNested(p, upperKeys(resource.?secrets ?? {}))))
+func resourceEnv(alias string, resource object, secretKeys array) array => concat(
+  plainEnv(alias, filter(items(resource), p => keepTopLevel(p, concat(upperKeys(resource.?properties ?? {}), secretKeys)))),
+  plainEnv(alias, filter(items(resource.?properties ?? {}), p => keepNested(p, secretKeys)))
 )
 
-func connectionEnv(alias string, source string, resource object) array =>
-  (resource.?type ?? '') =~ 'Radius.Compute/containers'
-    ? [{ name: toUpper('CONNECTION_${alias}_HOSTS'), value: string(peerHosts(resource.properties)) }]
-    : (resource.?type ?? '') =~ 'Radius.Security/secrets' || contains(toLower(source), '/radius.security/secrets/')
-      ? []
-      : resourceEnv(alias, resource)
+func isSecret(link object) bool =>
+  (link.resource.?type ?? '') =~ 'Radius.Security/secrets' || contains(toLower(link.source), '/radius.security/secrets/')
 
-var generatedEnv = flatten(map(filter(links, link => link.enabled), link => connectionEnv(link.alias, link.source, link.resource)))
+var connectedSecrets = union(map(filter(links, link => isSecret(link)), link => {
+  id: toLower(link.source)
+  name: last(split(toLower(link.source), '/'))
+  outputs: link.resource.?properties.?status.?computedValues ?? {}
+}), [])
+
+func lookupSecret(secrets array, id string, name string) object =>
+  oneSecret(filter(secrets, secret => empty(id) ? secret.name == toLower(name) : secret.id == toLower(id)), empty(id) ? name : id)
+
+func oneSecret(matches array, source string) object =>
+  length(matches) == 1 ? matches[0] : fail('Connect exactly one Key Vault-backed Radius secret matching ${source}.')
+
+func secretUrls(secret object) object =>
+  !empty(secret.outputs.?keyVaultUrls ?? {}) ? secret.outputs.keyVaultUrls
+    : fail('Connected Radius secret ${secret.name} does not provide ACA Key Vault URLs.')
+
+func secretRef(secret object, key string) string =>
+  contains(map(items(secretUrls(secret)), entry => entry.key), key)
+    ? 's-${uniqueString(secret.id, key)}'
+    : fail('Connected Radius secret ${secret.name} does not have key ${key}.')
+
+func allSecretRefs(secret object) array =>
+  map(items(secretUrls(secret)), entry => { key: entry.key, ref: secretRef(secret, entry.key) })
+
+func secretEnv(alias string, refs array) array =>
+  map(refs, entry => { name: toUpper('CONNECTION_${alias}_${entry.key}'), secretRef: entry.ref })
+
+// Radius gives the consumer source IDs and keys, not producer secret values.
+func producerRefs(link object, secrets array) array =>
+  !empty(link.resource.?secrets ?? {})
+    ? map(items(link.resource.secrets), entry => {
+        key: entry.key
+        ref: secretRef(lookupSecret(secrets, entry.value.source, ''), entry.value.key)
+      })
+    : namedProducerRefs(link, secrets, link.resource.?secretName ?? link.resource.?properties.?secretName ?? link.resource.?properties.?secrets.?secretName ?? '')
+
+func namedProducerRefs(link object, secrets array, name string) array =>
+  empty(name) ? [] : allSecretRefs(lookupSecret(secrets, '${split(toLower(link.source), '/providers/')[0]}/providers/radius.security/secrets/${toLower(name)}', ''))
+
+func producerEnv(link object, refs array) array => concat(
+  resourceEnv(link.alias, link.resource, map(refs, entry => toUpper(entry.key))),
+  secretEnv(link.alias, refs)
+)
+
+func connectionEnv(link object, secrets array) array =>
+  (link.resource.?type ?? '') =~ 'Radius.Compute/containers'
+    ? [{ name: toUpper('CONNECTION_${link.alias}_HOSTS'), value: string(peerHosts(link.resource.properties)) }]
+    : isSecret(link)
+      ? secretEnv(link.alias, allSecretRefs(lookupSecret(secrets, link.source, '')))
+      : producerEnv(link, producerRefs(link, secrets))
+
+var generatedEnv = flatten(map(filter(links, link => link.enabled), link => connectionEnv(link, connectedSecrets)))
 var checkedGeneratedEnv = length(union(map(generatedEnv, e => e.name), [])) == length(generatedEnv)
   ? generatedEnv
   : fail('Connection environment variable names collide after uppercasing. Rename a connection or set disableDefaultEnvVars on one of them.')
 
 // Explicit environment variables take precedence over generated connection variables.
-func environment(env array, generated array) array => concat(
+func environment(env array, generated array, secrets array) array => concat(
   map(env, e => e.value.?valueFrom == null && e.value.?value != null
     ? { name: e.key, value: e.value.value }
-    : fail('Environment variable ${e.key}: the Azure Container Apps Recipe supports only literal values.')),
+    : e.value.?value == null && !empty(e.value.?valueFrom.?secretKeyRef.?secretName ?? '') && !empty(e.value.?valueFrom.?secretKeyRef.?key ?? '')
+      ? { name: e.key, secretRef: secretRef(lookupSecret(secrets, '', e.value.valueFrom.secretKeyRef.secretName), e.value.valueFrom.secretKeyRef.key) }
+      : fail('Environment variable ${e.key}: specify a literal value or a secretKeyRef with secretName and key.')),
   filter(generated, g => !contains(map(env, e => e.key), g.name))
 )
+
+func storageBinding(volume object, connections array, environmentId string) string =>
+  oneStorage(filter(connections, link => link.source =~ (volume.?resourceId ?? '') && (link.resource.?type ?? '') =~ 'Radius.Compute/persistentVolumes'), environmentId)
+
+func oneStorage(links array, environmentId string) string =>
+  length(links) == 1
+    ? checkedStorage(links[0].resource.properties.?status.?computedValues ?? {}, environmentId)
+    : fail('Connect exactly one persistent volume matching the declared resourceId.')
+
+func checkedStorage(outputs object, environmentId string) string =>
+  (outputs.?acaEnvironmentId ?? '') =~ environmentId && !empty(outputs.?storageName ?? '')
+    ? outputs.storageName
+    : fail('The connected persistent volume must provide an Azure Files binding for this ACA environment.')
+
+func filePath(key string) string =>
+  empty(key) || contains(['.', '..'], key) || contains(key, '/') || contains(key, '\\')
+    ? fail('Secret volume keys must be flat file names.')
+    : key
+
+func appVolume(volume object, connections array, environmentId string, secrets array) object =>
+  volume.?emptyDir != null || (volume.?persistentVolume == null) == (volume.?secretName == null)
+    ? fail('Volumes must declare either a persistentVolume or a secretName. ACA does not support emptyDir in this Recipe.')
+    : volume.?persistentVolume != null
+      ? (volume.persistentVolume.?accessMode ?? 'ReadWriteOnce') == 'ReadWriteMany'
+        ? { storageType: 'AzureFile', storageName: storageBinding(volume.persistentVolume, connections, environmentId) }
+        : fail('ACA persistent volume mounts require accessMode ReadWriteMany.')
+      : {
+          storageType: 'Secret'
+          secrets: map(allSecretRefs(lookupSecret(secrets, '', volume.secretName)), entry => {
+            secretRef: entry.ref
+            path: filePath(entry.key)
+          })
+        }
+
+func mountPath(path string, paths array) string =>
+  absolutePath(path) && length(filter(paths, other => other == path || startsWith(other, '${path}/'))) == 1
+    ? path
+    : fail('Mount path ${path} must be absolute, non-root, and must not overlap another mount path.')
+
+func absolutePath(path string) bool =>
+  startsWith(path, '/') && !endsWith(path, '/') && !contains(path, '//') && !contains(split(path, '/'), '.') && !contains(split(path, '/'), '..')
+
+func volumeName(key string) string => 'v-${uniqueString(key)}'
+
+func containerMounts(mounts array, declaredVolumes array) array => map(mounts, mount => {
+  volumeName: contains(declaredVolumes, mount.volumeName)
+    ? volumeName(mount.volumeName)
+    : fail('Mount refers to undeclared volume ${mount.volumeName}.')
+  mountPath: mountPath(mount.mountPath, map(mounts, entry => entry.mountPath))
+})
+
+var volumes = items(props.?volumes ?? {})
+var volumeKeys = map(volumes, volume => volume.key)
+var mountedKeys = flatten(map(declared, item => map(item.value.?volumeMounts ?? [], mount => mount.volumeName)))
+var appVolumes = map(volumes, volume => !contains(mountedKeys, volume.key)
+  ? fail('Volume ${volume.key} must be mounted by a container.')
+  : { name: volumeName(volume.key), ...appVolume(volume.value, links, acaEnvironmentId, connectedSecrets) })
 
 var containers = map(declared, item => {
   name: toLower(item.key)
@@ -191,13 +291,45 @@ var containers = map(declared, item => {
   command: item.value.?command
   args: item.value.?args
   resources: allocation(decimalCpu(split(requests(item.value).?cpu ?? '', '.')), requests(item.value).?memoryInMib ?? 0)
-  env: environment(items(item.value.?env ?? {}), checkedGeneratedEnv)
+  env: environment(items(item.value.?env ?? {}), checkedGeneratedEnv, connectedSecrets)
   probes: probes(item.value)
+  volumeMounts: containerMounts(item.value.?volumeMounts ?? [], volumeKeys)
 })
+
+var usedRefs = concat(
+  flatten(map(containers, container => map(container.env, env => env.?secretRef ?? ''))),
+  flatten(map(appVolumes, volume => map(volume.?secrets ?? [], entry => entry.secretRef)))
+)
+
+func versionlessUrl(url string) string =>
+  startsWith(url, 'https://') && length(split(url, '/')) == 5 && split(url, '/')[3] == 'secrets' && !empty(split(url, '/')[2]) && !empty(last(split(url, '/'))) && !contains(url, '?') && !contains(url, '#')
+    ? url
+    : fail('ACA secrets require versionless HTTPS Key Vault URLs.')
+
+func readerIdentity(id string) string =>
+  length(split(id, '/')) == 9 && startsWith(toLower(id), '/subscriptions/') && contains(toLower(id), '/providers/microsoft.managedidentity/userassignedidentities/') && !empty(last(split(id, '/')))
+    ? id
+    : fail('ACA Key Vault references require a user-assigned managed identity.')
+
+func keyVaultReferences(secret object, refs array) array => map(
+  filter(items(secret.outputs.?keyVaultUrls ?? {}), entry => contains(refs, 's-${uniqueString(secret.id, entry.key)}')),
+  entry => {
+    name: 's-${uniqueString(secret.id, entry.key)}'
+    keyVaultUrl: versionlessUrl(entry.value)
+    identity: readerIdentity(secret.outputs.?userAssignedIdentityId ?? '')
+  }
+)
+
+var appSecrets = flatten(map(connectedSecrets, secret => keyVaultReferences(secret, usedRefs)))
+var identities = union(map(appSecrets, entry => entry.identity), [])
 
 resource app 'Microsoft.App/containerApps@2025-01-01' = {
   name: checkedName
   location: empty(acaLocation) ? resourceGroup().location : acaLocation
+  identity: empty(identities) ? { type: 'None' } : {
+    type: 'UserAssigned'
+    userAssignedIdentities: toObject(identities, id => id, id => {})
+  }
   tags: {
     'radapp.io-resource': context.resource.name
     'radapp.io-application': context.application.?name ?? ''
@@ -209,6 +341,10 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       : fail('acaEnvironmentId must identify a managed environment in the Azure provider resource group.')
     configuration: {
       activeRevisionsMode: 'Single'
+      secrets: length(union(map(appSecrets, entry => entry.name), [])) == length(appSecrets)
+        ? appSecrets
+        : fail('ACA secret references collide.')
+      identitySettings: map(identities, id => { identity: id, lifecycle: 'None' })
       ingress: listener == null ? null : {
         external: false
         allowInsecure: false
@@ -218,6 +354,9 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
     }
     template: {
       scale: scale
+      volumes: length(union(map(appVolumes, volume => volume.name), [])) == length(appVolumes)
+        ? appVolumes
+        : fail('ACA volume names collide.')
       containers: totalMiB <= 4096
         ? containers
         : fail('The containers together must not request more than 2 CPU and 4096 MiB per replica.')

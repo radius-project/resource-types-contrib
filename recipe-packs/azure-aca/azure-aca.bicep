@@ -29,6 +29,21 @@ resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           allowHttpRoutes: allowHttpRoutes
         }
       }
+      'Radius.Compute/persistentVolumes': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/azure-aca-recipes/persistentvolumes:latest'
+        parameters: {
+          acaEnvironmentId: acaEnvironmentId
+          acaLocation: acaLocation
+        }
+      }
+      'Radius.Security/secrets': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/azure-aca-recipes/secrets:latest'
+        parameters: {
+          acaLocation: acaLocation
+        }
+      }
     }
   }
 }

@@ -16,8 +16,12 @@ The pack is in development. It is not yet part of a Recipe Pack release, so its 
 | --- | --- | --- |
 | `Radius.Compute/containers` | Bicep | `ghcr.io/radius-project/azure-aca-recipes/containers` |
 | `Radius.Compute/routes` | Bicep | `ghcr.io/radius-project/azure-aca-recipes/routes` |
+| `Radius.Compute/persistentVolumes` | Bicep | `ghcr.io/radius-project/azure-aca-recipes/persistentvolumes` |
+| `Radius.Security/secrets` | Bicep | `ghcr.io/radius-project/azure-aca-recipes/secrets` |
 
-Secrets, volumes, Dapr, autoscaling, init containers, private registries and TCP between apps are not supported yet. The Recipes reject properties they cannot honor with an error that names them; see the [containers](../../Compute/containers/README.md#azure-container-apps-recipe) and [routes](../../Compute/routes/README.md#azure-container-apps-recipe) READMEs for the full list.
+The [secrets Recipe](../../Security/secrets/README.md#azure-container-apps-recipe) provisions Key Vault-backed generic secrets. The [persistent volumes Recipe](../../Compute/persistentVolumes/README.md#azure-container-apps-recipe) provisions SMB storage for `ReadWriteMany` mounts. Dapr, autoscaling, init containers, private registries and TCP between apps are not supported yet. See the [containers](../../Compute/containers/README.md#azure-container-apps-recipe) and [routes](../../Compute/routes/README.md#azure-container-apps-recipe) READMEs for the full list.
+
+On the first deployment, ACA can fail to read a newly granted Key Vault secret while the reader role propagates. If ACA reports that it cannot get the value using the managed identity, wait for the role assignment to propagate and retry. After deleting a Radius secret, use a different secret name or have an authorized operator purge its specific soft-deleted vault before recreating the same secret in the same group.
 
 ## Parameters
 
@@ -77,6 +81,6 @@ AZURE_LOCATION=westus3 \
 make test-aca-e2e
 ```
 
-The service principal needs Contributor on the subscription, because the test creates its own resource group. The test needs Bash 5, GNU `timeout`, Docker, kind, kubectl, Helm, the Azure CLI, the Radius CLI, jq and Node (the version in `.node-version`). On macOS, install `bash` and `coreutils` with Homebrew and put `$(brew --prefix coreutils)/libexec/gnubin` on your `PATH` so that `timeout` is found. `AZURE_RESOURCE_GROUP` optionally names the new group (default `aca-e2e-<random>`); the test refuses to use a group that already exists and only deletes a group that carries its own `rtcAcaRun` tag.
+The test principal needs Contributor on the subscription to create the resource group, plus permission to assign and remove Key Vault Secrets User for its per-vault reader identities. It also needs `Microsoft.KeyVault/locations/deletedVaults/read` and `Microsoft.KeyVault/locations/deletedVaults/purge/action` at subscription scope (the Key Vault Purge Operator role supplies vault purge access). The test requires Bash 5, GNU `timeout`, Docker, kind, kubectl, Helm, the Azure CLI, the Radius CLI, jq, OpenSSL and Node (the version in `.node-version`). On macOS, install `bash` and `coreutils` with Homebrew and put `$(brew --prefix coreutils)/libexec/gnubin` on your `PATH` so that `timeout` is found. `AZURE_RESOURCE_GROUP` optionally names the new group (default `aca-e2e-<random>`); the test refuses to use a group that already exists and only deletes a group that carries its own `rtcAcaRun` tag.
 
-In CI, `test-azure-aca.yaml` runs the same test on pull requests that touch ACA paths (after the approval gate for external pull requests), nightly, and for Radius release candidates. A nightly job deletes any `rrttest-*-aca` resource group older than 6 hours.
+In CI, `test-azure-aca.yaml` runs the same test on pull requests to `main` that touch ACA paths (after the approval gate for external pull requests), nightly, and for Radius release candidates. The nightly run also waits for Key Vault rotation without a new revision. The secrets Recipe copies a test group's `rtcAcaRun` tag onto its vaults so that cleanup can prove their ownership after soft delete. The nightly sweep deletes owned `rrttest-*-aca` groups older than 6 hours and retries purge for matching vaults soft-deleted more than 6 hours ago whose group is gone.
