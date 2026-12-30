@@ -297,23 +297,49 @@ fi
 if run_lib rtc_assert_recipe_result "Radius.Dapr/stateStores" testapp myws >/dev/null 2>&1; then
     fail "Dapr assertion must fail without a namespace"
 fi
-if KUBECTL_WAIT_EXIT_CODE=1 run_lib rtc_assert_recipe_result "Radius.Dapr/secretStores" testapp myws my-ns >/dev/null 2>&1; then
+secret_client='{"items":[{"spec":{"template":{"spec":{}}}}]}'
+if KUBECTL_GET_OUTPUT="$secret_client" KUBECTL_WAIT_EXIT_CODE=1 \
+    run_lib rtc_assert_recipe_result "Radius.Dapr/secretStores" testapp myws my-ns >/dev/null 2>&1; then
     fail "Dapr assertion must fail when a client does not become ready"
 fi
 
-# The secret store assertion gives get access to the allowed secret only, and
-# deletes the access after the clients finish.
+# The secret store assertion gives get access to the allowed secret only, binds
+# it to the allowed client's ServiceAccount, and deletes it after the clients
+# finish. Kubernetes Deployments have no serviceAccountName, so use default.
 : >"$CALL_LOG"
-run_lib rtc_assert_recipe_result "Radius.Dapr/secretStores" testapp myws my-ns >/dev/null \
+KUBECTL_GET_OUTPUT="$secret_client" run_lib rtc_assert_recipe_result "Radius.Dapr/secretStores" testapp myws my-ns >/dev/null \
     || fail "Dapr secret store assertion should pass"
+grep -q -- 'kubectl get deployment -n my-ns -l radapp.io/application=testapp,radapp.io/resource=daprsecretclient -o json' "$CALL_LOG" ||
+    fail "secret store assertion must read the allowed client's Deployment"
 grep -q -- 'kubectl create role dapr-secret-reader-testapp -n my-ns --verb=get --resource=secrets --resource-name=dapr-allowed-secret' "$CALL_LOG" ||
     fail "secret store assertion must give get access to the allowed secret only"
 grep -q -- 'kubectl create rolebinding dapr-secret-reader-testapp -n my-ns --role=dapr-secret-reader-testapp --serviceaccount=my-ns:default' "$CALL_LOG" ||
     fail "secret store assertion must bind the Role to the default ServiceAccount"
 tail -n 1 "$CALL_LOG" | grep -q -- 'kubectl delete rolebinding,role dapr-secret-reader-testapp -n my-ns' ||
     fail "secret store assertion must delete the Role and RoleBinding last"
+
+# EKS runs each container with its own ServiceAccount.
 : >"$CALL_LOG"
-if KUBECTL_WAIT_EXIT_CODE=1 run_lib rtc_assert_recipe_result "Radius.Dapr/secretStores" testapp myws my-ns >/dev/null 2>&1; then
+KUBECTL_GET_OUTPUT='{"items":[{"spec":{"template":{"spec":{"serviceAccountName":"radius-app-daprsecretclient"}}}}]}' \
+    run_lib rtc_assert_recipe_result "Radius.Dapr/secretStores" testapp myws my-ns >/dev/null \
+    || fail "Dapr secret store assertion should pass with a generated ServiceAccount"
+grep -q -- '--serviceaccount=my-ns:radius-app-daprsecretclient' "$CALL_LOG" ||
+    fail "secret store assertion must bind the Role to the client's generated ServiceAccount"
+
+# Without exactly one allowed client, fail before any access is created.
+for clients in '' '{"items":[]}' "{\"items\":[{},{}]}"; do
+    : >"$CALL_LOG"
+    if KUBECTL_GET_OUTPUT="$clients" run_lib rtc_assert_recipe_result "Radius.Dapr/secretStores" testapp myws my-ns >/dev/null 2>&1; then
+        fail "secret store assertion must fail without exactly one allowed client: [$clients]"
+    fi
+    if grep -q -- 'kubectl create' "$CALL_LOG"; then
+        fail "secret store assertion must not create access without the client ServiceAccount"
+    fi
+done
+
+: >"$CALL_LOG"
+if KUBECTL_GET_OUTPUT="$secret_client" KUBECTL_WAIT_EXIT_CODE=1 \
+    run_lib rtc_assert_recipe_result "Radius.Dapr/secretStores" testapp myws my-ns >/dev/null 2>&1; then
     fail "Dapr secret store assertion must fail when a client does not become ready"
 fi
 grep -q -- 'kubectl delete rolebinding,role dapr-secret-reader-testapp' "$CALL_LOG" ||

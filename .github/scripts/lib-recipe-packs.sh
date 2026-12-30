@@ -247,6 +247,17 @@ rtc_resource_type_dir_for_entry() {
     echo "${1#Radius.}"
 }
 
+# Print the image name that publish-bicep-recipes.yaml uses for a Resource Type
+# directory: the lowercase type name, with a "dapr" prefix for Dapr types
+# ("Dapr/stateStores" -> "daprstatestores").
+rtc_recipe_artifact_name() {
+    local type_name="${1##*/}"
+    case "$1" in
+        Dapr/*) echo "dapr${type_name,,}" ;;
+        *) echo "${type_name,,}" ;;
+    esac
+}
+
 # Print every Resource Type directory in a pack, one per line, in file order.
 rtc_list_recipe_pack_types() {
     local pack_id="$1" bicep_file entries resource_type entry_source
