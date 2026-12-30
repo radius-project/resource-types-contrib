@@ -7,6 +7,12 @@ param environment string
 @description('Application name. CI supplies a unique name for deployment and cleanup.')
 param applicationName string = 'dapr-statestores-test'
 
+@description('Unique key for shared Redis; leave the default for an isolated test store.')
+param stateKey string = 'radius-test'
+
+@description('Read without writing to verify state after a client revision change.')
+param readOnly bool = false
+
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
   properties: {
@@ -42,19 +48,17 @@ resource stateClient 'Radius.Compute/containers@2025-08-01-preview' = {
           '-c'
         ]
         args: [
-          loadTextContent('dapr-client.py')
+          '${loadTextContent('../../dapr-test-client.py')}\n${loadTextContent('dapr-client.py')}'
         ]
+        env: {
+          STATE_KEY: { value: stateKey }
+          READ_ONLY: { value: string(readOnly) }
+        }
         readinessProbe: {
-          exec: {
-            command: [
-              '/bin/sh'
-              '-c'
-              'test -f /tmp/dapr-ready'
-            ]
-          }
-          periodSeconds: 2
+          httpGet: { port: 8080, path: '/ready' }
+          periodSeconds: 5
           timeoutSeconds: 5
-          failureThreshold: 150
+          failureThreshold: 10
         }
       }
     }

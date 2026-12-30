@@ -173,7 +173,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 3. **Then delete the group.** An `if: always()` step runs `make cleanup-azure-resources` (the existing script). It deletes the group and waits until Azure confirms it no longer exists.
 4. **Fallback job.** As with ACI, a separate `cleanup-aca-resources` job runs after the test job even if that job was cancelled or its runner was lost. It checks out trusted code from `main`, not the PR, and deletes the same group name.
 5. **Purge soft-deleted Key Vaults.** Deleting a group only soft-deletes its vaults, and those count toward quotas and names for up to 90 days. Cleanup records the live vault names before group deletion. Afterward it purges only deleted vaults whose original resource group and `rtcAcaRun` tags match the run. This also covers vaults Radius already deleted and allows fallback cleanup after the group is gone. Test vaults are created without purge protection. Before enabling the live workflow, grant the CI identity read and purge permissions for deleted vaults at subscription scope. It must also be allowed to assign and remove Key Vault Secrets User on the per-run vaults and `AcrPull` on the per-run registry, including when its role-assignment permissions are conditional.
-6. **Shared Redis (PR D only).** The shared Azure Managed Redis (D5) is not deleted. Each run writes its keys under a run-ID prefix and deletes them at the end. Its Dapr components live in the run's ACA environment, so they go away with the group.
+6. **Shared Redis (PR D only).** The shared Azure Managed Redis (D5) is not deleted. The state and configuration keys include the run's group name. The harness deletes and verifies those exact keys; the fallback job retries after group deletion using trusted code. They expire after two hours if cleanup cannot run. Dapr components live in the run's ACA environment and go away with the group.
 7. **Laptop runs.** `make test-aca-e2e` deletes its group on exit, including on failure or Ctrl+C, using a shell `trap`. It only deletes a group carrying its own run tag. Set `KEEP_RESOURCES=1` to keep everything for debugging. The script then prints the group name and the command to delete it later.
 8. **Leftover sweep.** A nightly job deletes owned `rrttest-*-aca` groups older than 6 hours and purges the vaults they held. If a group is already gone, the sweep retries purge when a vault's original group and owner tag identify the same CI run and the vault was soft-deleted more than 6 hours ago. It does not delete groups from this second pass.
 9. **Proof in the logs.** The final step prints `az group exists` = `false` and the list of purged vaults. The job fails if the group still exists.
@@ -340,8 +340,6 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 ### PR D: Dapr — sidecar, state store, secret store, configuration store, pub/sub
 
-Split into D1 (sidecar and state store) and D2 (secret store, configuration store, pub/sub) if review gets heavy.
-
 **Scope:**
 
 - `extensions.daprSidecar` (`appId`, `appPort`) on containers; ACA-managed Dapr.
@@ -350,49 +348,27 @@ Split into D1 (sidecar and state store) and D2 (secret store, configuration stor
   - configuration store: scoped `configuration.redis` on the same Redis
   - secret store: scoped `secretstores.azure.keyvault`
   - pub/sub: scoped `pubsub.azure.servicebus.topics`
-- How Redis is supplied follows decision D9.
+- PR D implements D9 option (b) for review: bind to existing Azure Managed Redis. The shared Redis Recipe is the place to change ownership later; clients keep using `componentName` and the same Radius schema.
+- Reuse the four shared `Dapr/<type>/test/app.bicep` files and clients. HTTP readiness proves the Dapr operation on both ACA and Kubernetes without an exec probe. Do not include an application sample in this repository; samples are tracked in section 5.
 
 **Automated live checks** (nightly, and on PRs touching Dapr paths): state saved and read back across a client revision; secret store allow and deny; configuration read and missing key; pub/sub message delivered.
 
-**Manual test** (after 4.1 and 4.2, plus these one-time resources):
+**Manual test** (requires an authorized test subscription):
 
-```bash
-# Shared backing services (D5). Redis takes ~10-15 min.
-az redisenterprise create -n aca-test-redis -g aca-test-rg -l $AZURE_LOCATION --sku Balanced_B0
-az identity create -n aca-test-dapr -g aca-test-rg            # identity Dapr components use
-# grant aca-test-dapr data access on Redis (Entra access policy), Key Vault Secrets User on aca-test-kv, Service Bus Data Owner on aca-test-sb
-az keyvault create -n aca-test-kv -g aca-test-rg --enable-rbac-authorization
-az keyvault secret set --vault-name aca-test-kv -n allowed -v hello
-az keyvault secret set --vault-name aca-test-kv -n denied  -v nope
-az servicebus namespace create -n aca-test-sb -g aca-test-rg --sku Standard
-```
+1. Pre-provision Azure Managed Redis with TLS on port 10000 and the `EnterpriseCluster` or `NoCluster` policy. Authorize a user-assigned managed identity for the Dapr components and the signed-in test service principal for the harness. Verify that both ACA and the runner can reach the cache. Use an isolated test cache, not production Redis.
+2. Set the normal ACA test environment (see the [pack's test instructions](../../recipe-packs/azure-aca/README.md#testing)). Run:
 
-Then redeploy the pack with the Dapr parameters pointing at these resources.
+   ```bash
+   RTC_ACA_CHECK_DAPR=true \
+   RTC_ACA_REDIS_ID='<cache ARM ID>' \
+   RTC_ACA_REDIS_IDENTITY_ID='<Dapr identity ARM ID>' \
+   RTC_ACA_REDIS_RUNNER_OBJECT_ID='<runner principal object ID>' \
+   make test-aca-e2e
+   ```
 
-*Sidecar and state store*
-
-1. Use the shared `Dapr/stateStores/test/app.bicep` if its probes are supported by the ACA recipe. The current fixture uses an exec probe; if ACA still rejects exec probes, use a minimal ACA variant with a supported readiness probe.
-2. `az containerapp show -g aca-test-rg -n "$(app daprstateclient)" --query properties.configuration.dapr` → `enabled: true` and the expected `appId`.
-3. `az containerapp env dapr-component list -n aca-test-env -g aca-test-rg -o table` → one `state.redis` component scoped to the client's app ID.
-4. Verify the client can save and read a test key through Dapr. Change its image tag and redeploy; check `rev "$(app daprstateclient)"` for a new revision, then verify the key is still present.
-5. Negative: set `appPort: 3500` → deploy fails (reserved Dapr port).
-
-*Secret store*
-
-1. Deploy the secret store test app (component allowed to read only `allowed`). `curl $(route_url ...)/secret/allowed` → `hello`; `curl .../secret/denied` → `403` or an error from Dapr, not `nope`.
-
-*Configuration store*
-
-1. Use `redis-cli` from the test app to set `feature-x` to `on`. `curl .../config/feature-x` → `on`; `curl .../config/missing` → empty result, `200`.
-
-*Pub/sub*
-
-1. Deploy the pub/sub test app (publisher with a route, headless subscriber with `appPort` callback). `curl -X POST .../publish?id=msg-$RANDOM` → `204`; `curl .../received` within 30 s lists that ID.
-2. `az servicebus topic list --namespace-name aca-test-sb -g aca-test-rg -o table` → the topic exists; subscription for the subscriber only.
-
-*Automated + cleanup*
-
- 1. `make test-aca-e2e` passes (with Dapr enabled), and its group is gone afterwards. No keys with the run's prefix remain in the shared Redis. For the manual steps, delete the apps; `az containerapp env dapr-component list ...` should be empty. Then **delete** `aca-test-redis`, `aca-test-kv` (and purge it with `az keyvault purge -n aca-test-kv`) and `aca-test-sb`. They are the expensive part, and deleting `aca-test-rg` at the end (4.3) removes anything left.
+3. Expect the test to create its own group, Key Vault and Service Bus namespace, then deploy the four shared test apps. It checks ACA's sidecar settings and component scopes and waits for Healthy revisions. The state client must first write and read its value, then read the same value without writing in a new revision. The configuration client must see the seeded key but no value for an absent key.
+4. The allowed secret client must read one Key Vault secret and get an authorization error for the other. The unscoped client must fail to load the component even when it knows the name. The publisher and separate subscriber must both become ready: the subscriber only does so after receiving the test message through Dapr.
+5. After Radius application deletion, expect no Dapr components in the run's ACA environment. At the end expect both test keys absent from Redis, the Azure group gone, and the test vault purged. The shared Redis instance and its existing identity remain.
 
 ---
 

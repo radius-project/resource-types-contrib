@@ -7,6 +7,9 @@ param environment string
 @description('Application name. CI supplies a unique name for deployment and cleanup.')
 param applicationName string = 'dapr-configurationstores-test'
 
+@description('Configuration key seeded by the test runner.')
+param configKey string = 'radius-test-key'
+
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
   properties: {
@@ -27,8 +30,7 @@ resource configStore 'Radius.Dapr/configurationStores@2025-08-01-preview' = {
   }
 }
 
-// The client becomes ready only after it reads the value that the test runner
-// writes to the Recipe-owned Redis.
+// The client becomes ready only after it reads the value that the test runner seeds.
 resource configClient 'Radius.Compute/containers@2025-08-01-preview' = {
   name: 'daprconfigclient'
   properties: {
@@ -43,19 +45,16 @@ resource configClient 'Radius.Compute/containers@2025-08-01-preview' = {
           '-c'
         ]
         args: [
-          loadTextContent('dapr-client.py')
+          '${loadTextContent('../../dapr-test-client.py')}\n${loadTextContent('dapr-client.py')}'
         ]
+        env: {
+          CONFIG_KEY: { value: configKey }
+        }
         readinessProbe: {
-          exec: {
-            command: [
-              '/bin/sh'
-              '-c'
-              'test -f /tmp/dapr-ready'
-            ]
-          }
-          periodSeconds: 2
+          httpGet: { port: 8080, path: '/ready' }
+          periodSeconds: 5
           timeoutSeconds: 5
-          failureThreshold: 150
+          failureThreshold: 10
         }
       }
     }

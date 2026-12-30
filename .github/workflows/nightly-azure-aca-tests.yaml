@@ -27,6 +27,7 @@ jobs:
       version: ${{ inputs.version || 'edge' }}
       check_secret_rotation: true
       check_resource_scaling: true
+      check_dapr: true
     secrets: inherit
 
   sweep-aca-groups:

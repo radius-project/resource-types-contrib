@@ -251,6 +251,14 @@ jobs:
             run: REGISTRY=ghcr.io/radius-project/azure-aca-recipes ./.github/scripts/publish-bicep-recipe.sh persistentvolumes Compute/persistentVolumes/recipes/azure-aca/bicep/azure-aca-persistentvolumes.bicep
           - name: Publish azure-aca secrets
             run: REGISTRY=ghcr.io/radius-project/azure-aca-recipes ./.github/scripts/publish-bicep-recipe.sh secrets Security/secrets/recipes/azure-aca/bicep/azure-aca-secrets.bicep
+          - name: Publish azure-aca Dapr state stores
+            run: REGISTRY=ghcr.io/radius-project/azure-aca-recipes ./.github/scripts/publish-bicep-recipe.sh statestores Dapr/stateStores/recipes/azure-aca/bicep/azure-aca-dapr-statestores.bicep
+          - name: Publish azure-aca Dapr configuration stores
+            run: REGISTRY=ghcr.io/radius-project/azure-aca-recipes ./.github/scripts/publish-bicep-recipe.sh configurationstores Dapr/configurationStores/recipes/azure-aca/bicep/azure-aca-dapr-configurationstores.bicep
+          - name: Publish azure-aca Dapr secret stores
+            run: REGISTRY=ghcr.io/radius-project/azure-aca-recipes ./.github/scripts/publish-bicep-recipe.sh secretstores Dapr/secretStores/recipes/azure-aca/bicep/azure-aca-dapr-secretstores.bicep
+          - name: Publish azure-aca Dapr pub/sub brokers
+            run: REGISTRY=ghcr.io/radius-project/azure-aca-recipes ./.github/scripts/publish-bicep-recipe.sh pubsubbrokers Dapr/pubSubBrokers/recipes/azure-aca/bicep/azure-aca-dapr-pubsubbrokers.bicep
           # AWS recipes wired by the aws-eks recipe pack.
           - name: Publish aws-eks search
             run: REGISTRY=ghcr.io/radius-project/aws-eks-recipes ./.github/scripts/publish-bicep-recipe.sh search AI/search/recipes/aws/bicep/aws-opensearch.bicep

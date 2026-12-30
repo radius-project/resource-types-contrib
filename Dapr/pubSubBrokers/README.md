@@ -54,6 +54,10 @@ A connection from a container to this resource does not limit which Dapr apps ca
 
 The Recipe does not set `scopes` from connections, because the Recipe context does not include the connected containers. If `scopes` is not set, the component is open to all Dapr apps in the namespace. This is the same as the legacy behavior.
 
+## Azure Container Apps Recipe
+
+The [ACA Recipe Pack](../../recipe-packs/azure-aca/README.md#dapr-bindings) binds `pubsub.azure.servicebus.topics` (version `v1`) to an existing Service Bus topic using `daprPubSub`. Create the topic and an active non-session subscription named after the approved subscriber's Dapr app ID. Grant the binding's managed identity the necessary sender and receiver access. The Recipe deploys the scoped Dapr component and returns its `componentName`; Dapr does not manage Service Bus entities. Use the shared [test app](test/app.bicep) with `aca` enabled as a reference: omit `componentType` for the platform default, declare the approved `scopes`, and use `CONNECTION_PUBSUB_COMPONENTNAME` from the connection. Custom metadata, `auth`, and `recipe.parameters` are not supported.
+
 ## Migrate from Applications.Dapr/pubSubBrokers
 
 | Legacy property | New property |

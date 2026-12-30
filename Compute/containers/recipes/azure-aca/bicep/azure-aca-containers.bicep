@@ -3,6 +3,8 @@
 // together in every replica, and at most one HTTP port gets internal ingress.
 // Exposure to clients outside the environment goes through Radius.Compute/routes.
 
+import { componentIdentity, validAppId } from '../../../../../Dapr/aca-dapr.bicep'
+
 @description('Radius containers context and resolved connections.')
 @secure()
 param context object
@@ -18,6 +20,18 @@ param acrLoginServer string = ''
 
 @description('Full ARM ID of the user-assigned managed identity with pull access to acrLoginServer.')
 param acrPullIdentityId string = ''
+
+@description('Platform-approved Dapr state store binding.')
+param daprStateStore object = {}
+
+@description('Platform-approved Dapr configuration store binding.')
+param daprConfigurationStore object = {}
+
+@description('Platform-approved Dapr secret store binding.')
+param daprVault object = {}
+
+@description('Platform-approved Dapr pub/sub binding.')
+param daprPubSub object = {}
 
 var props = context.resource.properties
 var appName = 'ca-${context.azure.resourceNameHash}'
@@ -35,14 +49,14 @@ func containerUnsupported(name string, spec object) array => map(filter([
 
 var unsupported = concat(map(filter([
   { field: 'restartPolicy other than Always', set: (props.?restartPolicy ?? 'Always') != 'Always' }
-  { field: 'extensions', set: !empty(props.?extensions ?? {}) }
+  { field: 'extensions other than daprSidecar', set: !empty(filter(items(props.?extensions ?? {}), e => e.key != 'daprSidecar')) }
   { field: 'platformOptions', set: !empty(props.?platformOptions ?? {}) }
 ], f => f.set), f => f.field), flatten(map(declared, item => containerUnsupported(item.key, item.value))))
 
 // Radius applies a resource's recipe.parameters on top of the Recipe Pack's
 // parameters, so an app could otherwise replace the platform's settings.
 // Every parameter this Recipe takes from the pack belongs in this list.
-var packParameters = ['acaenvironmentid', 'acalocation', 'acrloginserver', 'acrpullidentityid']
+var packParameters = ['acaenvironmentid', 'acalocation', 'acrloginserver', 'acrpullidentityid', 'daprstatestore', 'daprconfigurationstore', 'daprvault', 'daprpubsub']
 var overrides = filter(map(items(props.?recipe.?parameters ?? {}), p => p.key), key => contains(packParameters, toLower(key)))
 
 var checkedName = !empty(overrides)
@@ -66,6 +80,24 @@ var listener = length(ports) > 1
   : !empty(ports) && (ports[0].protocol != 'TCP' || ports[0].targetPort < 1 || ports[0].targetPort > 65535)
     ? fail('The port must use TCP and be between 1 and 65535.')
     : ports[?0]
+
+var sidecar = props.?extensions.?daprSidecar
+var daprAppId = sidecar.?appId ?? appName
+var daprAppPort = sidecar.?appPort ?? listener.?targetPort
+var dapr = sidecar == null ? { enabled: false }
+  : !empty(filter(items(sidecar), setting => !contains(['appId', 'appPort'], setting.key)))
+    ? fail('ACA daprSidecar supports only appId and appPort.')
+    : !validAppId(daprAppId)
+      ? fail('Dapr appId must be 1-32 lowercase letters, digits or single hyphens, starting with a letter and ending with a letter or digit.')
+      : contains([3500, 50001], daprAppPort ?? 0) || contains([3500, 50001], listener.?targetPort ?? 0)
+        ? fail('Dapr reserves ports 3500 and 50001. Choose other ingress and app ports.')
+        : daprAppPort != null && (daprAppPort < 1 || daprAppPort > 65535)
+          ? fail('Dapr appPort must be between 1 and 65535.')
+          : {
+              enabled: true
+              appId: daprAppId
+              ...(daprAppPort == null ? {} : { appPort: daprAppPort, appProtocol: 'http' })
+            }
 
 func resourceTarget(target object) object =>
   (target.?averageUtilization ?? 0) >= 1 && (target.?averageUtilization ?? 0) <= 100
@@ -200,6 +232,17 @@ func resourceEnv(alias string, resource object, secretKeys array) array => conca
 func isSecret(link object) bool =>
   (link.resource.?type ?? '') =~ 'Radius.Security/secrets' || contains(toLower(link.source), '/radius.security/secrets/')
 
+func daprLinks(links array, resourceType string) array =>
+  filter(links, link => (link.resource.?type ?? '') =~ 'Radius.Dapr/${resourceType}')
+
+var enabledAppId = sidecar == null ? '' : daprAppId
+var daprIdentities = union(
+  componentIdentity(context, daprStateStore, daprLinks(links, 'stateStores'), acaEnvironmentId, enabledAppId),
+  componentIdentity(context, daprConfigurationStore, daprLinks(links, 'configurationStores'), acaEnvironmentId, enabledAppId),
+  componentIdentity(context, daprVault, daprLinks(links, 'secretStores'), acaEnvironmentId, enabledAppId),
+  componentIdentity(context, daprPubSub, daprLinks(links, 'pubSubBrokers'), acaEnvironmentId, enabledAppId)
+)
+
 var connectedSecrets = union(map(filter(links, link => isSecret(link)), link => {
   id: toLower(link.source)
   name: last(split(toLower(link.source), '/'))
@@ -249,7 +292,12 @@ func connectionEnv(link object, secrets array) array =>
     ? [{ name: toUpper('CONNECTION_${link.alias}_HOSTS'), value: string(peerHosts(link.resource.properties)) }]
     : isSecret(link)
       ? secretEnv(link.alias, allSecretRefs(lookupSecret(secrets, link.source, '')))
-      : producerEnv(link, producerRefs(link, secrets))
+      : contains(['radius.dapr/statestores', 'radius.dapr/configurationstores', 'radius.dapr/secretstores', 'radius.dapr/pubsubbrokers'], toLower(link.resource.?type ?? ''))
+        ? [{
+            name: toUpper('CONNECTION_${link.alias}_COMPONENTNAME')
+            value: link.resource.properties.?status.?computedValues.?componentName ?? fail('The connected ACA Dapr component has no computed name.')
+          }]
+        : producerEnv(link, producerRefs(link, secrets))
 
 var generatedEnv = flatten(map(filter(links, link => link.enabled), link => connectionEnv(link, connectedSecrets)))
 var checkedGeneratedEnv = length(union(map(generatedEnv, e => e.name), [])) == length(generatedEnv)
@@ -381,8 +429,10 @@ var useRegistry = empty(registry) && empty(acrPullIdentityId) ? false
   : !validAcrServer(registry, first(split(registry, '.'))) || !isUserAssignedIdentity(acrPullIdentityId, split(acrPullIdentityId, '/'))
     ? fail('Set acrLoginServer to an ACR login server (<registry>.azurecr.io) and acrPullIdentityId to its full user-assigned managed identity ARM ID together.')
     : !empty(filter(declared, item => contains(item.value.image, '/') && first(split(item.value.image, '/')) =~ registry))
-var pullIdentity = filter(vaultIdentities, id => id =~ acrPullIdentityId)[?0] ?? acrPullIdentityId
-var identities = union(vaultIdentities, useRegistry ? [pullIdentity] : [])
+var connectedIdentities = reduce(daprIdentities, vaultIdentities, (ids, id) =>
+  empty(filter(ids, existing => existing =~ id)) ? concat(ids, [id]) : ids)
+var pullIdentity = filter(connectedIdentities, id => id =~ acrPullIdentityId)[?0] ?? acrPullIdentityId
+var identities = union(connectedIdentities, useRegistry ? [pullIdentity] : [])
 
 resource app 'Microsoft.App/containerApps@2025-01-01' = {
   name: checkedName
@@ -402,11 +452,15 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       : fail('acaEnvironmentId must identify a managed environment in the Azure provider resource group.')
     configuration: {
       activeRevisionsMode: 'Single'
+      dapr: dapr
       registries: useRegistry ? [{ server: registry, identity: pullIdentity }] : []
       secrets: length(union(map(appSecrets, entry => entry.name), [])) == length(appSecrets)
         ? appSecrets
         : fail('ACA secret references collide.')
-      identitySettings: map(identities, id => { identity: id, lifecycle: 'None' })
+      identitySettings: map(identities, id => {
+        identity: id
+        lifecycle: empty(filter(daprIdentities, daprIdentity => id =~ daprIdentity)) ? 'None' : 'Main'
+      })
       ingress: listener == null ? null : {
         external: false
         allowInsecure: false

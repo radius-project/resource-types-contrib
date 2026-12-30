@@ -46,6 +46,7 @@ function stage(t, files, config = radiusConfig) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtc-aca-'));
   t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
   for (const [target, source] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, target)), { recursive: true });
     // Snapshots omit secure inputs, so drop the decorator in this temporary copy only.
     fs.writeFileSync(path.join(dir, target),
       fs.readFileSync(path.join(root, source), 'utf8').replace(/^@secure\(\)\r?\n/m, ''));
@@ -75,7 +76,7 @@ function snapshot(dir, template, params) {
 }
 
 // Compiles a test app against the checkout's schema for the given Resource Type YAML files.
-function compileApp(t, app, schemas) {
+function compileApp(t, app, schemas, assets = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtc-aca-app-'));
   t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
   const extensions = { ...radiusConfig.extensions };
@@ -85,8 +86,11 @@ function compileApp(t, app, schemas) {
     extensions[alias] = `./${alias}.tgz`;
   }
   fs.writeFileSync(path.join(dir, 'bicepconfig.json'), JSON.stringify({ ...radiusConfig, extensions }));
-  fs.copyFileSync(path.join(root, app), path.join(dir, 'app.bicep'));
-  return JSON.parse(run(bicep, ['build', 'app.bicep', '--stdout'], { cwd: dir }));
+  for (const file of [app, ...assets]) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.copyFileSync(path.join(root, file), path.join(dir, file));
+  }
+  return JSON.parse(run(bicep, ['build', app, '--stdout'], { cwd: dir }));
 }
 
 module.exports = {

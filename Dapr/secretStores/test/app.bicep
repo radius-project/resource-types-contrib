@@ -7,6 +7,9 @@ param environment string
 @description('Application name. CI supplies a unique name for deployment and cleanup.')
 param applicationName string = 'dapr-secretstores-test'
 
+@description('Use the harness-provisioned RBAC Key Vault rather than Radius-managed Kubernetes Secrets.')
+param aca bool = false
+
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
   properties: {
@@ -15,7 +18,7 @@ resource app 'Radius.Core/applications@2025-08-01-preview' = {
 }
 
 // The Kubernetes Secret Recipe creates a Kubernetes secret with the resource name.
-resource allowedSecret 'Radius.Security/secrets@2025-08-01-preview' = {
+resource allowedSecret 'Radius.Security/secrets@2025-08-01-preview' = if (!aca) {
   name: 'dapr-allowed-secret'
   properties: {
     environment: environment
@@ -28,7 +31,7 @@ resource allowedSecret 'Radius.Security/secrets@2025-08-01-preview' = {
   }
 }
 
-resource deniedSecret 'Radius.Security/secrets@2025-08-01-preview' = {
+resource deniedSecret 'Radius.Security/secrets@2025-08-01-preview' = if (!aca) {
   name: 'dapr-denied-secret'
   properties: {
     environment: environment
@@ -55,7 +58,7 @@ resource secretStore 'Radius.Dapr/secretStores@2025-08-01-preview' = {
   }
 }
 
-// Ready only after it reads the allowed secret and Kubernetes denies the other secret.
+// Ready only after it reads the allowed secret and the backend denies the other secret.
 resource allowedClient 'Radius.Compute/containers@2025-08-01-preview' = {
   name: 'daprsecretclient'
   properties: {
@@ -70,30 +73,25 @@ resource allowedClient 'Radius.Compute/containers@2025-08-01-preview' = {
           '-c'
         ]
         args: [
-          loadTextContent('dapr-client.py')
+          '${loadTextContent('../../dapr-test-client.py')}\n${loadTextContent('dapr-client.py')}'
         ]
         env: {
           ROLE: {
             value: 'allowed'
           }
           ALLOWED_SECRET: {
-            value: allowedSecret.name
+            value: aca ? 'dapr-allowed-secret' : allowedSecret!.name
           }
           DENIED_SECRET: {
-            value: deniedSecret.name
+            value: aca ? 'dapr-denied-secret' : deniedSecret!.name
           }
+          SECRET_VALUE_KEY: { value: aca ? 'dapr-allowed-secret' : 'token' }
         }
         readinessProbe: {
-          exec: {
-            command: [
-              '/bin/sh'
-              '-c'
-              'test -f /tmp/dapr-ready'
-            ]
-          }
-          periodSeconds: 2
+          httpGet: { port: 8080, path: '/ready' }
+          periodSeconds: 5
           timeoutSeconds: 5
-          failureThreshold: 150
+          failureThreshold: 10
         }
       }
     }
@@ -110,8 +108,8 @@ resource allowedClient 'Radius.Compute/containers@2025-08-01-preview' = {
   }
 }
 
-// Ready only after Dapr denies the secret store to this app ID. It has the same
-// connection as the allowed client, but its app ID is not in the scopes.
+// ACA denies an unapproved connection at deployment time. Pass only the name
+// there so the unscoped client can still attempt to use the Dapr API.
 resource deniedClient 'Radius.Compute/containers@2025-08-01-preview' = {
   name: 'daprsecretdenied'
   properties: {
@@ -126,34 +124,31 @@ resource deniedClient 'Radius.Compute/containers@2025-08-01-preview' = {
           '-c'
         ]
         args: [
-          loadTextContent('dapr-client.py')
+          '${loadTextContent('../../dapr-test-client.py')}\n${loadTextContent('dapr-client.py')}'
         ]
         env: {
           ROLE: {
             value: 'denied'
           }
           ALLOWED_SECRET: {
-            value: allowedSecret.name
+            value: aca ? 'dapr-allowed-secret' : allowedSecret!.name
           }
           DENIED_SECRET: {
-            value: deniedSecret.name
+            value: aca ? 'dapr-denied-secret' : deniedSecret!.name
           }
+          ...(aca ? {
+            CONNECTION_SECRETSTORE_COMPONENTNAME: { value: secretStore.properties.componentName }
+          } : {})
         }
         readinessProbe: {
-          exec: {
-            command: [
-              '/bin/sh'
-              '-c'
-              'test -f /tmp/dapr-ready'
-            ]
-          }
-          periodSeconds: 2
+          httpGet: { port: 8080, path: '/ready' }
+          periodSeconds: 5
           timeoutSeconds: 5
-          failureThreshold: 150
+          failureThreshold: 10
         }
       }
     }
-    connections: {
+    connections: aca ? {} : {
       secretstore: {
         source: secretStore.id
       }

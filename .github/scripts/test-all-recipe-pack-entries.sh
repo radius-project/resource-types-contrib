@@ -118,6 +118,12 @@ for pack_id in "${packs[@]}"; do
     scoped_types=""
     while IFS= read -r resource_type_dir; do
         [[ -n "$resource_type_dir" ]] || continue
+        # ACA Dapr entries use the same test apps but require the platform
+        # bindings and ordered backing-service checks in aca-e2e-checks.sh.
+        if [[ "$pack_id" == azure-aca && "$resource_type_dir" == Dapr/* ]]; then
+            echo "==> SKIPPED: $resource_type_dir is covered only by the opt-in ACA Dapr lifecycle checks."
+            continue
+        fi
         if ! rtc_matches_openai_test_scope "$resource_type_dir" "$platform_group"; then
             continue
         fi

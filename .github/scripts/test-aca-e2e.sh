@@ -33,6 +33,8 @@
 #           RTC_ACA_RUN_OWNER (ownership tag; default random),
 #           RTC_ACA_USE_PUBLISHED_PACK=true to use the pack's published
 #           Recipes instead of building them locally, KEEP_RESOURCES=1.
+#           RTC_ACA_CHECK_DAPR=true with RTC_ACA_REDIS_ID,
+#           RTC_ACA_REDIS_IDENTITY_ID and RTC_ACA_REDIS_RUNNER_OBJECT_ID.
 #
 # Usage: test-aca-e2e.sh            run the test
 #        test-aca-e2e.sh --cleanup  delete AZURE_RESOURCE_GROUP if it carries
@@ -45,13 +47,22 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 readonly REPO_ROOT
 : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID}"
 
+# shellcheck source=.github/scripts/lib-aca-dapr-test.sh
+source "$REPO_ROOT/.github/scripts/lib-aca-dapr-test.sh"
+
 cleanup_group() {
-    bash "$REPO_ROOT/.github/scripts/cleanup-aca-test-group.sh"
+    local status=0
+    bash "$REPO_ROOT/.github/scripts/cleanup-aca-test-group.sh" || status=$?
+    if [[ "${RTC_ACA_CHECK_DAPR:-false}" == true ]]; then
+        aca_dapr_cleanup_keys || status=1
+    fi
+    return "$status"
 }
 
 if [[ "${1:-}" == --cleanup ]]; then
     : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
     : "${RTC_ACA_RUN_OWNER:?Set RTC_ACA_RUN_OWNER}"
+    AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP,,}"
     cleanup_group
     exit
 fi
@@ -74,6 +85,12 @@ fi
 for tool in az curl docker helm jq kind kubectl node openssl rad timeout; do
     command -v "$tool" >/dev/null || { echo "Error: $tool is required." >&2; exit 1; }
 done
+if [[ "${RTC_ACA_CHECK_DAPR:-false}" == true ]]; then
+    : "${RTC_ACA_REDIS_ID:?Set RTC_ACA_REDIS_ID for Dapr tests}"
+    : "${RTC_ACA_REDIS_IDENTITY_ID:?Set RTC_ACA_REDIS_IDENTITY_ID for Dapr tests}"
+    : "${RTC_ACA_REDIS_RUNNER_OBJECT_ID:?Set RTC_ACA_REDIS_RUNNER_OBJECT_ID for Dapr tests}"
+    command -v redis-cli >/dev/null || { echo "Error: redis-cli is required for Dapr tests." >&2; exit 1; }
+fi
 
 tmp="$(mktemp -d)"
 export AZURE_RESOURCE_GROUP="${AZURE_RESOURCE_GROUP:-aca-e2e-${tmp##*.}}"
@@ -91,6 +108,9 @@ cleanup() {
         echo "KEEP_RESOURCES=1: kept everything. Delete it with:"
         [[ "$group_started" != true ]] ||
             echo "  AZURE_SUBSCRIPTION_ID=$AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP=$AZURE_RESOURCE_GROUP RTC_ACA_RUN_OWNER=$RTC_ACA_RUN_OWNER $0 --cleanup"
+        if [[ "$group_started" == true && "${RTC_ACA_CHECK_DAPR:-false}" == true ]]; then
+            echo "  Keep RTC_ACA_CHECK_DAPR=true and the original Redis settings exported for --cleanup."
+        fi
         [[ "$cluster_started" != true ]] ||
             echo "  kind delete cluster --name $KIND_CLUSTER_NAME && docker rm -f reciperegistry"
         echo "  rm -rf $tmp"
@@ -104,7 +124,7 @@ cleanup() {
         done
     fi
     if [[ "$group_started" == true ]] && ! cleanup_group; then
-        echo "Error: deletion of $AZURE_RESOURCE_GROUP was not confirmed." >&2
+        echo "Error: cleanup of $AZURE_RESOURCE_GROUP and its test data was not confirmed." >&2
         status=1
     fi
     if [[ "$cluster_started" == true ]]; then
@@ -122,6 +142,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if [[ "${RTC_ACA_CHECK_DAPR:-false}" == true ]]; then
+    aca_dapr_check_test_group
+fi
 
 # Cleanup deletes the cluster and registry, so refuse to start if either exists.
 clusters="$(kind get clusters)"
@@ -138,6 +161,7 @@ ln -s "$REPO_ROOT/.github/scripts" "$tmp/.github/scripts"
 cp -R "$REPO_ROOT/Compute/containers" "$REPO_ROOT/Compute/routes" \
     "$REPO_ROOT/Compute/persistentVolumes" "$tmp/Compute/"
 cp -R "$REPO_ROOT/Security/secrets" "$tmp/Security/"
+cp -R "$REPO_ROOT/Dapr" "$tmp/"
 cp -R "$REPO_ROOT/recipe-packs/azure-aca" "$tmp/recipe-packs/"
 export KUBECONFIG="$tmp/kubeconfig"
 export RTC_ACA_RAD RTC_ACA_RAD_CONFIG="$tmp/radius.yaml"
@@ -213,6 +237,13 @@ bash .github/scripts/build-resource-type.sh Compute/containers
 bash .github/scripts/build-resource-type.sh Compute/routes
 bash .github/scripts/build-resource-type.sh Compute/persistentVolumes
 bash .github/scripts/build-resource-type.sh Security/secrets
+if [[ "${RTC_ACA_CHECK_DAPR:-false}" == true ]]; then
+    for type in stateStores configurationStores secretStores pubSubBrokers; do
+        bash .github/scripts/build-resource-type.sh "Dapr/$type"
+    done
+    aca_dapr_prepare "$(printf '%s' "$AZURE_SUBSCRIPTION_ID/$AZURE_RESOURCE_GROUP" |
+        openssl dgst -sha256 -r | cut -c1-13)"
+fi
 bash .github/scripts/update-bicepconfig.sh
 if [[ "${RTC_ACA_USE_PUBLISHED_PACK:-false}" == true ]]; then
     bash .github/scripts/deploy-all-checked-in-recipe-packs.sh azure-aca

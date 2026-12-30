@@ -23,6 +23,9 @@ on:
       check_resource_scaling:
         type: boolean
         default: false
+      check_dapr:
+        type: boolean
+        default: false
     secrets:
       AZURE_CLIENT_ID:
         required: true
@@ -41,7 +44,7 @@ jobs:
     # Needs upstream Azure credentials, so it never runs on forks.
     if: github.repository_owner == 'radius-project'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.check_resource_scaling && 180 || 120 }}
+    timeout-minutes: ${{ inputs.check_resource_scaling && 210 || inputs.check_dapr && 150 || 120 }}
     # Each run creates its own ACA environment; serialize runs to stay well
     # inside the subscription's per-region environment quota.
     concurrency:
@@ -57,6 +60,10 @@ jobs:
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       RTC_ACA_RUN_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
       KIND_CLUSTER_NAME: radius
+      RTC_ACA_CHECK_DAPR: ${{ inputs.check_dapr }}
+      RTC_ACA_REDIS_ID: ${{ vars.RTC_ACA_REDIS_ID }}
+      RTC_ACA_REDIS_IDENTITY_ID: ${{ vars.RTC_ACA_REDIS_IDENTITY_ID }}
+      RTC_ACA_REDIS_RUNNER_OBJECT_ID: ${{ vars.RTC_ACA_REDIS_RUNNER_OBJECT_ID }}
     steps:
       # The CI caller must pass its trust and exact-head approval gates first.
       - name: Checkout
@@ -96,9 +103,13 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: bash .github/scripts/azure-cli-with-refresh.sh --install
 
+      - name: Install Redis test client
+        if: inputs.check_dapr
+        run: sudo apt-get install -y redis-tools
+
       - name: Run ACA end-to-end test
         # Nightly also waits for secret rotation and two scale-in cycles.
-        timeout-minutes: ${{ inputs.check_resource_scaling && 150 || 90 }}
+        timeout-minutes: ${{ inputs.check_resource_scaling && 180 || inputs.check_dapr && 120 || 90 }}
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -125,6 +136,8 @@ jobs:
       AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ github.run_attempt }}-aca
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       RTC_ACA_RUN_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+      RTC_ACA_REDIS_ID: ${{ vars.RTC_ACA_REDIS_ID }}
+      RTC_ACA_REDIS_RUNNER_OBJECT_ID: ${{ vars.RTC_ACA_REDIS_RUNNER_OBJECT_ID }}
     steps:
       # Never run unapproved PR code in this fallback job.
       - name: Checkout trusted cleanup script
@@ -133,6 +146,7 @@ jobs:
           persist-credentials: false
 
       - name: Azure Login
+        id: azure-login
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -159,3 +173,18 @@ jobs:
             fi
           fi
           bash .github/scripts/cleanup-azure-resources.sh
+
+      - name: Confirm shared Redis test key cleanup
+        if: always() && inputs.check_dapr && steps.azure-login.outcome == 'success'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # A branch may add Dapr tests before trusted main has this helper.
+          # The test keys have a TTL as the final fallback in that interval.
+          if [[ ! -f .github/scripts/lib-aca-dapr-test.sh ]]; then
+            echo "::notice::Trusted main lacks Redis cleanup; the test keys expire automatically."
+            exit 0
+          fi
+          sudo apt-get install -y redis-tools
+          source .github/scripts/lib-aca-dapr-test.sh
+          aca_dapr_cleanup_keys
