@@ -545,30 +545,67 @@ deployment rather than silently testing the wrong size.
 
 Set repository variable `RTC_AZURE_TEST_REGIONS` to a comma-separated list of
 approved regions. It overrides all other region settings. If it is not set,
-the workflows use `AZURE_LOCATION` (default `westus3`), then
-`AZURE_FALLBACK_LOCATION` (default `eastus2`), then `centralus`. The automatic
-default list is `westus3,eastus2,centralus`; it avoids `westus2` because the
-unrelated `azure-aks` AI models test requires an OpenAI model deployment that is
-not listed for that region in Microsoft's
-[Global Standard Americas availability table](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure-region-availability).
+the workflows use `AZURE_LOCATION` (default `uksouth`), then
+`AZURE_FALLBACK_LOCATION` (default `polandcentral`), then `japaneast`, then
+`australiaeast`. The automatic default list is
+`uksouth,polandcentral,japaneast,australiaeast`.
 These two legacy settings are also repository variables. Scripts accept the same
 names as environment variables. The selector's `RTC_AZURE_TEST_REGIONS` takes
-precedence over positional regions.
+precedence over positional regions. The separate Azure OpenAI workflow does not
+use this list; it uses `AZURE_LOCATION`, or `westus3` when that is not set.
+
+Every Azure pack test in the job uses the selected region, so each default
+region must accept all `azure-aks` services, not only PostgreSQL. The defaults
+come from live probes in the CI subscription on 2026-12-18. Each probe created
+the pack's PostgreSQL and MySQL `Standard_B1ms` servers, Azure SQL `Basic`,
+AI Search `basic`, Redis Enterprise `Balanced_B0`, Cosmos DB for MongoDB,
+Event Hubs `Standard`, and Storage. The four defaults passed every service in
+two separate rounds. Except for Redis Enterprise, each service finished in less
+than six minutes. Redis Enterprise took 6 to 12 minutes in every region tested,
+so its time did not rank regions. The defaults
+are in four different geographies, so one regional capacity shortage cannot
+block all candidates. The two regions nearest to the US-hosted runners come
+first. The probes rejected these earlier defaults or likely alternatives:
+
+| Region | Probe result in the CI subscription |
+| ------ | ----------------------------------- |
+| `eastus2` | Azure SQL provisioning restricted; AI Search `InsufficientResourcesAvailable` in nightly runs |
+| `westus3` | PostgreSQL `Standard_B1ms` `SkuNotAvailable` |
+| `centralus` | AI Search create took more than 20 minutes in one round |
+| `westcentralus`, `southcentralus`, `swedencentral`, `austriaeast` | AI Search create took more than ten minutes; PostgreSQL also failed in the last three |
+| `eastus`, `westus`, `westus2`, `northcentralus`, `northeurope`, `westeurope` | Azure SQL provisioning restricted |
+
+Capacity changes over time. Before you add a region, confirm subscription
+access, quota, policy, PostgreSQL 16, and the other `azure-aks` pack services.
+The defaults are candidates, not a claim that every subscription can use them.
 
 Duplicates are removed without changing order. At most four distinct regions
 are allowed. An explicit one-region list prevents selection in another region.
-The default produces three regions x two sizes, or six candidate tuples. Before
-use, verify **all candidates**, including automatic defaults, for subscription
-access, quota, policy, PostgreSQL 16, and the other `azure-aks` pack services.
-Check the exact OpenAI model and version, especially if explicitly adding
-`westus2`. The defaults are candidates, not a claim that every subscription can
-use them.
+The default produces four regions x two sizes, or eight candidate tuples.
+
+Before it probes PostgreSQL in a region, the selector reads Azure SQL's
+regional capabilities
+(`Microsoft.Sql/locations/<region>/capabilities`). This read-only call reports
+`Available` when the subscription can create SQL servers. When the subscription
+is restricted in that region, it reports `Visible` with a provisioning
+restriction reason. The selector trusts only the documented statuses:
+`Available` and `Default` allow the region, and `Visible` and `Disabled` mark it
+as restricted. It records a restricted region as `restricted` with error code
+`SqlProvisioningRestricted` and does not allocate PostgreSQL there.
+The result is cached for each region. `az rest` sends one request and does not
+retry, so the selector retries a failed read twice, after 5 and then 10
+seconds. A failed capability read after these retries, or any undocumented
+status, is a `probe_error`, like other Azure configuration failures. The log
+shows the status that Azure returned, or that no status came back. All read
+attempts and waits share one limit: 60 seconds or the remaining preflight time,
+whichever is less. The selector checks the deadline again before it starts a PostgreSQL probe. Azure AI Search has no
+equivalent capacity API, so the default list relies on the probe results above.
 
 Repository variable `RTC_POSTGRES_TEST_SIZES` defaults to `S,M`. Only `S` and
 `M` are allowed; duplicates are removed. `S` maps to `Standard_B1ms`/`Burstable`;
 `M` maps to `Standard_D2ds_v5`/`GeneralPurpose`. Try the first size in every
-region before trying the next size. Thus the default order is all three `S`
-candidates, then all three `M` candidates. Empty or malformed script settings,
+region before trying the next size. Thus the default order is all four `S`
+candidates, then all four `M` candidates. Empty or malformed script settings,
 unsafe region values, and excessive lists fail before Azure calls.
 
 Probes use PostgreSQL 16, 32 GiB storage, no HA, no geo-redundant backup,
@@ -650,7 +687,9 @@ restricted candidates reports `catalog_unavailable`, not capacity exhaustion.
 Malformed catalog data, authentication or configuration failures, command
 timeouts, and unconfirmed group cleanup report `probe_error` and stop the Azure
 test path. Safe no-selection results allow unrelated Azure tests to continue,
-but the PostgreSQL phase is skipped and reported as failed.
+but the PostgreSQL phase is skipped and reported as failed. Those tests use the
+first candidate region that accepts Azure SQL. If no candidate accepts Azure
+SQL, the selector fails, so the preflight job fails and no Azure tests start.
 
 The preflight job has a 65-minute limit: 45 minutes for candidate work, up to
 15 minutes for group deletion, and five minutes for job setup and reporting.

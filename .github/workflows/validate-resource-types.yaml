@@ -47,7 +47,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -142,7 +142,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -171,7 +171,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -197,7 +197,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -229,7 +229,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -267,7 +267,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -309,7 +309,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -362,7 +362,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -406,7 +406,7 @@ jobs:
           node-version-file: .node-version
 
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -542,7 +542,7 @@ jobs:
 
       # The edge Radius CLI installer pulls the CLI with ORAS.
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 

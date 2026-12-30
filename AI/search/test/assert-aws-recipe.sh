@@ -2,7 +2,7 @@
 
 # Checks what the AWS Search Recipe compiles to, without an AWS account: its
 # result, the domain it sends for sample inputs, and the aws-eks pack entry.
-# Needs the Bicep CLI that the rad CLI installs.
+# Needs the Bicep CLI that the rad CLI installs, and yq.
 
 set -euo pipefail
 
@@ -44,6 +44,13 @@ jq -e '
   .outputs.result.value |
   (has("secrets") | not) and (.values | keys | sort) == ["awsIamPolicy", "endpoint", "region"]
 ' <<<"$TEMPLATE" >/dev/null || fail "the result must have only endpoint, region, and awsIamPolicy values"
+
+# Radius drops a Recipe output that the type doesn't declare, so the type must
+# declare region as an optional, read-only string.
+yq -o=json '.types.search.apiVersions."2025-08-01-preview".schema' "$TEST_DIR/../search.yaml" | jq -e '
+  .properties.region.type == "string" and .properties.region.readOnly == true and
+  ((.required // []) | index("region") | not)
+' >/dev/null || fail "search.yaml must declare region as an optional, read-only string"
 
 ID=/planes/radius/local/resourceGroups/test/providers/Radius.AI/search/search
 

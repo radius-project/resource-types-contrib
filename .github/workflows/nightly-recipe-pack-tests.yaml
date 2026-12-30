@@ -74,7 +74,7 @@ jobs:
           node-version-file: .node-version
 
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
@@ -242,7 +242,7 @@ jobs:
           set -euo pipefail
           base="rrttest-nightly-${{ github.run_id }}-${{ github.run_attempt }}"
           owner_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-          regions="${REGION_OVERRIDE:-${PRIMARY_REGION:-westus3},${FALLBACK_REGION:-eastus2},centralus}"
+          regions="${REGION_OVERRIDE:-${PRIMARY_REGION:-uksouth},${FALLBACK_REGION:-polandcentral},japaneast,australiaeast}"
           sizes="${SIZE_OVERRIDE:-S,M}"
           [[ "$owner_token" =~ ^[a-f0-9]{32}$ ]] || exit 1
           [[ "$regions" =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]] || exit 1
@@ -329,7 +329,7 @@ jobs:
           node-version-file: .node-version
 
       - name: Set up ORAS
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: "1.2.0"
 
