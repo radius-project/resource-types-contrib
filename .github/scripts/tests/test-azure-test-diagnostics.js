@@ -653,6 +653,7 @@ test("Activity Log rejects changed filters, API versions, credentials and malfor
     (url) => `${url}#${secret}`,
     (url) => `${url}#`,
     (url) => `${url}&$skiptoken=duplicate`,
+    (url) => `${url}&$SkipToken=duplicate`,
     (url) => `${url}&password=${secret}`,
     (url) => `${url}&$filter=resourceGroupName%20eq%20%27other%27`,
     (url) => `${url}&api-version=unknown`,
@@ -689,6 +690,90 @@ test("Activity Log accepts a continuation path that differs only in letter case"
   assert.equal(pages, 2);
   assert.deepEqual(report.errors, []);
   assert.deepEqual(report.truncations, []);
+});
+
+test("Activity Log follows Azure's real nextLink shape: full query plus $skipToken with ; and :", async () => {
+  const token = "+RID:~AbC%3D%3D;RT:1;TRC:20;ISV:2";
+  const sent = [];
+  const { report } = await withMock(async (args) => {
+    const url = new URL(args[4]);
+    if (!url.pathname.endsWith("/management/values")) return { value: { value: [] } };
+    sent.push(args[4]);
+    return sent.length === 1
+      ? { value: { value: [activityEvent(2)], nextLink: `${args[4]}&$skipToken=${token}` } }
+      : { value: { value: [activityEvent(1, "Failed", "RegistryErrorResponse")] } };
+  });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1], `${sent[0]}&$skipToken=${token}`, "keep Azure's name and encoding; add nothing else");
+  assert.deepEqual(report.errors, []);
+  assert.deepEqual(report.truncations, []);
+  assert.ok(report.activity.some((event) => event.errorCodes.includes("RegistryErrorResponse")));
+  assert.ok(!JSON.stringify(report).includes("RID"), "tokens are not saved");
+});
+
+test("Activity Log rejects a repeated cursor even when Azure re-encodes it", async () => {
+  let pages = 0;
+  const { report } = await withMock(async (args) => {
+    const url = new URL(args[4]);
+    if (!url.pathname.endsWith("/management/values")) return { value: { value: [] } };
+    pages++;
+    return { value: { value: [activityEvent(pages)],
+      nextLink: `${url.origin}${url.pathname}?$skiptoken=${pages === 1 ? "cursor" : "%63ursor"}` } };
+  });
+  assert.equal(pages, 2);
+  assert.deepEqual(report.errors, [{ operation: "activity-log", reason: "invalid-or-repeated-continuation" }]);
+  assert.ok(report.truncations.includes("activity-log"));
+});
+
+test("slow instance-view reads leave one request timeout for Activity Log page one", async () => {
+  let clock = 0;
+  const reads = [];
+  const { report } = await withMock(async (args, timeout) => {
+    const url = new URL(args[4]);
+    if (url.pathname.endsWith("/containerGroups")) {
+      return { value: { value: Array.from({ length: LIMITS.items }, (_, i) => fixture(`${containerId}${i}`)) } };
+    }
+    if (url.pathname.includes("/containerGroups/")) {
+      reads.push(["instance-view", clock, timeout]);
+      clock += timeout;
+      return { error: "request-timeout" };
+    }
+    if (url.pathname.endsWith("/management/values")) {
+      reads.push(["activity-log", clock, timeout]);
+      return { value: { value: [activityEvent(1, "Failed", "RegistryErrorResponse")] } };
+    }
+    return { value: { value: [] } };
+  }, { now: () => clock });
+  const views = reads.filter(([kind]) => kind === "instance-view");
+  assert.ok(views.length > 0 && views.length < LIMITS.items, "time, not the request count, stops instance views");
+  assert.ok(views.every(([, at, timeout]) => at + timeout <= LIMITS.totalMs - LIMITS.requestMs));
+  assert.deepEqual(reads.at(-1), ["activity-log", LIMITS.totalMs - LIMITS.requestMs, LIMITS.requestMs]);
+  assert.equal(report.activity[0].errorCodes[0], "RegistryErrorResponse");
+  assert.ok(report.errors.some((error) => error.operation === "container-group-instance-view" &&
+    error.reason === "collection-budget-exhausted"));
+});
+
+test("summaries show all saved error codes, instance and container states, and nested truncation", () => {
+  const input = fixture();
+  input.properties.provisioningState = "Succeeded";
+  input.properties.instanceView = { state: "Pending", events: Array(LIMITS.items + 1).fill({ name: "Pulling" }) };
+  input.properties.containers[0].properties.instanceView.events = Array(LIMITS.items + 1).fill({ name: "Pulling" });
+  input.properties.containers = Array(LIMITS.items + 1).fill(input.properties.containers[0]);
+  const item = resource(input, scope);
+  const base = {
+    app: "testapp-123", deploymentStarted: started, collectedAt: started, captureMode: "failure-snapshot",
+    scope, activity: [], resources: [], errors: [], truncations: [],
+    radiusLogs: [], cosmosOperations: [{ errorCodes: ["CosmosOnlyCode"] }],
+  };
+  const azure = diagnosticSummary({ ...base, platform: "azure", resources: [item] });
+  assert.match(azure, /Observed error codes: CosmosOnlyCode/);
+  assert.ok(azure.includes(`${containerId}: provisioning=Succeeded; instance=Pending`));
+  assert.ok(azure.includes("  Container web: current=Waiting; previous=not returned; restarts=not returned"));
+  assert.ok(azure.includes(`${containerId}:containers, ${containerId}:events, ${containerId}/web:events`));
+  const kubernetes = diagnosticSummary({ ...base, platform: "kubernetes", scope: null, cosmosOperations: [],
+    radiusLogs: [{ records: [{ errorCodes: ["RecipeDeploymentFailed"] }] }] });
+  assert.match(kubernetes, /Observed error codes: RecipeDeploymentFailed/);
+  assert.match(kubernetes, /Truncated collections: none reported/);
 });
 
 test("container-group instance views run before extra Activity Log pages and keep one request for it", async () => {

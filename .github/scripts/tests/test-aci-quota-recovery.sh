@@ -578,7 +578,26 @@ assert "!cancelled() && steps.resource_group.outcome == 'success' && (failure() 
 assert "timeout-minutes: 2" in delayed
 assert "timeout --kill-after=5s 100s" in delayed
 assert "--activity-log" in delayed
-assert 'workflow-failure "$ACTIVITY_STARTED" workflow azure' in delayed
+assert 'workflow-failure "$ACTIVITY_STARTED" workflow azure; then' in delayed
+assert delayed.index("did not finish") < delayed.index("timeout --kill-after")
+assert 'echo "Delayed activity collection completed." >"$directory/collector-status.txt"' in delayed
+assert 'tee "$directory/collector-status.txt" >&2\n            exit "$status"' in delayed
+# Run the step script with a stub timeout: the status file and exit code must match.
+delayed_script = textwrap.dedent(delayed.split("run: |\n", 1)[1])
+for collector_exit, expected in ((0, "Delayed activity collection completed."),
+                                 (3, "Error: Delayed activity collection incomplete (collector exit 3).")):
+    with tempfile.TemporaryDirectory(prefix="rtc-aci-delayed-") as directory:
+        stub = pathlib.Path(directory) / "bin"
+        stub.mkdir()
+        (stub / "timeout").write_text(f"#!/usr/bin/env bash\nexit {collector_exit}\n")
+        (stub / "timeout").chmod(0o755)
+        result = subprocess.run(["bash", "-c", delayed_script], cwd=directory, capture_output=True, text=True,
+                                env={**os.environ, "PATH": f"{stub}:{os.environ['PATH']}",
+                                     "AZURE_SUBSCRIPTION_ID": "sub", "AZURE_RESOURCE_GROUP": "group",
+                                     "ACTIVITY_STARTED": "2026-01-01T00:00:00Z"})
+        assert result.returncode == collector_exit, result
+        status_file = pathlib.Path(directory) / "azure-test-diagnostics-delayed" / "collector-status.txt"
+        assert status_file.read_text().strip() == expected
 assert "steps.resource_group.outputs.started" in delayed
 assert "continue-on-error: true" in delayed
 assert worker.index("name: Release ACI capacity") < worker.index("name: Collect delayed ACI activity")

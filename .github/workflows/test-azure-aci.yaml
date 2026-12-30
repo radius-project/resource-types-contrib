@@ -253,10 +253,20 @@ jobs:
           ACTIVITY_STARTED: ${{ steps.resource_group.outputs.started }}
         run: |
           set -euo pipefail
-          mkdir -p azure-test-diagnostics-delayed
-          timeout --kill-after=5s 100s node .github/scripts/collect-azure-test-diagnostics.js \
-            --activity-log azure-test-diagnostics-delayed "$AZURE_SUBSCRIPTION_ID" \
-            "$AZURE_RESOURCE_GROUP" workflow-failure "$ACTIVITY_STARTED" workflow azure
+          directory=azure-test-diagnostics-delayed
+          mkdir -p "$directory"
+          # Replaced below; this remains if the step limit stops the collector.
+          echo "Error: Delayed activity collection did not finish." >"$directory/collector-status.txt"
+          if timeout --kill-after=5s 100s node .github/scripts/collect-azure-test-diagnostics.js \
+            --activity-log "$directory" "$AZURE_SUBSCRIPTION_ID" \
+            "$AZURE_RESOURCE_GROUP" workflow-failure "$ACTIVITY_STARTED" workflow azure; then
+            echo "Delayed activity collection completed." >"$directory/collector-status.txt"
+          else
+            status=$?
+            echo "Error: Delayed activity collection incomplete (collector exit $status)." |
+              tee "$directory/collector-status.txt" >&2
+            exit "$status"
+          fi
 
       - name: Upload delayed ACI activity
         if: ${{ !cancelled() && (steps.delayed_activity.outcome == 'success' || steps.delayed_activity.outcome == 'failure') }}

@@ -189,20 +189,44 @@ function activityNextPage(value, initial) {
   if (!value.toLowerCase().startsWith(prefix.toLowerCase()) ||
       next.origin !== expected.origin || next.pathname.toLowerCase() !== expected.pathname.toLowerCase() ||
       next.username || next.password || value.includes("#")) return null;
-  const allowed = new Set([...expected.searchParams.keys(), "$skiptoken"]);
-  for (const key of next.searchParams.keys()) {
-    if (!allowed.has(key) || next.searchParams.getAll(key).length !== 1 ||
-        (key !== "$skiptoken" && next.searchParams.get(key) !== expected.searchParams.get(key))) return null;
+  // Azure returns `$skipToken`; accept any letter case of that one name.
+  const isToken = (key) => key.toLowerCase() === "$skiptoken";
+  const keys = [...next.searchParams.keys()];
+  if (keys.filter(isToken).length !== 1) return null;
+  for (const key of keys) {
+    if (isToken(key)) continue;
+    if (!expected.searchParams.has(key) || next.searchParams.getAll(key).length !== 1 ||
+        next.searchParams.get(key) !== expected.searchParams.get(key)) return null;
   }
-  const token = next.searchParams.get("$skiptoken");
-  if (!token || token.length > 4096) return null;
   // Send the token exactly as Azure encoded it, and keep the original query
   // encoding, scope and time filter even when Azure omits them.
-  const raw = value.slice(prefix.length).split("&")
-    .find((part) => part.startsWith("$skiptoken="))?.slice("$skiptoken=".length);
-  if (!raw || !/^[A-Za-z0-9._~%+/=-]+$/.test(raw)) return null;
-  try { decodeURIComponent(raw); } catch { return null; }
-  return `${initial}&$skiptoken=${raw}`;
+  const part = value.slice(prefix.length).split("&").find((item) => isToken(item.split("=", 1)[0]));
+  const separator = part?.indexOf("=") ?? -1;
+  if (separator < 1) return null;
+  const name = part.slice(0, separator);
+  const raw = part.slice(separator + 1);
+  if (!raw || raw.length > 4096 || !/^[A-Za-z0-9._~%+/=;:-]+$/.test(raw)) return null;
+  let token;
+  try { token = decodeURIComponent(raw); } catch { return null; }
+  return { url: `${initial}&${name}=${raw}`, token };
+}
+
+function resourceStates(item) {
+  const states = [`provisioning=${item.provisioningState ?? "not returned"}`];
+  if (item.state) states.push(`state=${item.state}`);
+  if (item.instanceView?.available) states.push(`instance=${item.instanceView.state ?? "not returned"}`);
+  return states.join("; ");
+}
+
+function nestedTruncations(item) {
+  const name = item.id ?? item.name ?? "unidentified resource";
+  const found = [];
+  if (item.containersTruncated) found.push(`${name}:containers`);
+  if (item.instanceView?.eventsTruncated) found.push(`${name}:events`);
+  for (const container of [...(item.containers ?? []), ...(item.initContainers ?? [])]) {
+    if (container.instanceView?.eventsTruncated) found.push(`${name}/${container.name ?? "unnamed"}:events`);
+  }
+  return found;
 }
 
 function diagnosticSummary(report) {
@@ -216,19 +240,27 @@ function diagnosticSummary(report) {
     "If collection was stopped, read errors and truncations can be incomplete. Check the collector exit status.",
     "",
   ];
+  const codes = new Set([
+    ...report.activity.flatMap((event) => event.errorCodes),
+    ...report.radiusLogs.flatMap((log) => log.records.flatMap((record) => record.errorCodes)),
+    ...report.cosmosOperations.flatMap((operation) => operation.errorCodes ?? []),
+  ]);
+  lines.push(`Observed error codes: ${[...codes].join(", ") || "none in this bounded snapshot"}`);
   if (report.platform === "azure") {
-    const codes = new Set([
-      ...report.activity.flatMap((event) => event.errorCodes),
-      ...report.radiusLogs.flatMap((log) => log.records.flatMap((record) => record.errorCodes)),
-    ]);
     lines.push(
-      `Observed error codes: ${[...codes].join(", ") || "none in this bounded snapshot"}`,
       "ACI registry root cause: unknown; ARM and Radius HTTP statuses are not registry HTTP statuses.",
       "",
       "Resource states and network links:",
     );
     for (const item of report.resources) {
-      lines.push(`${item.id}: ${item.provisioningState ?? item.state ?? "unknown"}`);
+      lines.push(`${item.id}: ${resourceStates(item)}`);
+      for (const [label, list] of [["Container", item.containers ?? []], ["Init container", item.initContainers ?? []]]) {
+        for (const container of list) {
+          const view = container.instanceView;
+          if (!view?.available) continue;
+          lines.push(`  ${label} ${container.name ?? "unnamed"}: current=${view.currentState.state ?? "not returned"}; previous=${view.previousState.state ?? "not returned"}; restarts=${view.restartCount ?? "not returned"}`);
+        }
+      }
       for (const subnet of item.subnets) {
         const link = (value) => value ?? "not returned or outside the resource group";
         lines.push(`  Subnet ${subnet.id}: NAT=${link(subnet.natGatewayId)}; NSG=${link(subnet.networkSecurityGroupId)}; routes=${link(subnet.routeTableId)}`);
@@ -252,7 +284,7 @@ function diagnosticSummary(report) {
   }
   lines.push(
     `Failed reads: ${report.errors.map((error) => `${error.operation}:${error.reason}`).join(", ") || "none"}`,
-    `Truncated collections: ${report.truncations.join(", ") || "none reported"}`,
+    `Truncated collections: ${[...report.truncations, ...report.resources.flatMap(nestedTruncations)].join(", ") || "none reported"}`,
   );
   if (report.platform === "azure") {
     lines.push("When available, use deployment-error.json from the pre-cleanup artifact for CLI trace IDs and ACI error-target IDs.");
@@ -597,15 +629,17 @@ async function collect({ subscription, group, app, started, resourceType = "", p
     save(report);
   }
   if (!scope) return report;
+  // `reserve` keeps that many requests, and one request timeout each, for later reads.
   async function get(label, url, reserve = 0) {
-    if (requests >= LIMITS.requests - reserve || now() >= deadline) {
+    const limit = deadline - reserve * LIMITS.requestMs;
+    if (requests >= LIMITS.requests - reserve || now() >= limit) {
       report.errors.push({ operation: label, reason: "collection-budget-exhausted" });
       save(report);
       return null;
     }
     requests++;
     const result = await run(["rest", "--method", "get", "--url", url, "--only-show-errors", "--output", "json"],
-      Math.min(LIMITS.requestMs, deadline - now()));
+      Math.min(LIMITS.requestMs, limit - now()));
     if (result.error) {
       report.errors.push({ operation: label, reason: result.error, exitCode: result.exitCode ?? null });
       save(report);
@@ -643,12 +677,14 @@ async function collect({ subscription, group, app, started, resourceType = "", p
       else report.collections[index] = entry;
       save(report);
       if (log.nextLink === undefined || log.nextLink === null || log.nextLink === "") { complete = true; break; }
-      url = activityNextPage(log.nextLink, initial);
-      if (!url || seen.has(url)) {
+      // Compare decoded tokens, so a re-encoded repeat cannot spend the page budget.
+      const nextPage = activityNextPage(log.nextLink, initial);
+      if (!nextPage || seen.has(nextPage.token)) {
         report.errors.push({ operation: "activity-log", reason: "invalid-or-repeated-continuation" });
         break;
       }
-      seen.add(url);
+      seen.add(nextPage.token);
+      url = nextPage.url;
     }
     if ((pages > 0 && !complete) || events.length > LIMITS.items) report.truncations.push("activity-log");
     save(report);
