@@ -30,11 +30,13 @@ jobs:
             **/recipes/kubernetes/**
             Compute/*/test/**
             Data/*/test/**
+            Dapr/*/test/**
             Messaging/*/test/**
             Security/*/test/**
             Storage/*/test/**
             Compute/*/*.yaml
             Data/*/*.yaml
+            Dapr/*/*.yaml
             Messaging/*/*.yaml
             Security/*/*.yaml
             Storage/*/*.yaml

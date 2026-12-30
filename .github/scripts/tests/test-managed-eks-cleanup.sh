@@ -19,13 +19,21 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 reset_case() {
     : >"$CALL_LOG"
     mkdir -p "$MOCK_STATE"
+    echo 0 >"$MOCK_STATE/clock"
+    echo 0 >"$MOCK_STATE/sg-attempts"
     rm -f -- "$MOCK_STATE/lb-deleted" "$MOCK_STATE/disk-deleted" "$MOCK_STATE/nodes-deleted" \
         "$MOCK_STATE/kube-failed" "$MOCK_STATE/pv-listed" "$MOCK_STATE/cluster-deleted" \
         "$MOCK_STATE/sg-deleted" "$MOCK_STATE/ingress-revoked"
 }
 cat >"$tmp/bin/sleep" <<'EOF'
 #!/bin/bash
+echo "$(( $(cat "$MOCK_STATE/clock") + $1 ))" >"$MOCK_STATE/clock"
 exit 0
+EOF
+cat >"$tmp/bin/date" <<'EOF'
+#!/bin/bash
+[[ "$*" == +%s ]] || exit 99
+cat "$MOCK_STATE/clock"
 EOF
 cat >"$tmp/bin/timeout" <<'EOF'
 #!/bin/bash
@@ -101,12 +109,22 @@ case "$1 $2" in
         [[ "$MOCK_CASE" != foreign-sg ]] || ownership=shared
         target_stack=owned-root-stack
         [[ "$MOCK_CASE" != foreign-ingress ]] || target_stack=foreign-stack
-        jq -n --arg ownership "$ownership" --arg stack "$target_stack" \
+        target_tags="$(jq -nc --arg stack "$target_stack" \
+            '[{Key:"aws:cloudformation:stack-id",Value:$stack}]')"
+        if [[ "$MOCK_CASE" == cluster-tagged ||
+            "$MOCK_CASE" == shared-cluster-tagged ]]; then
+            value=owned
+            [[ "$MOCK_CASE" != shared-cluster-tagged ]] || value=shared
+            target_tags="$(jq -nc --arg value "$value" \
+                '[{Key:"kubernetes.io/cluster/rtc-eks-123-2",Value:$value}]')"
+        fi
+        jq -n --arg ownership "$ownership" \
+            --argjson target_tags "$target_tags" \
             --arg deleted "$(test -f "$MOCK_STATE/sg-deleted" && echo yes || echo no)" \
             --arg revoked "$(test -f "$MOCK_STATE/ingress-revoked" && echo yes || echo no)" '{
             SecurityGroups: ([
                 {GroupId:"sg-node",GroupName:"node",VpcId:"vpc-abc123",
-                 Tags:[{Key:"aws:cloudformation:stack-id",Value:$stack}],
+                 Tags:$target_tags,
                  IpPermissions: (if $revoked == "yes" then [] else [
                     {IpProtocol:"tcp",FromPort:30000,ToPort:32767,
                      IpRanges:[{CidrIp:"10.0.0.0/8"}],
@@ -120,10 +138,29 @@ case "$1 $2" in
     'ec2 revoke-security-group-ingress')
         [[ "$MOCK_CASE" != ingress-revoke-failed ]] || exit 1
         [[ "$*" != *sg-unrelated* && "$*" != *CidrIp* ]] || exit 99
-        touch "$MOCK_STATE/ingress-revoked" ;;
+        touch "$MOCK_STATE/ingress-revoked"
+        if [[ "$MOCK_CASE" == rule-gone ]]; then
+            echo 'An error occurred (InvalidPermission.NotFound): rule was removed' >&2
+            exit 255
+        elif [[ "$MOCK_CASE" == target-gone ]]; then
+            echo 'An error occurred (InvalidGroup.NotFound): group was removed' >&2
+            exit 255
+        fi ;;
     'ec2 delete-security-group')
         [[ "$MOCK_CASE" != sg-delete-failed ]] || exit 1
         [[ -f "$MOCK_STATE/ingress-revoked" ]] || exit 1
+        attempts="$(( $(cat "$MOCK_STATE/sg-attempts") + 1 ))"
+        echo "$attempts" >"$MOCK_STATE/sg-attempts"
+        if [[ "$MOCK_CASE" == dependency-stuck ]] ||
+            { [[ "$MOCK_CASE" == dependency-delayed ]] && (( attempts <= 5 )); }; then
+            echo 'An error occurred (DependencyViolation): ELB still detaching' >&2
+            exit 255
+        fi
+        if [[ "$MOCK_CASE" == group-gone || "$MOCK_CASE" == target-gone ]]; then
+            touch "$MOCK_STATE/sg-deleted"
+            echo 'An error occurred (InvalidGroup.NotFound): group was removed' >&2
+            exit 255
+        fi
         [[ "$MOCK_CASE" == sg-still-present ]] || touch "$MOCK_STATE/sg-deleted" ;;
     'ec2 describe-volumes')
         [[ "$MOCK_CASE" != disk-inventory-denied ]] || { echo AccessDenied >&2; exit 1; }
@@ -202,28 +239,48 @@ MOCK_CASE=transient run_cleanup >"$tmp/output" 2>&1 || { cat "$tmp/output"; fail
 for failure in foreign-stack foreign-lb foreign-disk changed-disk foreign-workers \
     disk-still-attached lb-inventory-denied disk-inventory-denied lb-delete-failed lb-still-present \
     worker-delete-failed worker-wait-failed foreign-sg foreign-ingress \
-    sg-inventory-denied ingress-revoke-failed sg-delete-failed sg-still-present; do
+    sg-inventory-denied ingress-revoke-failed sg-delete-failed sg-still-present \
+    dependency-stuck shared-cluster-tagged; do
     reset_case
     if MOCK_CASE="$failure" run_cleanup >"$tmp/output" 2>&1; then fail "$failure was accepted"; fi
     ! grep -q '^eksctl delete cluster' "$CALL_LOG" || fail "$failure blindly deleted the cluster"
     ! grep -q '^aws ec2 delete-volume' "$CALL_LOG" || fail "$failure deleted an unsafe disk"
-    if [[ "$failure" == foreign-sg || "$failure" == foreign-ingress ]]; then
+    if [[ "$failure" == foreign-sg || "$failure" == foreign-ingress ||
+        "$failure" == shared-cluster-tagged ]]; then
         ! grep -q '^aws ec2 revoke-security-group-ingress' "$CALL_LOG" ||
             fail "$failure changed an unsafe ingress rule"
         ! grep -q '^aws ec2 delete-security-group' "$CALL_LOG" ||
             fail "$failure deleted an unsafe security group"
     fi
+    if [[ "$failure" == dependency-stuck ]]; then
+        [[ "$(cat "$MOCK_STATE/clock")" == 300 ]] ||
+            fail "dependency retries did not stop at five minutes"
+        [[ "$(cat "$MOCK_STATE/sg-attempts")" == 30 ]] ||
+            fail "dependency retries did not continue through the allowed time"
+    fi
+    if [[ "$failure" == ingress-revoke-failed ]]; then
+        [[ "$(grep -c '^aws ec2 revoke-security-group-ingress ' "$CALL_LOG")" == 1 ]] ||
+            fail "unexpected ingress error was retried"
+    elif [[ "$failure" == sg-delete-failed ]]; then
+        [[ "$(grep -c '^aws ec2 delete-security-group ' "$CALL_LOG")" == 1 ]] ||
+            fail "unexpected deletion error was retried"
+    fi
 done
-for success in classic available-disk; do
+for success in classic available-disk dependency-delayed rule-gone group-gone \
+    target-gone cluster-tagged; do
     reset_case
     MOCK_CASE="$success" run_cleanup >"$tmp/output" 2>&1 || { cat "$tmp/output"; fail "$success recovery failed"; }
     [[ "$(tail -n1 "$CALL_LOG")" == "eksctl delete cluster --name $name --region test-region --wait" ]] ||
         fail "cluster deletion did not follow confirmed AWS cleanup"
     if [[ "$success" == available-disk ]]; then
         ! grep -q '^aws eks delete-nodegroup' "$CALL_LOG" || fail "available disk caused needless worker deletion"
-    else
+    elif [[ "$success" == classic ]]; then
         grep -q '^aws elb delete-load-balancer --load-balancer-name owned-classic' "$CALL_LOG" ||
             fail "classic load balancer recovery was not exercised"
+    fi
+    if [[ "$success" == dependency-delayed ]]; then
+        [[ "$(cat "$MOCK_STATE/sg-attempts")" == 6 ]] ||
+            fail "security group deletion did not survive five dependency failures"
     fi
 done
 reset_case

@@ -463,6 +463,7 @@ assert "RTC_SQLSERVER_ACCEPT_EULA: ${{ vars.RTC_SQLSERVER_ACCEPT_EULA }}" in reu
 assert "RTC_AKS_TESTS_ENABLED" not in reuse and "RTC_EKS_TESTS_ENABLED" not in reuse
 filters = workflow.split("          files: |\n", 1)[1].split("      - name:", 1)[0]
 assert "**/recipes/kubernetes/**" in filters and "recipe-packs/kubernetes*/**" in filters
+assert "Dapr/*/test/**" in filters and "Dapr/*/*.yaml" in filters
 assert ".github/" not in filters and "Makefile" not in filters and "bicepconfig.json" not in filters
 
 protection_step = reuse.split("      - name: Verify external approval protection", 1)[1].split("\n      - name:", 1)[0]

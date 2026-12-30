@@ -146,16 +146,52 @@ references="$(jq -ec --argjson orphans "$orphan_groups" --arg vpc "$vpc" \
             with_entries(select(.value != null)) | .UserIdGroupPairs = $pairs)}
         else error("unowned security group references an orphan ELB group") end]
 ' <<<"$groups")"
+cleanup_security_group() {
+    local action="$1" deadline remaining delay errors status
+    shift
+    deadline=$(( $(date +%s) + 300 ))
+    errors="$(mktemp)"
+    while remaining=$(( deadline - $(date +%s) )); (( remaining > 0 )); do
+        if timeout --kill-after=5s "${remaining}s" aws ec2 "$action" "$@" \
+            2>"$errors"; then
+            rm -f -- "$errors"
+            return 0
+        else
+            status=$?
+        fi
+        cat "$errors" >&2
+        if grep -Fq '(InvalidGroup.NotFound)' "$errors" ||
+            { [[ "$action" == revoke-security-group-ingress ]] &&
+                grep -Fq '(InvalidPermission.NotFound)' "$errors"; }; then
+            rm -f -- "$errors"
+            return 0
+        fi
+        if [[ "$action" != delete-security-group ]] ||
+            ! grep -Fq '(DependencyViolation)' "$errors"; then
+            rm -f -- "$errors"
+            return "$status"
+        fi
+        remaining=$(( deadline - $(date +%s) ))
+        (( remaining > 0 )) || break
+        delay=10
+        (( remaining >= delay )) || delay="$remaining"
+        sleep "$delay"
+    done
+    rm -f -- "$errors"
+    echo "Error: $action exceeded its five-minute cleanup limit." >&2
+    return 1
+}
+
 while IFS= read -r reference; do
     [[ -n "$reference" ]] || continue
     target="$(jq -r '.group' <<<"$reference")"
     permission="$(jq -c '[.permission]' <<<"$reference")"
-    retry aws ec2 revoke-security-group-ingress --group-id "$target" \
+    cleanup_security_group revoke-security-group-ingress --group-id "$target" \
         --ip-permissions "$permission"
 done < <(jq -c '.[]' <<<"$references")
 while IFS= read -r group; do
     [[ -n "$group" ]] || continue
-    retry aws ec2 delete-security-group --group-id "$group"
+    cleanup_security_group delete-security-group --group-id "$group"
 done <<<"$orphan_ids"
 remaining_groups="$(retry aws ec2 describe-security-groups --filters \
     "Name=vpc-id,Values=$vpc" --output json)"
