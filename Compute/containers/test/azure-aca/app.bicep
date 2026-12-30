@@ -29,6 +29,22 @@ param enableRoute string = 'off'
 @description('Azure Files path. The lifecycle test supplies a bad path to check validation.')
 param dataMountPath string = '/data'
 
+@description('Exercise a fixed replica count, HTTP scale to zero, or resource-driven autoscaling.')
+@allowed(['fixed', 'http', 'cpu', 'memory'])
+param scaleMode string = 'fixed'
+
+@description('Enable ordered init containers, optionally with an invalid port.')
+@allowed(['off', 'ordered', 'invalidPort'])
+param initMode string = 'off'
+
+@description('Image for init containers. Can point at the same private registry as webImage.')
+param initImage string = 'docker.io/library/busybox:1.37'
+
+var loadTest = contains(['cpu', 'memory'], scaleMode)
+// Node 24 Alpine from the Docker Official Images mirror.
+var loadImage = 'public.ecr.aws/docker/library/node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f'
+var initMounts = [{ volumeName: 'data', mountPath: '/data' }]
+
 resource app 'Radius.Core/applications@2025-08-01-preview' = {
   name: applicationName
   properties: {
@@ -64,7 +80,20 @@ resource web 'containers:Radius.Compute/containers@2025-08-01-preview' = {
   properties: {
     environment: environment
     application: app.id
-    replicas: 1
+    replicas: scaleMode == 'http' ? 0 : 1
+    ...(scaleMode == 'fixed' ? {} : {
+      autoScaling: {
+        maxReplicas: 2
+        metrics: scaleMode == 'http' ? [{
+          kind: 'custom'
+          customMetric: 'httpConcurrency'
+          target: { averageValue: 10 }
+        }] : [{
+          kind: scaleMode
+          target: { averageUtilization: 25 }
+        }]
+      }
+    })
     connections: {
       creds: { source: credentials.id }
       files: { source: data.id }
@@ -74,10 +103,45 @@ resource web 'containers:Radius.Compute/containers@2025-08-01-preview' = {
       secrets: { secretName: credentials.name }
     }
     containers: {
+      ...(initMode == 'off' ? {} : {
+        'init-02': {
+          initContainer: true
+          image: initImage
+          command: ['/bin/sh', '-ec']
+          args: ['printf ",init-02" >> /data/order']
+          volumeMounts: initMounts
+        }
+        'init-01': {
+          initContainer: true
+          image: initImage
+          command: ['/bin/sh', '-ec']
+          args: ['printf "init-01" > /data/order']
+          volumeMounts: initMounts
+          ...(initMode == 'invalidPort' ? { ports: { http: { containerPort: 81 } } } : {})
+        }
+      })
       web: {
-        image: webImage
-        command: ['/bin/sh', '-c']
-        args: [
+        image: loadTest ? loadImage : webImage
+        command: loadTest ? ['node', '-e'] : ['/bin/sh', '-c']
+        args: loadTest ? [
+          '''
+          const {createServer} = require('node:http');
+          const {Worker} = require('node:worker_threads');
+          createServer((_, res) => res.end('ready')).listen(80);
+          // A bounded startup load on each replica; the main thread keeps serving probes.
+          setTimeout(() => {
+            const worker = new Worker(`
+              if (process.env.SCALE_METRIC === 'cpu') {
+                for (const end = Date.now() + 180_000; Date.now() < end;) {}
+              } else {
+                const memory = Buffer.alloc(224 * 1024 * 1024, 1);
+                setTimeout(() => { if (!memory[0]) process.exit(1); }, 180_000);
+              }
+            `, {eval: true});
+            worker.on('error', error => { throw error; });
+          }, 45_000);
+          '''
+        ] : [
           '''
           set -eu
           test "$APP_PASSWORD" = "$CONNECTION_CREDS_PASSWORD"
@@ -88,11 +152,14 @@ resource web 'containers:Radius.Compute/containers@2025-08-01-preview' = {
           digest="$(printf '%s' "$APP_PASSWORD" | sha256sum | cut -d ' ' -f 1)"
           printf '%s' "$digest" > digest
           printf '%s' "$READINESS_BODY" > radius-ready
+          if [ "$CHECK_INIT" = ordered ]; then cp /data/order order; fi
           exec nginx -g 'daemon off;'
           '''
         ]
         env: {
           READINESS_BODY: { value: 'ready' }
+          CHECK_INIT: { value: initMode }
+          SCALE_METRIC: { value: scaleMode }
           APP_PASSWORD: {
             valueFrom: { secretKeyRef: { secretName: credentials.name, key: 'password' } }
           }

@@ -320,10 +320,19 @@ rtc_recipe_pack_param_value() {
 # one "<name>=<JSON value>" per line. The value must be JSON because `rad
 # deploy --parameters name=value` always sends a string, which ARM rejects for
 # bool, int, object and array parameters. The ACA pack keeps routes off by
-# default; tests enable them so the routes Recipe can be exercised.
+# default; tests enable them and can supply the per-run private registry.
 rtc_recipe_pack_test_params() {
     case "$1" in
-        azure-aca) echo "allowHttpRoutes=true" ;;
+        azure-aca)
+            echo "allowHttpRoutes=true"
+            if [[ -n "${AZURE_ACA_ACR_LOGIN_SERVER:-}${AZURE_ACA_ACR_PULL_IDENTITY_ID:-}" ]]; then
+                : "${AZURE_ACA_ACR_LOGIN_SERVER:?Set both ACA test registry parameters}"
+                : "${AZURE_ACA_ACR_PULL_IDENTITY_ID:?Set both ACA test registry parameters}"
+                jq -nr --arg server "$AZURE_ACA_ACR_LOGIN_SERVER" \
+                    --arg identity "$AZURE_ACA_ACR_PULL_IDENTITY_ID" \
+                    '"acrLoginServer=\($server | tojson)", "acrPullIdentityId=\($identity | tojson)"'
+            fi
+            ;;
     esac
 }
 

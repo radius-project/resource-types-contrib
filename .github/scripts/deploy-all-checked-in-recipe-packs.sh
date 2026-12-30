@@ -86,6 +86,7 @@ for pack_id in "${packs[@]}"; do
     done <<<"$required_params"
     # `name=@file` makes rad parse the file as JSON, so typed values such as
     # booleans reach ARM with their type instead of as strings.
+    test_params="$(rtc_recipe_pack_test_params "$pack_id")"
     while IFS= read -r test_param; do
         [[ -z "$test_param" ]] && continue
         test_param_name="${test_param%%=*}"
@@ -96,7 +97,7 @@ for pack_id in "${packs[@]}"; do
             exit 1
         fi
         parameters+=(--parameters "$test_param_name=@$test_param_file")
-    done < <(rtc_recipe_pack_test_params "$pack_id")
+    done <<<"$test_params"
 
     deploy_template="$template"
     if [[ "$use_local_recipes" == true ]]; then
