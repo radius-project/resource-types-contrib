@@ -332,6 +332,15 @@ rtc_recipe_pack_test_params() {
                     --arg identity "$AZURE_ACA_ACR_PULL_IDENTITY_ID" \
                     '"acrLoginServer=\($server | tojson)", "acrPullIdentityId=\($identity | tojson)"'
             fi
+            if [[ -n "${RTC_ACA_DAPR_PARAMS:-}" ]]; then
+                jq -er '
+                    if keys == ["daprConfigurationStore", "daprPubSub", "daprStateStore", "daprVault"]
+                        and all(.[]; type == "object" and length > 0)
+                    then to_entries[] | "\(.key)=\(.value | tojson)"
+                    else error("Expected four ACA Dapr test bindings")
+                    end
+                ' <<<"$RTC_ACA_DAPR_PARAMS"
+            fi
             ;;
     esac
 }

@@ -24,6 +24,7 @@ const diskId = `${radiusGroup}/providers/Radius.Compute/persistentVolumes/data`;
 const readerId = `${scope}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/test-reader`;
 const acrLoginServer = 'acatest.azurecr.io';
 const acrPullIdentityId = `${scope}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/test-pull`;
+const containerRecipe = 'Compute/containers/recipes/azure-aca/bicep/azure-aca-containers.bicep';
 const keyVaultUrls = {
   password: 'https://test-vault.vault.azure.net/secrets/password',
   username: 'https://test-vault.vault.azure.net/secrets/username',
@@ -38,11 +39,14 @@ const disk = {
 };
 
 function recipe(t) {
-  return stage(t, { 'recipe.bicep': 'Compute/containers/recipes/azure-aca/bicep/azure-aca-containers.bicep' });
+  return stage(t, {
+    [containerRecipe]: containerRecipe,
+    'Dapr/aca-dapr.bicep': 'Dapr/aca-dapr.bicep',
+  });
 }
 
 const deploy = (dir, properties, { connections, environment = acaEnvironmentId, ...parameters } = {}) =>
-  snapshot(dir, 'recipe.bicep', {
+  snapshot(dir, containerRecipe, {
     acaEnvironmentId: environment,
     ...parameters,
     context: {
@@ -79,6 +83,7 @@ test('maps a multi-container resource to one internal Container App', t => {
   assert.equal(env, acaEnvironmentId);
   assert.deepEqual(configuration, {
     activeRevisionsMode: 'Single',
+    dapr: { enabled: false },
     registries: [],
     secrets: [],
     identitySettings: [],
@@ -357,7 +362,11 @@ test('rejects fields and values Azure Container Apps cannot honor', t => {
     [{ containers: { web: { image }, setup: { image, initContainer: true, livenessProbe: { tcpSocket: { port: 80 } } } } },
       /Init container setup cannot declare ports or probes/],
     [one({ volumeMounts: [{ volumeName: 'data', mountPath: '/data' }] }), /undeclared volume data/],
-    [{ ...one({}), extensions: { daprSidecar: { appId: 'web' } } }, /does not support: extensions/],
+    [{ ...one({}), extensions: { example: {} } }, /does not support: extensions other than daprSidecar/],
+    [{ ...one({}), extensions: { daprSidecar: { config: 'custom' } } }, /supports only appId and appPort/],
+    [{ ...one({}), extensions: { daprSidecar: { appId: 'bad--id' } } }, /Dapr appId must be/],
+    [{ ...one({}), extensions: { daprSidecar: { appPort: 3500 } } }, /reserves ports 3500 and 50001/],
+    [{ ...one({ ports: { http: { containerPort: 50001 } } }), extensions: { daprSidecar: {} } }, /reserves ports 3500 and 50001/],
     [{ ...one({ volumeMounts: [{ volumeName: 'data', mountPath: '/data' }] }), volumes: { data: { emptyDir: {} } } }, /does not support emptyDir/],
     [{ ...one({}), platformOptions: { location: 'x' } }, /does not support: platformOptions/],
     [{ ...one({}), restartPolicy: 'Never' }, /restartPolicy other than Always/],
@@ -390,14 +399,23 @@ test('rejects fields and values Azure Container Apps cannot honor', t => {
   }), /managed environment in the Azure provider resource group/);
 });
 
-test('the checked-in pack wires all four Recipes and keeps routes off by default', t => {
+test('maps an ACA-managed Dapr sidecar without enabling external ingress', t => {
+  const dir = recipe(t);
+  const props = { containers: { web: { image } }, extensions: { daprSidecar: { appId: 'backend', appPort: 3000 } } };
+  const config = deploy(dir, props).predictedResources[0].properties.configuration;
+  assert.deepEqual(config.dapr, { enabled: true, appId: 'backend', appPort: 3000, appProtocol: 'http' });
+  assert.equal(config.ingress, null);
+});
+
+test('the checked-in pack wires the Recipes and keeps routes and Dapr bindings off by default', t => {
   const dir = stage(t, { 'pack.bicep': 'recipe-packs/azure-aca/azure-aca.bicep' });
   const recipes = params => snapshot(dir, 'pack.bicep', params).predictedResources[0].properties.properties.recipes;
+  const bindings = { daprStateStore: {}, daprConfigurationStore: {}, daprVault: {}, daprPubSub: {} };
   assert.deepEqual(recipes({ acaEnvironmentId }), {
     [containerType]: {
       kind: 'bicep',
       source: 'ghcr.io/radius-project/azure-aca-recipes/containers:latest',
-      parameters: { acaEnvironmentId, acaLocation: '', acrLoginServer: '', acrPullIdentityId: '' },
+      parameters: { acaEnvironmentId, acaLocation: '', acrLoginServer: '', acrPullIdentityId: '', ...bindings },
     },
     'Radius.Compute/routes': {
       kind: 'bicep',
@@ -414,10 +432,18 @@ test('the checked-in pack wires all four Recipes and keeps routes off by default
       source: 'ghcr.io/radius-project/azure-aca-recipes/secrets:latest',
       parameters: { acaLocation: '' },
     },
+    ...Object.fromEntries(Object.entries({
+      stateStores: 'daprStateStore', configurationStores: 'daprConfigurationStore',
+      secretStores: 'daprVault', pubSubBrokers: 'daprPubSub',
+    }).map(([type, key]) => [`Radius.Dapr/${type}`, {
+      kind: 'bicep',
+      source: `ghcr.io/radius-project/azure-aca-recipes/${type.toLowerCase()}:latest`,
+      parameters: { acaEnvironmentId, [key]: {} },
+    }])),
   });
   const enabled = recipes({ acaEnvironmentId, acaLocation: 'westus3', allowHttpRoutes: true, acrLoginServer, acrPullIdentityId });
   assert.equal(enabled['Radius.Compute/routes'].parameters.allowHttpRoutes, true);
-  assert.deepEqual(enabled[containerType].parameters, { acaEnvironmentId, acaLocation: 'westus3', acrLoginServer, acrPullIdentityId });
+  assert.deepEqual(enabled[containerType].parameters, { acaEnvironmentId, acaLocation: 'westus3', acrLoginServer, acrPullIdentityId, ...bindings });
 });
 
 test('the ACA containers test app compiles with the checkout schema', t => {

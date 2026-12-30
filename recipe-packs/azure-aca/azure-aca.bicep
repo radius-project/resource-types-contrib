@@ -15,6 +15,18 @@ param acrLoginServer string = ''
 @description('Full ARM ID of the user-assigned managed identity with pull access to acrLoginServer.')
 param acrPullIdentityId string = ''
 
+@description('Platform-approved Dapr state store, its consumers and its Azure Managed Redis binding.')
+param daprStateStore object = {}
+
+@description('Platform-approved Dapr configuration store, its consumers and its Azure Managed Redis binding.')
+param daprConfigurationStore object = {}
+
+@description('Platform-approved Dapr secret store, its consumers and its Key Vault binding.')
+param daprVault object = {}
+
+@description('Platform-approved Dapr pub/sub broker, its consumers and its Service Bus topic binding.')
+param daprPubSub object = {}
+
 resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
   properties: {
@@ -27,6 +39,10 @@ resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           acaLocation: acaLocation
           acrLoginServer: acrLoginServer
           acrPullIdentityId: acrPullIdentityId
+          daprStateStore: daprStateStore
+          daprConfigurationStore: daprConfigurationStore
+          daprVault: daprVault
+          daprPubSub: daprPubSub
         }
       }
       'Radius.Compute/routes': {
@@ -50,6 +66,38 @@ resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         source: 'ghcr.io/radius-project/azure-aca-recipes/secrets:latest'
         parameters: {
           acaLocation: acaLocation
+        }
+      }
+      'Radius.Dapr/stateStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/azure-aca-recipes/statestores:latest'
+        parameters: {
+          acaEnvironmentId: acaEnvironmentId
+          daprStateStore: daprStateStore
+        }
+      }
+      'Radius.Dapr/configurationStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/azure-aca-recipes/configurationstores:latest'
+        parameters: {
+          acaEnvironmentId: acaEnvironmentId
+          daprConfigurationStore: daprConfigurationStore
+        }
+      }
+      'Radius.Dapr/secretStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/azure-aca-recipes/secretstores:latest'
+        parameters: {
+          acaEnvironmentId: acaEnvironmentId
+          daprVault: daprVault
+        }
+      }
+      'Radius.Dapr/pubSubBrokers': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/azure-aca-recipes/pubsubbrokers:latest'
+        parameters: {
+          acaEnvironmentId: acaEnvironmentId
+          daprPubSub: daprPubSub
         }
       }
     }

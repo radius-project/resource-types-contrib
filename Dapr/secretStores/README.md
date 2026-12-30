@@ -83,6 +83,10 @@ Limits:
 - Every Pod in the namespace that uses the `default` ServiceAccount can read the allowed secrets. This includes reads through the Kubernetes API and through the built-in `kubernetes` Dapr secret store. `scopes` does not limit the built-in store. The Kubernetes Container Recipes in this repository do not support a ServiceAccount for each workload.
 - For other component types, such as Azure Key Vault, control access in the secret store.
 
+## Azure Container Apps Recipe
+
+The [ACA Recipe Pack](../../recipe-packs/azure-aca/README.md#dapr-bindings) binds `secretstores.azure.keyvault` (version `v1`) to an existing RBAC Key Vault using `daprVault`. Grant the binding's managed identity Key Vault Secrets User on only the authorized secrets, and load those secrets into the vault before deployment. The Recipe deploys the scoped Dapr component, returns its `componentName` and leaves the vault, secrets, and identity untouched. Use the shared [test app](test/app.bicep) with `aca` enabled as a reference: omit `componentType` for the platform default, declare the approved `scopes`, and use `CONNECTION_SECRETSTORE_COMPONENTNAME` from the connection. Key Vault returns the Azure secret name as the key in the Dapr response. Custom metadata, `auth`, and `recipe.parameters` are not supported.
+
 ## Migrate from Applications.Dapr/secretStores
 
 | Legacy property | New property |

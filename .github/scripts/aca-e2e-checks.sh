@@ -50,6 +50,9 @@ readonly ACA_SCOPE=(--resource-group "$AZURE_RESOURCE_GROUP" --subscription "$AZ
 readonly ROUTES_API="api-version=2025-07-01"
 deployed_apps=()
 
+# shellcheck source=.github/scripts/lib-aca-dapr-test.sh
+source "$REPO_ROOT/.github/scripts/lib-aca-dapr-test.sh"
+
 step() { printf '\n==> %s\n' "$*"; }
 fail() { echo "Error: $*" >&2; exit 1; }
 
@@ -473,6 +476,82 @@ check_routes() {
     delete_and_confirm "$app" "$host"
 }
 
+check_dapr_client() {
+    local app="$1" resource="$2" id="$3" port="$4" previous="${5:-}" name
+    name="$(container_app "$app" "$resource")"
+    show_app "$name" | jq -e --arg id "$id" --argjson port "$port" '
+        .properties.configuration.dapr |
+        .enabled == true and .appId == $id and (.appPort // 0) == $port
+    ' >/dev/null || fail "Unexpected Dapr sidecar configuration for $resource."
+    wait_ready "$name" "$previous"
+}
+
+dapr_components() {
+    timeout 60s az rest --method get -o json --url \
+        "${AZURE_ACA_ENVIRONMENT_ID}/daprComponents?api-version=2025-01-01"
+}
+
+check_dapr_component() {
+    local app="$1" type="$2" resource="$3" component_type="$4" scopes="$5" name
+    name="$(rad resource show "Radius.Dapr/$type" "$resource" --application "$app" \
+        -o json | jq -er '.properties.componentName')"
+    dapr_components | jq -e --arg name "$name" --arg type "$component_type" \
+        --argjson scopes "$scopes" 'any(.value[]; .name == $name
+        and .properties.componentType == $type
+        and (.properties.scopes | sort) == ($scopes | sort))' >/dev/null ||
+        fail "ACA component $name is missing or has the wrong type or scopes."
+}
+
+check_dapr() {
+    local prefix="$AZURE_RESOURCE_GROUP" previous
+    local state="Dapr/stateStores/test/app.bicep"
+    local -a aca=(--parameters "aca=@$PWD/aca-dapr-true.json")
+    printf 'true\n' >aca-dapr-true.json
+
+    step "Dapr: state survives a read-only client revision"
+    deploy "$state" "$prefix-state" --parameters "stateKey=$prefix-state"
+    previous="$(check_dapr_client "$prefix-state" daprstateclient dapr-state-client 0)"
+    check_dapr_component "$prefix-state" stateStores statestore state.redis \
+        '["dapr-state-client"]'
+    deploy "$state" "$prefix-state" --parameters "stateKey=$prefix-state" \
+        --parameters "readOnly=@$PWD/aca-dapr-true.json"
+    check_dapr_client "$prefix-state" daprstateclient dapr-state-client 0 "$previous"
+    delete_and_confirm "$prefix-state"
+
+    step "Dapr: read the seeded configuration and check a missing key"
+    [[ "$(aca_dapr_redis SET "$prefix-config" 'dapr-config-ok||1' EX 7200)" == OK ]] ||
+        fail "Could not seed the shared Redis configuration key."
+    deploy "Dapr/configurationStores/test/app.bicep" "$prefix-config" \
+        --parameters "configKey=$prefix-config"
+    check_dapr_client "$prefix-config" daprconfigclient dapr-config-client 0
+    check_dapr_component "$prefix-config" configurationStores configstore configuration.redis \
+        '["dapr-config-client"]'
+    delete_and_confirm "$prefix-config"
+
+    step "Dapr: Key Vault allows one secret and both RBAC and component scope deny access"
+    deploy "Dapr/secretStores/test/app.bicep" "$prefix-secret" "${aca[@]}"
+    check_dapr_client "$prefix-secret" daprsecretclient dapr-secret-client 0
+    check_dapr_client "$prefix-secret" daprsecretdenied dapr-secret-denied 0
+    check_dapr_component "$prefix-secret" secretStores secretstore secretstores.azure.keyvault \
+        '["dapr-secret-client"]'
+    delete_and_confirm "$prefix-secret"
+
+    step "Dapr: send from the publisher and receive on a separate subscriber"
+    deploy "Dapr/pubSubBrokers/test/app.bicep" "$prefix-pubsub" "${aca[@]}"
+    check_dapr_client "$prefix-pubsub" daprpublisher dapr-publisher 0
+    check_dapr_client "$prefix-pubsub" daprpubsubclient dapr-pubsub-client 3000
+    check_dapr_component "$prefix-pubsub" pubSubBrokers pubsub pubsub.azure.servicebus.topics \
+        '["dapr-publisher", "dapr-pubsub-client"]'
+    delete_and_confirm "$prefix-pubsub"
+
+    dapr_components | jq -e '.value == []' >/dev/null ||
+        fail "Dapr components remain in the dedicated ACA environment after rad app delete."
+    aca_dapr_cleanup_keys
+}
+
 check_containers
 check_routes
+if [[ "${RTC_ACA_CHECK_DAPR:-false}" == true ]]; then
+    check_dapr
+fi
 step "All ACA live checks passed"

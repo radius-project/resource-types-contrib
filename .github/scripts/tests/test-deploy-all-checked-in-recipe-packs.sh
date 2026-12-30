@@ -153,6 +153,22 @@ if AZURE_ACA_ENVIRONMENT_ID=/subscriptions/sub/env AZURE_ACA_ACR_LOGIN_SERVER=ac
 fi
 grep -q 'Set both ACA test registry parameters' "$TEST_ROOT/partial-registry" || fail "missing registry parameter error"
 [[ ! -s "$CALL_LOG" ]] || fail "half-configured registry reached rad"
+
+: >"$CALL_LOG"
+bindings='{"daprStateStore":{"redisId":"test-redis"},"daprConfigurationStore":{"redisId":"test-redis"},"daprVault":{"vaultId":"test-vault"},"daprPubSub":{"topic":"test-topic"}}'
+AZURE_ACA_ENVIRONMENT_ID=/subscriptions/sub/env RTC_ACA_DAPR_PARAMS="$bindings" \
+    run_deploy azure-aca test-env test-rg
+grep -Fq -- '--parameters daprStateStore=@json:{"redisId":"test-redis"}' "$CALL_LOG" ||
+    fail "ACA test deployments must forward Dapr bindings as JSON objects"
+
+: >"$CALL_LOG"
+if AZURE_ACA_ENVIRONMENT_ID=/subscriptions/sub/env RTC_ACA_DAPR_PARAMS='{"daprVault":{}}' \
+    run_deploy azure-aca test-env test-rg >"$TEST_ROOT/invalid-dapr" 2>&1; then
+    fail "ACA test deployments must reject incomplete Dapr test bindings"
+fi
+grep -q 'Expected four ACA Dapr test bindings' "$TEST_ROOT/invalid-dapr" ||
+    fail "missing Dapr binding error"
+[[ ! -s "$CALL_LOG" ]] || fail "incomplete Dapr bindings reached rad"
 rm -r "$FIXTURE_ROOT/recipe-packs/azure-aca"
 
 # The base pull_request_target workflow still calls the legacy entry point.

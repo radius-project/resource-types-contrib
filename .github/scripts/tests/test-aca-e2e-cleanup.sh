@@ -36,6 +36,8 @@ case "$1 $2" in
         ;;
     "keyvault list") cat "$AZ_VAULTS" ;;
     "keyvault list-deleted") cat "$AZ_DELETED" ;;
+    "resource show") echo 'aca-test-redis.westus3.redis.azure.net' ;;
+    "account get-access-token") echo test-token ;;
     "keyvault purge")
         [[ "${AZ_FAIL_PURGE:-false}" != true ]] || exit 1
         jq --arg name "$name" 'map(select(.name != $name))' "$AZ_DELETED" >"$AZ_DELETED.new"
@@ -75,6 +77,44 @@ grep -q 'keyvault purge --name kv-deleted --location westus3' "$AZ_LOG" || fail 
 ! grep -Eq 'keyvault purge --name (kv-foreign|kv-other-rg)' "$AZ_LOG" || fail "cleanup purged an unrelated vault"
 echo '[]' >"$AZ_VAULTS"
 
+cat >"$tmp/bin/redis-cli" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+[[ "$REDISCLI_AUTH" == test-token && "$1" == --tls ]] || exit 1
+printf '%s %s\n' "${@: -2}" >>"$REDIS_LOG"
+if [[ "${@: -2:1}" == EXISTS && "${REDIS_KEEP_KEY:-false}" == true ]]; then
+    echo 1
+else
+    echo 0
+fi
+MOCK
+chmod +x "$tmp/bin/redis-cli"
+export REDIS_LOG="$tmp/redis.log"
+export RTC_ACA_REDIS_ID=/subscriptions/test/resourceGroups/test-rg/providers/Microsoft.Cache/redisEnterprise/aca-test-redis
+export RTC_ACA_REDIS_RUNNER_OBJECT_ID=00000000-0000-0000-0000-000000000002
+RTC_ACA_CHECK_DAPR=true AZURE_RESOURCE_GROUP=rrttest-1-1-aca RTC_ACA_RUN_OWNER=run-1 \
+    bash "$REPO_ROOT/.github/scripts/test-aca-e2e.sh" --cleanup >/dev/null
+diff -u <(printf '%s\n' 'DEL dapr-state-client||rrttest-1-1-aca-state' \
+    'EXISTS dapr-state-client||rrttest-1-1-aca-state' 'DEL rrttest-1-1-aca-config' \
+    'EXISTS rrttest-1-1-aca-config') "$REDIS_LOG" ||
+    fail "cleanup must remove and verify only the run's two Dapr keys"
+if RTC_ACA_CHECK_DAPR=true AZURE_RESOURCE_GROUP=rrttest-1-1-aca RTC_ACA_RUN_OWNER=run-1 \
+    REDIS_KEEP_KEY=true bash "$REPO_ROOT/.github/scripts/test-aca-e2e.sh" --cleanup \
+    >"$tmp/out" 2>"$tmp/err"; then
+    fail "cleanup must fail if a Dapr key remains"
+fi
+grep -q 'shared Redis test key .* was not removed' "$tmp/err" ||
+    fail "missing Redis verification error"
+
+# An existing group owned by another run is not permission to delete Redis keys.
+printf 'rrttest-1-1-aca other-run\n' >"$AZ_STATE"
+: >"$REDIS_LOG"
+if RTC_ACA_CHECK_DAPR=true AZURE_RESOURCE_GROUP=rrttest-1-1-aca RTC_ACA_RUN_OWNER=run-1 \
+    bash "$REPO_ROOT/.github/scripts/test-aca-e2e.sh" --cleanup >"$tmp/out" 2>"$tmp/err"; then
+    fail "cleanup must fail for a Dapr test group that belongs to another run"
+fi
+[[ ! -s "$REDIS_LOG" ]] || fail "cleanup accessed Redis for an unowned group"
+
 # --cleanup refuses a group tagged by another run, and fails.
 printf 'shared-rg someone-else\n' >"$AZ_STATE"
 : >"$AZ_LOG"
@@ -89,10 +129,13 @@ grep -q 'refusing to delete shared-rg' "$tmp/err" || fail "missing refusal messa
 : >"$AZ_STATE"
 jq -n --arg id "${vault_prefix}kv-retry" \
     '[{name:"kv-retry", properties:{vaultId:$id,location:"westus3",tags:{rtcAcaRun:"run-1"}}}]' >"$AZ_DELETED"
-if AZURE_RESOURCE_GROUP=rrttest-1-1-aca RTC_ACA_RUN_OWNER=run-1 AZ_FAIL_PURGE=true \
+: >"$REDIS_LOG"
+if RTC_ACA_CHECK_DAPR=true AZURE_RESOURCE_GROUP=RRTTEST-1-1-ACA RTC_ACA_RUN_OWNER=run-1 AZ_FAIL_PURGE=true \
     bash "$REPO_ROOT/.github/scripts/test-aca-e2e.sh" --cleanup >/dev/null 2>&1; then
     fail "--cleanup must not report success when a vault purge fails"
 fi
+grep -Fxq 'EXISTS rrttest-1-1-aca-config' "$REDIS_LOG" ||
+    fail "failed vault purge must not skip cleanup of the run's Redis keys"
 AZURE_RESOURCE_GROUP=rrttest-1-1-aca RTC_ACA_RUN_OWNER=run-1 \
     bash "$REPO_ROOT/.github/scripts/test-aca-e2e.sh" --cleanup >/dev/null ||
     fail "--cleanup must succeed for an absent group"

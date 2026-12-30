@@ -55,6 +55,10 @@ A connection from a container to this resource does not limit which Dapr apps ca
 
 The Recipe does not set `scopes` from connections, because the Recipe context does not include the connected containers. If `scopes` is not set, the component is open to all Dapr apps in the namespace. This is the same as the legacy behavior.
 
+## Azure Container Apps Recipe
+
+The [ACA Recipe Pack](../../recipe-packs/azure-aca/README.md#dapr-bindings) binds `state.redis` (version `v1`) to existing Azure Managed Redis using `daprStateStore`. Grant the binding's managed identity Redis data access before deployment. The Recipe deploys the scoped Dapr component, returns its `componentName` and does not create or delete Redis. Use the shared [test app](test/app.bicep) as a reference: omit `componentType` for the platform default, set `scopes` to the approved app IDs, and use `CONNECTION_STATESTORE_COMPONENTNAME` from the connection. Custom metadata, `auth`, actor state configuration, and `recipe.parameters` are not supported.
+
 ## Migrate from Applications.Dapr/stateStores
 
 | Legacy property | New property |
