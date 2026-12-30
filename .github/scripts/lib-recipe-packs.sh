@@ -94,6 +94,9 @@ rtc_recipe_pack_platform_group() {
         gcp-kubernetes)
             echo "gcp"
             ;;
+        scaleway-kubernetes)
+            echo "scaleway"
+            ;;
         *)
             echo "Error: no platform group mapping for recipe pack '$1'. Add one to rtc_recipe_pack_platform_group() in lib-recipe-packs.sh." >&2
             return 1

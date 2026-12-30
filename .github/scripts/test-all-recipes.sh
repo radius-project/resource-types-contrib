@@ -86,6 +86,11 @@ for recipe_dir in "${RECIPE_DIRS[@]}"; do
         SKIPPED_RECIPES+=("$RELATIVE_PATH")
         continue
     fi
+    if [[ "$RELATIVE_PATH" == *"/scaleway/"* ]]; then
+        echo "==> Skipping $RELATIVE_PATH (requires Scaleway setup)"
+        SKIPPED_RECIPES+=("$RELATIVE_PATH")
+        continue
+    fi
 
     echo ""
     echo "================================================"

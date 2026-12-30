@@ -21,9 +21,9 @@ Developer documentation is embedded in the resource type definition YAML file an
 | `environment` | string | Required | The Radius Environment ID. Typically set by the `rad` CLI. |
 | `application` | string | Optional | The Radius Application ID. |
 | `containerName` | string | Optional | The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data`. The Amazon S3 and Cloud Storage recipes replace it with the name of the bucket they create. |
-| `protocol` | string | Read only | The API served by the recipe. Kubernetes Blob recipes return `azureBlob`, the Amazon S3 recipe returns `s3`, and the Cloud Storage recipe returns `gcs`. Older recipes can omit it. |
-| `endpoint` | string | Read only | The object storage endpoint. Set from the Recipe module's `primaryBlobEndpoint` output, the regional S3 endpoint on AWS, or `https://storage.googleapis.com` on Google Cloud. |
-| `region` | string | Read only | The cloud region of the bucket. Set by the Amazon S3 and Cloud Storage recipes. |
+| `protocol` | string | Read only | The API served by the recipe. Kubernetes Blob recipes return `azureBlob`, the Amazon S3 and Scaleway recipes return `s3`, and the Cloud Storage recipe returns `gcs`. Older recipes can omit it. |
+| `endpoint` | string | Read only | The object storage endpoint. Set from the Recipe module's `primaryBlobEndpoint` output, the regional S3 endpoint on AWS and Scaleway, or `https://storage.googleapis.com` on Google Cloud. |
+| `region` | string | Read only | The cloud region of the bucket. Set by the Amazon S3, Cloud Storage, and Scaleway recipes. |
 | `awsIamPolicy` | string | Read only | The JSON IAM policy that lets a connected container use the S3 bucket. Set by the Amazon S3 recipe. |
 | `secrets` | object | Read only | Recipe secrets. `secrets.name` references the managed `Radius.Security/secrets` resource; `secrets.connectionString`, `secrets.accountKey` are the secret keys (delivered via that managed secret, never stored on the resource). |
 | `accountName` | string | Read only | The Azure Storage account name. Set from the Recipe module's `name` output. |
@@ -44,6 +44,7 @@ Recipes for this resource type are provided through the platform Recipe Packs at
 | Azure | [`recipe-packs/azure-aks/azure-aks.bicep`](../../recipe-packs/azure-aks/azure-aks.bicep) | Direct module — Azure Verified Module `mcr.microsoft.com/bicep/avm/res/storage/storage-account:0.32.1` |
 | AWS | [`recipe-packs/aws-eks/aws-eks.bicep`](../../recipe-packs/aws-eks/aws-eks.bicep) | [`recipes/aws/bicep/aws-s3-objectstorage.bicep`](recipes/aws/bicep/aws-s3-objectstorage.bicep), an Amazon S3 bucket. See [Object storage on Amazon S3](../../recipe-packs/aws-eks/README.md#object-storage-on-amazon-s3). |
 | Google Cloud | [`recipe-packs/gcp-kubernetes/gcp-kubernetes.bicep`](../../recipe-packs/gcp-kubernetes/gcp-kubernetes.bicep) | [`recipes/gcp/bicep/gcp-storage-objectstorage.bicep`](recipes/gcp/bicep/gcp-storage-objectstorage.bicep), a Cloud Storage bucket. See [Object storage on Cloud Storage](../../recipe-packs/gcp-kubernetes/README.md#object-storage-on-cloud-storage). |
+| Scaleway | [`recipe-packs/scaleway-kubernetes/scaleway-kubernetes.bicep`](../../recipe-packs/scaleway-kubernetes/scaleway-kubernetes.bicep) | [`recipes/scaleway/bicep/scaleway-objectstorage.bicep`](recipes/scaleway/bicep/scaleway-objectstorage.bicep), a Scaleway Object Storage bucket. See [What an app gets](../../recipe-packs/scaleway-kubernetes/README.md#what-an-app-gets). |
 
 ## Using the resource type
 

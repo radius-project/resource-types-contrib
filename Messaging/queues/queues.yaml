@@ -53,6 +53,11 @@ types:
       that a Google Cloud client library finds as Application Default
       Credentials. Changing a recipe does not move messages.
 
+      The Scaleway recipe creates one queue that speaks the Amazon SQS API,
+      and returns `protocol` `sqs`. SQS has no subscriptions, so `queueName`
+      and `subscriptionName` are both the queue's URL, which an SQS client
+      takes as `QueueUrl`. The recipe returns no keys.
+
     apiVersions:
       '2025-08-01-preview':
         schema:
@@ -66,15 +71,15 @@ types:
               description: "(Optional) The Radius Application ID. `myApplication.id` for example."
             protocol:
               type: string
-              enum: [pubsub]
+              enum: [pubsub, sqs]
               readOnly: true
-              description: "(Read Only) The messaging API served by the recipe. The Google Cloud recipe returns pubsub."
+              description: "(Read Only) The messaging API served by the recipe. The Google Cloud recipe returns pubsub, and the Scaleway recipe returns sqs."
             queueName:
               type: string
               readOnly: true
-              description: "(Read Only) What apps send messages to. On Pub/Sub, the full name of the topic, projects/<project>/topics/<topic>."
+              description: "(Read Only) What apps send messages to. On Pub/Sub, the full name of the topic, projects/<project>/topics/<topic>. On SQS, the queue's URL."
             subscriptionName:
               type: string
               readOnly: true
-              description: "(Read Only) What apps receive messages from. On Pub/Sub, the full name of the subscription, projects/<project>/subscriptions/<subscription>."
+              description: "(Read Only) What apps receive messages from. On Pub/Sub, the full name of the subscription, projects/<project>/subscriptions/<subscription>. On SQS, the queue's URL."
           required: [environment]

@@ -82,6 +82,7 @@ while IFS=$'\t' read -r resource_type source; do
         ghcr.io/radius-project/azure-aks-recipes/*) platform=azure ;;
         ghcr.io/radius-project/aws-eks-recipes/*) platform=aws ;;
         ghcr.io/radius-project/gcp-kubernetes-recipes/*) platform=gcp ;;
+        ghcr.io/radius-project/scaleway-kubernetes-recipes/*) platform=scaleway ;;
         *)
             echo "Error: no local recipe mapping for '$source'." >&2
             exit 1

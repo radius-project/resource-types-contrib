@@ -12,9 +12,9 @@ Developer documentation is embedded in the resource type definition YAML file an
 | --- | --- | --- | --- |
 | `environment` | string | Required | The Radius Environment ID. Typically set by the `rad` CLI. |
 | `application` | string | Optional | The Radius Application ID. |
-| `protocol` | string | Read only | The messaging API served by the recipe. The Google Cloud recipe returns `pubsub`. |
-| `queueName` | string | Read only | What apps send messages to. On Pub/Sub, the topic's full name, `projects/<project>/topics/<topic>`. |
-| `subscriptionName` | string | Read only | What apps receive messages from. On Pub/Sub, the subscription's full name, `projects/<project>/subscriptions/<subscription>`. |
+| `protocol` | string | Read only | The messaging API served by the recipe. The Google Cloud recipe returns `pubsub`, and the Scaleway recipe returns `sqs`. |
+| `queueName` | string | Read only | What apps send messages to. On Pub/Sub, the topic's full name, `projects/<project>/topics/<topic>`. On SQS, the queue's URL. |
+| `subscriptionName` | string | Read only | What apps receive messages from. On Pub/Sub, the subscription's full name, `projects/<project>/subscriptions/<subscription>`. On SQS, the queue's URL. |
 
 A connection named `jobs` injects `CONNECTION_JOBS_PROTOCOL`, `CONNECTION_JOBS_QUEUENAME`, and `CONNECTION_JOBS_SUBSCRIPTIONNAME`.
 
@@ -23,8 +23,9 @@ A connection named `jobs` injects `CONNECTION_JOBS_PROTOCOL`, `CONNECTION_JOBS_Q
 | Platform | Recipe Pack | Recipe source |
 | --- | --- | --- |
 | Google Cloud | [`recipe-packs/gcp-kubernetes/gcp-kubernetes.bicep`](../../recipe-packs/gcp-kubernetes/gcp-kubernetes.bicep) | [`recipes/gcp/bicep/gcp-pubsub-queues.bicep`](recipes/gcp/bicep/gcp-pubsub-queues.bicep), a Pub/Sub topic and one subscription. See [Queues on Pub/Sub](../../recipe-packs/gcp-kubernetes/README.md#queues-on-pubsub). |
+| Scaleway | [`recipe-packs/scaleway-kubernetes/scaleway-kubernetes.bicep`](../../recipe-packs/scaleway-kubernetes/scaleway-kubernetes.bicep) | [`recipes/scaleway/bicep/scaleway-queues.bicep`](recipes/scaleway/bicep/scaleway-queues.bicep), one queue that speaks the Amazon SQS API. |
 
-No other pack has a Recipe for this type yet, so an Environment without the `gcp-kubernetes` pack can't deploy it.
+No other pack has a Recipe for this type yet, so an Environment without one of these packs can't deploy it.
 
 ## Registering the type
 

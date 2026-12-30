@@ -228,6 +228,10 @@ test-gcp-objectstorage: ## Check the Cloud Storage Recipe offline (requires Radi
 test-gcp-queues: ## Check the Pub/Sub queues Recipe offline (requires Radius Bicep, jq, and GCP_BICEP_EXTENSION)
 	@bash ./Messaging/queues/test/assert-gcp-recipe.sh
 
+.PHONY: test-scaleway-recipes
+test-scaleway-recipes: ## Check the Scaleway Recipes and pack offline (requires Radius Bicep, jq, and SCALEWAY_BICEP_EXTENSION)
+	@bash ./recipe-packs/scaleway-kubernetes/test/assert-recipes.sh
+
 .PHONY: test-bicepconfig
 test-bicepconfig: ## Run offline Bicep extension configuration tests
 	@./.github/scripts/tests/test-update-bicepconfig.sh

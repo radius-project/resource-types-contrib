@@ -84,6 +84,11 @@ types:
       a Google Cloud client library finds as Application Default Credentials.
       Pass the bucket name to the Cloud Storage client.
 
+      The Scaleway recipe creates an Object Storage bucket, which speaks the
+      Amazon S3 API, so it returns `protocol` `s3` and the connection injects
+      the Amazon S3 variables. Pass the endpoint to the S3 client too. The
+      recipe returns no keys.
+
     apiVersions:
       '2025-08-01-preview':
         schema:
@@ -103,10 +108,10 @@ types:
               type: string
               enum: [azureBlob, s3, gcs]
               readOnly: true
-              description: "(Read Only) The API served by the recipe. Kubernetes Blob recipes return azureBlob, the Amazon S3 recipe returns s3, and the Cloud Storage recipe returns gcs. Older recipes can omit this property."
+              description: "(Read Only) The API served by the recipe. Kubernetes Blob recipes return azureBlob, the Amazon S3 and Scaleway recipes return s3, and the Cloud Storage recipe returns gcs. Older recipes can omit this property."
             endpoint:
               type: string
-              description: "(Read Only) The Blob account endpoint, the regional Amazon S3 endpoint, or the Cloud Storage endpoint. Set by the recipe or mapped from the Azure module's primaryBlobEndpoint output."
+              description: "(Read Only) The Blob account endpoint, the regional Amazon S3 or Scaleway endpoint, or the Cloud Storage endpoint. Set by the recipe or mapped from the Azure module's primaryBlobEndpoint output."
               readOnly: true
             region:
               type: string
