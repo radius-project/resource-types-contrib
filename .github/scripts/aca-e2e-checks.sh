@@ -1,0 +1,264 @@
+#!/bin/bash
+
+# ------------------------------------------------------------
+# Copyright 2026 The Radius Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ------------------------------------------------------------
+
+# =============================================================================
+# Live lifecycle checks for the Azure Container Apps Recipe Pack. Run against a
+# Radius environment whose active pack is azure-aca, with routes enabled, and
+# whose Azure provider targets AZURE_RESOURCE_GROUP. test-aca-e2e.sh sets that
+# up; you can also run this script directly against the manual setup in the
+# ACA design doc.
+#
+# Required: AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_ACA_ENVIRONMENT_ID
+# Optional: RAD_ENVIRONMENT (default "default"), RTC_ACA_RUN_SUFFIX (app name
+#           suffix, default random), KEEP_RESOURCES=1 to keep apps on failure.
+# =============================================================================
+
+set -euo pipefail
+
+: "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID}"
+: "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
+: "${AZURE_ACA_ENVIRONMENT_ID:?Set AZURE_ACA_ENVIRONMENT_ID}"
+for tool in az curl jq rad timeout; do
+    command -v "$tool" >/dev/null || { echo "Error: $tool is required." >&2; exit 1; }
+done
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+readonly REPO_ROOT
+readonly ENVIRONMENT_NAME="${RAD_ENVIRONMENT:-default}"
+readonly SUFFIX="${RTC_ACA_RUN_SUFFIX:-$RANDOM}"
+readonly ACA_SCOPE=(--resource-group "$AZURE_RESOURCE_GROUP" --subscription "$AZURE_SUBSCRIPTION_ID")
+readonly ROUTES_API="api-version=2025-07-01"
+deployed_apps=()
+
+step() { printf '\n==> %s\n' "$*"; }
+fail() { echo "Error: $*" >&2; exit 1; }
+
+delete_app() {
+    # Radius requires --force to delete an app after a failed Recipe deployment.
+    timeout 10m rad app delete "$1" --yes || timeout 10m rad app delete "$1" --yes --force
+}
+
+forget_app() {
+    local kept=() item
+    for item in ${deployed_apps[@]+"${deployed_apps[@]}"}; do
+        [[ "$item" == "$1" ]] || kept+=("$item")
+    done
+    deployed_apps=(${kept[@]+"${kept[@]}"})
+}
+
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
+cleanup() {
+    local status=$? app
+    trap - EXIT
+    if ((status != 0)) && [[ "${KEEP_RESOURCES:-0}" != 1 ]]; then
+        for app in ${deployed_apps[@]+"${deployed_apps[@]}"}; do
+            delete_app "$app" || echo "Warning: could not delete Radius application $app." >&2
+        done
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+
+environment_id="$(rad env show "$ENVIRONMENT_NAME" -o json | jq -er '.id')"
+
+deploy() {
+    local file="$1" app="$2"
+    shift 2
+    [[ " ${deployed_apps[*]} " == *" $app "* ]] || deployed_apps+=("$app")
+    timeout 15m rad deploy "$REPO_ROOT/$file" --environment "$ENVIRONMENT_NAME" \
+        --parameters "environment=$environment_id" --parameters "applicationName=$app" "$@"
+}
+
+# Print the one Container App the Recipe created for a Radius resource.
+container_app() {
+    timeout 60s az containerapp list "${ACA_SCOPE[@]}" --output json |
+        jq -er --arg app "$1" --arg resource "$2" '
+            [.[] | select(.tags["radapp.io-application"] == $app and .tags["radapp.io-resource"] == $resource)]
+            | if length == 1 then .[0].name else error("expected one Container App for \($app)/\($resource), found \(length)") end'
+}
+
+show_app() { timeout 60s az containerapp show --name "$1" "${ACA_SCOPE[@]}" --output json; }
+
+latest_revision() { show_app "$1" | jq -er '.properties.latestRevisionName'; }
+
+# Wait until the app's latest revision is ready, Healthy and running, and differs
+# from <previous> when given. ACA reports deployment success before that, so a
+# successful `rad deploy` alone proves nothing. Prints the revision name.
+wait_ready() {
+    local name="$1" previous="${2:-}" deadline=$((SECONDS + 600)) state latest="" ready="" revision
+    while ((SECONDS < deadline)); do
+        state="$(show_app "$name")"
+        latest="$(jq -r '.properties.latestRevisionName // ""' <<<"$state")"
+        ready="$(jq -r '.properties.latestReadyRevisionName // ""' <<<"$state")"
+        if [[ -n "$latest" && "$latest" == "$ready" && "$latest" != "$previous" ]]; then
+            revision="$(timeout 60s az containerapp revision show --name "$name" --revision "$latest" \
+                "${ACA_SCOPE[@]}" --output json)"
+            if jq -e '.properties.active == true and .properties.healthState == "Healthy"
+                and (.properties.replicas // 0) >= 1' <<<"$revision" >/dev/null; then
+                printf '%s\n' "$latest"
+                return 0
+            fi
+        fi
+        sleep 10
+    done
+    fail "$name did not reach a new ready, Healthy revision (latest=$latest, ready=$ready, previous=$previous)."
+}
+
+# Poll <url> until it returns HTTP 200 with <expected> as the full body.
+wait_body() {
+    local url="$1" expected="$2" deadline=$((SECONDS + 300)) response="" code="" body=""
+    while ((SECONDS < deadline)); do
+        if response="$(curl -sS --max-time 10 -w '\n%{http_code}' "$url")"; then
+            code="${response##*$'\n'}"
+            body="${response%$'\n'*}"
+            [[ "$code" == 200 && "$body" == "$expected" ]] && return 0
+        fi
+        sleep 5
+    done
+    fail "$url returned HTTP $code '$body', expected 200 '$expected'."
+}
+
+route_hostname() {
+    rad resource show Radius.Compute/routes "$2" --application "$1" -o json |
+        jq -er '.properties.listener.hostname | select(type == "string" and length > 0)'
+}
+
+route_configs() {
+    timeout 60s az rest --method get --url "${AZURE_ACA_ENVIRONMENT_ID}/httpRouteConfigs?${ROUTES_API}" --output json
+}
+
+# rad app delete must remove every Container App and route the app created.
+delete_and_confirm() {
+    local app="$1" route_host="${2:-}" deadline remaining
+    delete_app "$app"
+    deadline=$((SECONDS + 300))
+    while ((SECONDS < deadline)); do
+        remaining="$(timeout 60s az containerapp list "${ACA_SCOPE[@]}" --output json |
+            jq --arg app "$app" '[.[] | select(.tags["radapp.io-application"] == $app)] | length')"
+        if ((remaining == 0)) && { [[ -z "$route_host" ]] ||
+            route_configs | jq -e --arg host "$route_host" 'all(.value[]; .properties.fqdn != $host)' >/dev/null; }; then
+            forget_app "$app"
+            echo "Confirmed: rad app delete removed every Container App${route_host:+ and route} of $app."
+            return 0
+        fi
+        sleep 10
+    done
+    fail "Azure resources of $app remain after rad app delete."
+}
+
+check_containers() {
+    local app="aca-ctr-$SUFFIX" web worker web_state fqdn code web_revision updated_revision output
+    step "Containers: internal ingress, headless worker, peer connection"
+    deploy Compute/containers/test/azure-aca/app.bicep "$app" --parameters webImage=docker.io/library/nginx:1.27-alpine
+    web="$(container_app "$app" web)"
+    worker="$(container_app "$app" worker)"
+    web_state="$(show_app "$web")"
+    jq -e --arg env "$AZURE_ACA_ENVIRONMENT_ID" '
+        (.properties.environmentId | ascii_downcase) == ($env | ascii_downcase)
+        and .properties.configuration.ingress.external == false
+        and .properties.configuration.ingress.targetPort == 80' <<<"$web_state" >/dev/null ||
+        fail "web must use internal ingress on port 80 in the run's environment."
+    fqdn="$(jq -er '.properties.configuration.ingress.fqdn' <<<"$web_state")"
+    [[ "$fqdn" == "$web".internal.* ]] || fail "web host '$fqdn' is not an internal Container Apps host."
+    show_app "$worker" | jq -e '.properties.configuration.ingress == null' >/dev/null ||
+        fail "the headless worker must have no ingress."
+    rad resource show Radius.Compute/containers web --application "$app" -o json |
+        jq -e --arg fqdn "$fqdn" '.properties.hosts == {web: $fqdn}' >/dev/null ||
+        fail "web must publish its internal host in hosts.web."
+    show_app "$worker" | jq -e --arg fqdn "$fqdn" '
+        any(.properties.template.containers[].env[]?; .name == "CONNECTION_WEB_HOSTS" and (.value | fromjson) == {web: $fqdn})' \
+        >/dev/null || fail "the worker must receive CONNECTION_WEB_HOSTS for its peer."
+    # From outside, the environment rejects internal hosts (404) or the name
+    # doesn't resolve. Any success or redirect means the app is reachable.
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "https://$fqdn/")" || code=unreachable
+    [[ "$code" == unreachable || "$code" =~ ^[45][0-9][0-9]$ ]] ||
+        fail "the internal web host answered from outside the environment with HTTP $code."
+    echo "Outside the environment, https://$fqdn/ returns ${code}."
+    web_revision="$(wait_ready "$web")"
+    wait_ready "$worker" >/dev/null
+    echo "web revision $web_revision and the headless worker are ready and Healthy."
+
+    step "Containers: an image change produces a new ready revision"
+    deploy Compute/containers/test/azure-aca/app.bicep "$app" --parameters webImage=docker.io/library/nginx:1.28-alpine
+    updated_revision="$(wait_ready "$web" "$web_revision")"
+    timeout 60s az containerapp revision show --name "$web" --revision "$updated_revision" "${ACA_SCOPE[@]}" --output json |
+        jq -e '.properties.template.containers[0].image == "docker.io/library/nginx:1.28-alpine"' >/dev/null ||
+        fail "the new revision does not run the updated image."
+    echo "New revision $updated_revision replaced $web_revision."
+
+    step "Containers: an unsupported field is rejected without changing the app"
+    if output="$(deploy Compute/containers/test/azure-aca/app.bicep "$app" \
+        --parameters webImage=docker.io/library/nginx:1.28-alpine --parameters webWorkingDir=/tmp 2>&1)"; then
+        fail "deploying workingDir must fail."
+    fi
+    grep -q 'workingDir' <<<"$output" || { echo "$output" >&2; fail "the error must name workingDir."; }
+    [[ "$(latest_revision "$web")" == "$updated_revision" ]] || fail "a rejected deployment changed the web revision."
+    echo "workingDir was rejected; web still runs $updated_revision."
+
+    step "Containers: rad app delete"
+    delete_and_confirm "$app"
+}
+
+check_routes() {
+    local app="aca-rt-$SUFFIX" a b host rev_a rev_b deadline code
+    step "Routes: / and /b reach different apps"
+    deploy Compute/routes/test/azure-aca/app.bicep "$app"
+    a="$(container_app "$app" a)"
+    b="$(container_app "$app" b)"
+    rev_a="$(wait_ready "$a")"
+    rev_b="$(wait_ready "$b")"
+    host="$(route_hostname "$app" route)"
+    wait_body "https://$host/" marker-a
+    wait_body "https://$host/b" marker-b
+    # Paths match whole segments, so /bx falls through to /.
+    wait_body "https://$host/bx" marker-a
+    echo "https://$host serves / from a and /b from b."
+
+    step "Routes: a route change creates no new app revisions"
+    deploy Compute/routes/test/azure-aca/app.bicep "$app" --parameters routeToC=true
+    wait_body "https://$host/c" marker-b
+    [[ "$(latest_revision "$a")" == "$rev_a" && "$(latest_revision "$b")" == "$rev_b" ]] ||
+        fail "changing the route created a new app revision."
+    echo "/c reaches b; apps still run $rev_a and $rev_b."
+
+    step "Routes: deleting the route stops traffic and leaves the apps running"
+    timeout 10m rad resource delete Radius.Compute/routes route --application "$app" --yes
+    # The route is gone once the environment no longer lists its config and its
+    # host stops serving the app. A transient error alone doesn't prove that.
+    deadline=$((SECONDS + 300))
+    code=""
+    while ((SECONDS < deadline)); do
+        if route_configs | jq -e --arg host "$host" 'all(.value[]; .properties.fqdn != $host)' >/dev/null; then
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "https://$host/")" || code=unreachable
+            [[ "$code" == 404 || "$code" == unreachable ]] && break
+        fi
+        sleep 10
+    done
+    [[ "$code" == 404 || "$code" == unreachable ]] ||
+        fail "the route config or traffic to https://$host/ remains after the route was deleted (last status: ${code:-config listed})."
+    [[ "$(wait_ready "$a")" == "$rev_a" && "$(wait_ready "$b")" == "$rev_b" ]] ||
+        fail "the apps changed revision when the route was deleted."
+    echo "The route config is gone and https://$host/ returns $code; both apps still run their ready revisions."
+
+    step "Routes: rad app delete"
+    delete_and_confirm "$app" "$host"
+}
+
+check_containers
+check_routes
+step "All ACA live checks passed"

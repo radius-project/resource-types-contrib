@@ -561,6 +561,18 @@ jobs:
       release_candidate: true
     secrets: inherit
 
+  # ACA is not yet released with Radius, so this tests the candidate Radius
+  # with the ACA Recipes built from the dispatched revision of this repository.
+  rc-azure-aca-tests:
+    name: Release Candidate ACA Tests
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/test-azure-aca.yaml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
+
   rc-azure-openai-tests:
     name: Release Candidate OpenAI Tests
     permissions:

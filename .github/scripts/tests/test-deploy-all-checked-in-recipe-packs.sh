@@ -64,9 +64,18 @@ EOF
 
 export CALL_LOG="$TEST_ROOT/calls"
 : >"$CALL_LOG"
+# `name=@file` parameters are logged as `name=@json:<file contents>` so tests
+# can assert the JSON value rad will send, not a temp path.
 cat >"$TEST_ROOT/bin/rad" <<'EOF'
 #!/bin/bash
-echo "rad $*" >>"$CALL_LOG"
+logged=()
+for arg in "$@"; do
+    if [[ "$arg" == *=@* && -f "${arg#*=@}" ]]; then
+        arg="${arg%%=@*}=@json:$(jq -c . "${arg#*=@}")"
+    fi
+    logged+=("$arg")
+done
+echo "rad ${logged[*]}" >>"$CALL_LOG"
 if [[ "$1" == deploy ]]; then
     if [[ -n "${CAPTURE_DIR:-}" ]]; then
         cp "$2" "$CAPTURE_DIR/$(basename "$2")"
@@ -108,6 +117,26 @@ rad env update test-env --recipe-packs azure-aci
 rad deploy $FIXTURE_ROOT/recipe-packs/azure-aks/azure-aks.bicep --group test-rg --environment test-env --parameters routesGatewayName=validation-gateway --parameters containerImagesRegistry=localhost:5000
 rad env update test-env --recipe-packs azure-aks"
 diff -u <(echo "$expected") "$CALL_LOG" || fail "azure group deploy calls did not match"
+
+mkdir -p "$FIXTURE_ROOT/recipe-packs/azure-aca"
+cat >"$FIXTURE_ROOT/recipe-packs/azure-aca/azure-aca.bicep" <<'EOF'
+param acaEnvironmentId string
+param allowHttpRoutes bool = false
+resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
+  name: 'azure-aca'
+  properties: {
+    recipes: {}
+  }
+}
+EOF
+: >"$CALL_LOG"
+AZURE_ACA_ENVIRONMENT_ID=/subscriptions/sub/env run_deploy azure-aca test-env test-rg
+expected="rad deploy $FIXTURE_ROOT/recipe-packs/azure-aca/azure-aca.bicep --group test-rg --environment test-env --parameters acaEnvironmentId=/subscriptions/sub/env --parameters allowHttpRoutes=@json:true
+rad env update test-env --recipe-packs azure-aca"
+# A JSON boolean, not the string rad sends for `allowHttpRoutes=true`, which
+# ARM rejects for the pack's bool parameter.
+diff -u <(echo "$expected") "$CALL_LOG" || fail "ACA test deployments must enable HTTP routes with a JSON boolean"
+rm -r "$FIXTURE_ROOT/recipe-packs/azure-aca"
 
 # The base pull_request_target workflow still calls the legacy entry point.
 : >"$CALL_LOG"

@@ -42,7 +42,7 @@ echo "Setting up KinD cluster..."
 
 # Check if this is for Azure deployments by looking for AZURE_TENANT_ID
 AZURE_WORKLOAD_IDENTITY_ENABLED="false"
-KIND_CLUSTER_NAME="radius"
+KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-radius}"
 
 if [[ -n "${AZURE_TENANT_ID:-}" ]]; then
     echo "Azure Tenant ID detected. Checking for OIDC configuration..."
@@ -87,7 +87,7 @@ if [[ "${AZURE_WORKLOAD_IDENTITY_ENABLED}" == "true" ]]; then
     
     echo "Creating KinD cluster with OIDC support..."
     
-    cat <<EOF | kind create cluster --name ${KIND_CLUSTER_NAME} --config=-
+    cat <<EOF | kind create cluster --name "${KIND_CLUSTER_NAME}" --config=-
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -142,7 +142,7 @@ fi
 
 if [[ -z "${AZURE_TENANT_ID:-}" ]]; then
     echo "No Azure Tenant ID found. Creating basic KinD cluster..."
-    kind create cluster --name ${KIND_CLUSTER_NAME}
+    kind create cluster --name "${KIND_CLUSTER_NAME}"
 fi
 
 echo "Setting up local container registry..."

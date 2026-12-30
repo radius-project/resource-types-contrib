@@ -1,0 +1,148 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Test Azure ACA
+
+# Live end-to-end test of the Azure Container Apps Recipe Pack. The test
+# script (make test-aca-e2e) creates a per-run resource group with an ACA
+# environment inside it and deletes the group on exit. The cleanup step and the
+# fallback job make sure the group is deleted even if that script fails or the
+# runner is lost, and confirm that it is gone.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: edge
+      checkout_ref:
+        type: string
+        default: ""
+    secrets:
+      AZURE_CLIENT_ID:
+        required: true
+      AZURE_TENANT_ID:
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        required: true
+      TEST_AZURE_OIDC_JSON:
+        required: true
+
+permissions: {}
+
+jobs:
+  test-aca:
+    name: Test ACA Recipes
+    # Needs upstream Azure credentials, so it never runs on forks.
+    if: github.repository_owner == 'radius-project'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # Each run creates its own ACA environment; serialize runs to stay well
+    # inside the subscription's per-region environment quota.
+    concurrency:
+      group: azure-aca-test-capacity
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ github.run_attempt }}-aca
+      AZURE_LOCATION: ${{ vars.RTC_ACA_TEST_LOCATION || 'westus3' }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      RTC_ACA_RUN_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+      KIND_CLUSTER_NAME: radius
+    steps:
+      # The CI caller must pass its trust and exact-head approval gates first.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: true
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          version: "1.2.0"
+
+      # ACA is not yet released with Radius, so release candidates test the
+      # candidate Radius with the ACA Recipes in this checkout.
+      - name: Install Radius CLI
+        env:
+          RAD_VERSION: ${{ inputs.version }}
+        run: make install-radius-cli RAD_VERSION="$RAD_VERSION"
+
+      - name: Azure Login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Enable Azure CLI token renewal
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: bash .github/scripts/azure-cli-with-refresh.sh --install
+
+      - name: Run ACA end-to-end test
+        timeout-minutes: 90
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          TEST_AZURE_OIDC_JSON: ${{ secrets.TEST_AZURE_OIDC_JSON }}
+        run: make test-aca-e2e
+
+      - name: Delete the run's resource group
+        if: always()
+        timeout-minutes: 15
+        run: bash .github/scripts/test-aca-e2e.sh --cleanup
+
+  cleanup-aca-resources:
+    name: Fallback ACA resource cleanup
+    needs: test-aca
+    if: always() && github.repository_owner == 'radius-project'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AZURE_RESOURCE_GROUP: rrttest-${{ github.run_id }}-${{ github.run_attempt }}-aca
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      RTC_ACA_RUN_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      # Never run unapproved PR code in this fallback job.
+      - name: Checkout trusted cleanup script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Azure Login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # The trusted checkout may predate test-aca-e2e.sh --cleanup, so check
+      # the run's ownership tag here before using the shared cleanup script.
+      - name: Confirm resource-group deletion
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          exists="$(az group exists --name "$AZURE_RESOURCE_GROUP" --subscription "$AZURE_SUBSCRIPTION_ID" --output tsv)"
+          if [[ "$exists" == true ]]; then
+            owner="$(az group show --name "$AZURE_RESOURCE_GROUP" --subscription "$AZURE_SUBSCRIPTION_ID" \
+              --query tags.rtcAcaRun --output tsv)"
+            if [[ "$owner" != "$RTC_ACA_RUN_OWNER" ]]; then
+              echo "::error::Refusing to delete $AZURE_RESOURCE_GROUP; it does not carry this run's rtcAcaRun tag."
+              exit 1
+            fi
+          fi
+          bash .github/scripts/cleanup-azure-resources.sh

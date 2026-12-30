@@ -170,8 +170,12 @@ EOF
         cat >> "$OUTPUT_FILE" <<'EOF'
         parameters: {
           acaEnvironmentId: acaEnvironmentId
-        }
 EOF
+        # Generated packs are test-only; the routes test app needs routes enabled.
+        if [[ "$RESOURCE_TYPE" == Radius.Compute/routes ]]; then
+            echo "          allowHttpRoutes: true" >> "$OUTPUT_FILE"
+        fi
+        echo "        }" >> "$OUTPUT_FILE"
     fi
     if [[ "${RTC_ACI_TEST_DESIRED_COUNT:-}" == 1 &&
           "$RESOURCE_TYPE" == Radius.Compute/containers && "$RECIPES_SUBPATH" == azure/bicep ]]; then

@@ -152,6 +152,22 @@ grep -Fxq 'param acaEnvironmentId string' "$TEST_ROOT/aca.bicep"
 grep -Fxq '          acaEnvironmentId: acaEnvironmentId' "$TEST_ROOT/aca.bicep"
 grep -Fq '/azure-aca/bicep/' "$TEST_ROOT/aca.bicep"
 
+# Only the ACA routes Recipe accepts allowHttpRoutes, and generated test packs enable it.
+RECIPE_PLATFORM_FILTER=azure-aca \
+    bash "$REPO_ROOT/.github/scripts/generate-recipe-pack.sh" "$REPO_ROOT" acarepo "$TEST_ROOT/aca-repo.bicep" >/dev/null
+for entry in containers routes; do
+    awk -v type="'Radius.Compute/$entry':" '
+        index($0, type) { inside = 1; next }
+        inside && /^      }$/ { exit }
+        inside && /allowHttpRoutes: true/ { found = 1 }
+        END { exit !found }
+    ' "$TEST_ROOT/aca-repo.bicep" && actual=enabled || actual=absent
+    expected=absent
+    [[ "$entry" != routes ]] || expected=enabled
+    [[ "$actual" == "$expected" ]] ||
+        { echo "FAIL: generated ACA $entry entry has allowHttpRoutes $actual, want $expected" >&2; exit 1; }
+done
+
 # deploy-recipe-pack.sh forwards only the ACA environment ID; other required
 # parameters must never receive CI fixture values.
 DEPLOY_ROOT="$TEST_ROOT/deploy"

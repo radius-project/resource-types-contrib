@@ -55,7 +55,8 @@ if [[ "$use_local_recipes" != true && "$use_local_recipes" != false ]]; then
     exit 1
 fi
 local_template=""
-trap 'if [[ -n "$local_template" ]]; then rm -f -- "$local_template"; fi' EXIT
+test_params_dir="$(mktemp -d)"
+trap 'if [[ -n "$local_template" ]]; then rm -f -- "$local_template"; fi; rm -rf -- "$test_params_dir"' EXIT
 
 pack_list="$(rtc_recipe_packs_for_platform_group "$platform_group")"
 packs=()
@@ -83,6 +84,19 @@ for pack_id in "${packs[@]}"; do
         param_value="$(rtc_recipe_pack_param_value "$param_name")"
         parameters+=(--parameters "${param_name}=${param_value}")
     done <<<"$required_params"
+    # `name=@file` makes rad parse the file as JSON, so typed values such as
+    # booleans reach ARM with their type instead of as strings.
+    while IFS= read -r test_param; do
+        [[ -z "$test_param" ]] && continue
+        test_param_name="${test_param%%=*}"
+        test_param_file="$test_params_dir/$pack_id-$test_param_name.json"
+        printf '%s\n' "${test_param#*=}" >"$test_param_file"
+        if ! jq -e . "$test_param_file" >/dev/null 2>&1; then
+            echo "Error: test parameter '$test_param_name' for pack '$pack_id' is not valid JSON." >&2
+            exit 1
+        fi
+        parameters+=(--parameters "$test_param_name=@$test_param_file")
+    done < <(rtc_recipe_pack_test_params "$pack_id")
 
     deploy_template="$template"
     if [[ "$use_local_recipes" == true ]]; then
