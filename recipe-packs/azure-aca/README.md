@@ -47,13 +47,14 @@ rad env update default \
   --azure-resource-group <resource-group>
 ```
 
-Deploy the Recipe Pack into that Environment:
+Deploy the Recipe Pack into that Environment. `allowHttpRoutes` is a boolean, and `rad deploy --parameters name=value` always sends a string, which the deployment rejects. Pass it from a JSON file instead; `name=@file` sends the file's JSON value:
 
 ```bash
+echo true > allow-http-routes.json
 rad deploy recipe-packs/azure-aca/azure-aca.bicep \
   --environment default \
   --parameters acaEnvironmentId=<container-apps-environment-id> \
-  --parameters allowHttpRoutes=true
+  --parameters allowHttpRoutes=@allow-http-routes.json
 ```
 
 Associate the pack with the Environment. `--recipe-packs` replaces the Environment's pack list, and each Resource Type can have only one Recipe across the associated packs, so do not combine `azure-aca` with another pack that provides `Radius.Compute/containers` or `Radius.Compute/routes`:

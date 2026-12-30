@@ -245,7 +245,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 2. `U=$(route_url route)`; `curl -s $U/` → `marker-a`; `curl -s $U/b` → `marker-b`; `curl -s $U/bx` → `marker-a` (literal prefix match, not `b`).
 3. Note `rev $(app a)` and `rev $(app b)`. Redeploy with `-p routeToC=true`, which adds `/c` → b. `curl -s $U/c` → `marker-b`; both `rev` outputs are **unchanged**.
 4. Delete only the route: `rad resource delete Radius.Compute/routes route -a aca-rt -y`. `curl -s -o /dev/null -w '%{http_code}' $U/` → `404` (or fails to resolve); both apps still show the same ready revision.
-5. Negative: redeploy the pack with `allowHttpRoutes=false` and deploy the route again → fails with an error saying routes are disabled.
+5. Negative: redeploy the pack with `allowHttpRoutes` set to `false` (pass it as JSON, `--parameters allowHttpRoutes=@<file containing false>`, because `name=value` sends a string that the bool parameter rejects) and deploy the route again → fails with an error saying routes are disabled.
 
 *Automated + cleanup*
 
