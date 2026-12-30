@@ -23,10 +23,12 @@
 # up; you can also run this script directly against the manual setup in the
 # ACA design doc.
 #
-# Required: AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_ACA_ENVIRONMENT_ID
+# Required: AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_ACA_ENVIRONMENT_ID,
+#           AZURE_ACA_ACR_LOGIN_SERVER, AZURE_ACA_ACR_PULL_IDENTITY_ID
 # Optional: RAD_ENVIRONMENT (default "default"), RTC_ACA_RUN_SUFFIX (app name
 #           suffix, default random), RTC_ACA_CHECK_SECRET_ROTATION=true for the
-#           longer rotation check, KEEP_RESOURCES=1 to keep apps on failure.
+#           longer rotation check, RTC_ACA_CHECK_RESOURCE_SCALING=true for
+#           CPU and memory scaling, KEEP_RESOURCES=1 to keep apps on failure.
 # =============================================================================
 
 set -euo pipefail
@@ -34,6 +36,8 @@ set -euo pipefail
 : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID}"
 : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP}"
 : "${AZURE_ACA_ENVIRONMENT_ID:?Set AZURE_ACA_ENVIRONMENT_ID}"
+: "${AZURE_ACA_ACR_LOGIN_SERVER:?Set AZURE_ACA_ACR_LOGIN_SERVER}"
+: "${AZURE_ACA_ACR_PULL_IDENTITY_ID:?Set AZURE_ACA_ACR_PULL_IDENTITY_ID}"
 for tool in az curl jq openssl rad timeout; do
     command -v "$tool" >/dev/null || { echo "Error: $tool is required." >&2; exit 1; }
 done
@@ -97,6 +101,11 @@ show_app() { timeout 60s az containerapp show --name "$1" "${ACA_SCOPE[@]}" --ou
 
 latest_revision() { show_app "$1" | jq -er '.properties.latestRevisionName'; }
 
+show_revision() {
+    timeout 60s az containerapp revision show --name "$1" --revision "$2" \
+        "${ACA_SCOPE[@]}" --output json
+}
+
 # Wait until the app's latest revision is ready, Healthy and running, and differs
 # from <previous> when given. ACA reports deployment success before that, so a
 # successful `rad deploy` alone proves nothing. Prints the revision name.
@@ -107,8 +116,7 @@ wait_ready() {
         latest="$(jq -r '.properties.latestRevisionName // ""' <<<"$state")"
         ready="$(jq -r '.properties.latestReadyRevisionName // ""' <<<"$state")"
         if [[ -n "$latest" && "$latest" == "$ready" && "$latest" != "$previous" ]]; then
-            revision="$(timeout 60s az containerapp revision show --name "$name" --revision "$latest" \
-                "${ACA_SCOPE[@]}" --output json)"
+            revision="$(show_revision "$name" "$latest")"
             if jq -e '.properties.active == true and .properties.healthState == "Healthy"
                 and (.properties.replicas // 0) >= 1' <<<"$revision" >/dev/null; then
                 printf '%s\n' "$latest"
@@ -118,6 +126,25 @@ wait_ready() {
         sleep 10
     done
     fail "$name did not reach a new ready, Healthy revision (latest=$latest, ready=$ready, previous=$previous)."
+}
+
+wait_replicas() {
+    local name="$1" revision="$2" expected="$3" count last=unavailable deadline=$((SECONDS + 720))
+    while ((SECONDS < deadline)); do
+        if count="$(timeout 60s az containerapp replica list --name "$name" \
+            --revision "$revision" "${ACA_SCOPE[@]}" --output json | jq -er '
+                if type == "array" then length else error("expected a replica list") end')"; then
+            last="$count"
+            if [[ "$last" == "$expected" ]]; then
+                echo "$revision has $expected replica(s)."
+                return 0
+            fi
+        else
+            echo "Could not read replicas for $revision; retrying." >&2
+        fi
+        sleep 10
+    done
+    fail "$revision did not reach $expected replica(s); last count: $last."
 }
 
 # Poll <url> until it returns HTTP 200 with <expected> as the full body.
@@ -160,6 +187,107 @@ delete_and_confirm() {
         sleep 10
     done
     fail "Azure resources of $app remain after rad app delete."
+}
+
+check_http_scaling() {
+    local web="$1" host="$2" previous revision
+    shift 2
+    step "Containers: scale to zero and wake on a routed request"
+    previous="$(latest_revision "$web")"
+    deploy "$@" --parameters scaleMode=http
+    show_app "$web" | jq -e '.properties.template.scale |
+        .minReplicas == 0 and .maxReplicas == 2 and
+        (.rules | length == 1 and .[0].http.metadata.concurrentRequests == "10")' >/dev/null ||
+        fail "web must scale from zero on HTTP concurrency."
+    wait_body "https://$host/radius-ready" ready
+    revision="$(wait_ready "$web" "$previous")"
+    wait_replicas "$web" "$revision" 0
+    wait_body "https://$host/radius-ready" ready
+    [[ "$(wait_ready "$web")" == "$revision" ]] ||
+        fail "waking web from zero must not create a new revision."
+}
+
+check_private_image_and_init() {
+    local web="$1" host="$2" password="$3" previous revision output
+    local image="$AZURE_ACA_ACR_LOGIN_SERVER/aca-test/nginx"
+    local -a private_image=(--parameters "webImage=$image:ready" --parameters "initImage=$image:ready")
+    shift 3
+    step "Containers: pull private images, then run init containers in key order"
+    previous="$(latest_revision "$web")"
+    deploy "$@" "${private_image[@]}" --parameters initMode=ordered
+    revision="$(wait_ready "$web" "$previous")"
+    show_app "$web" | jq -e --arg server "$AZURE_ACA_ACR_LOGIN_SERVER" \
+        --arg identity "$AZURE_ACA_ACR_PULL_IDENTITY_ID" '
+        .properties.configuration as $config |
+        ($config.registries | length == 1 and .[0].server == $server and
+            (.[0].identity | ascii_downcase) == ($identity | ascii_downcase) and
+            .[0].username == null and .[0].passwordSecretRef == null) and
+        any($config.identitySettings[];
+            (.identity | ascii_downcase) == ($identity | ascii_downcase) and .lifecycle == "None")' >/dev/null ||
+        fail "web must use the configured pull identity, without exposing it to containers."
+    show_revision "$web" "$revision" | jq -e --arg image "$image:ready" '
+        .properties.template |
+        .containers[0].image == $image and
+        ([.initContainers[].name] == ["init-01", "init-02"]) and
+        all(.initContainers[]; .image == $image)' >/dev/null ||
+        fail "the ready revision must run the private images for web and both init containers."
+    wait_body "https://$host/order" init-01,init-02
+
+    step "Containers: reject a port on an init container"
+    if output="$(deploy "$@" "${private_image[@]}" --parameters initMode=invalidPort 2>&1)"; then
+        fail "deploying an init container with a port must fail."
+    fi
+    grep -q 'Init container init-01 cannot declare ports or probes' <<<"$output" ||
+        fail "the validation error must name init-01 and its ports."
+    [[ "$(latest_revision "$web")" == "$revision" ]] ||
+        fail "an invalid init container changed the web revision."
+
+    step "Containers: a missing private tag cannot replace the serving revision"
+    local bad_image="$image:missing" deadline state latest ready candidate rejected=false
+    if output="$(deploy "$@" --parameters "webImage=$bad_image" \
+        --parameters "initImage=$image:ready" --parameters initMode=ordered 2>&1)"; then
+        deadline=$((SECONDS + 600))
+        while ((SECONDS < deadline)); do
+            state="$(show_app "$web")"
+            latest="$(jq -er '.properties.latestRevisionName' <<<"$state")"
+            ready="$(jq -er '.properties.latestReadyRevisionName' <<<"$state")"
+            [[ "$ready" == "$revision" ]] || fail "the missing private tag replaced the ready revision."
+            if [[ "$latest" != "$revision" ]]; then
+                candidate="$(show_revision "$web" "$latest")"
+                if jq -e --arg image "$bad_image" '.properties |
+                    .template.containers[0].image == $image and
+                    (.healthState == "Unhealthy" or .provisioningState == "Failed" or
+                        .runningState == "Failed")' <<<"$candidate" >/dev/null; then
+                    rejected=true
+                    break
+                fi
+            fi
+            sleep 10
+        done
+        [[ "$rejected" == true ]] || fail "ACA accepted the update but did not show a failed revision for the missing tag."
+    elif ! grep -Fq "$bad_image" <<<"$output" ||
+        ! grep -Eiq 'manifest.?unknown|not found|failed to pull|could not be pulled' <<<"$output"; then
+        printf '%s\n' "${output//"$password"/[redacted]}" >&2
+        fail "the update did not fail for the expected missing image."
+    fi
+    [[ "$(show_app "$web" | jq -er '.properties.latestReadyRevisionName')" == "$revision" ]] ||
+        fail "the previous private revision is no longer ready."
+    wait_body "https://$host/order" init-01,init-02
+}
+
+check_resource_scaling() {
+    local web="$1" host="$2" metric previous revision
+    shift 2
+    for metric in cpu memory; do
+        step "Containers: $metric autoscaling increases from one replica to two and back"
+        previous="$(latest_revision "$web")"
+        deploy "$@" --parameters "scaleMode=$metric"
+        revision="$(wait_ready "$web" "$previous")"
+        wait_body "https://$host/radius-ready" ready
+        wait_replicas "$web" "$revision" 2
+        wait_replicas "$web" "$revision" 1
+        wait_body "https://$host/radius-ready" ready
+    done
 }
 
 check_containers() {
@@ -282,6 +410,13 @@ check_containers() {
     fi
     grep -q 'Removing or renaming Key Vault keys' <<<"$output" || fail "the error must explain why the rename failed."
     [[ "$(latest_revision "$web")" == "$updated_revision" ]] || fail "the rejected rename changed the web revision."
+
+    local -a extras=("$test_file" "$app" --parameters "password=$password" "${route[@]}" --parameters keySet=expanded)
+    check_http_scaling "$web" "$host" "${extras[@]}"
+    check_private_image_and_init "$web" "$host" "$password" "${extras[@]}"
+    if [[ "${RTC_ACA_CHECK_RESOURCE_SCALING:-false}" == true ]]; then
+        check_resource_scaling "$web" "$host" "${extras[@]}"
+    fi
 
     step "Containers: rad app delete"
     delete_and_confirm "$app" "$host"

@@ -122,6 +122,8 @@ mkdir -p "$FIXTURE_ROOT/recipe-packs/azure-aca"
 cat >"$FIXTURE_ROOT/recipe-packs/azure-aca/azure-aca.bicep" <<'EOF'
 param acaEnvironmentId string
 param allowHttpRoutes bool = false
+param acrLoginServer string = ''
+param acrPullIdentityId string = ''
 resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
   properties: {
@@ -136,6 +138,21 @@ rad env update test-env --recipe-packs azure-aca"
 # A JSON boolean, not the string rad sends for `allowHttpRoutes=true`, which
 # ARM rejects for the pack's bool parameter.
 diff -u <(echo "$expected") "$CALL_LOG" || fail "ACA test deployments must enable HTTP routes with a JSON boolean"
+
+: >"$CALL_LOG"
+acr_identity=/subscriptions/test/resourceGroups/test-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/test-pull
+AZURE_ACA_ENVIRONMENT_ID=/subscriptions/sub/env AZURE_ACA_ACR_LOGIN_SERVER=acatest.azurecr.io \
+    AZURE_ACA_ACR_PULL_IDENTITY_ID="$acr_identity" run_deploy azure-aca test-env test-rg
+grep -Fq -- "--parameters acrLoginServer=@json:\"acatest.azurecr.io\" --parameters acrPullIdentityId=@json:\"$acr_identity\"" \
+    "$CALL_LOG" || fail "ACA test deployments must forward both registry parameters"
+
+: >"$CALL_LOG"
+if AZURE_ACA_ENVIRONMENT_ID=/subscriptions/sub/env AZURE_ACA_ACR_LOGIN_SERVER=acatest.azurecr.io \
+    run_deploy azure-aca test-env test-rg >"$TEST_ROOT/partial-registry" 2>&1; then
+    fail "ACA test deployments must reject half-configured registry parameters"
+fi
+grep -q 'Set both ACA test registry parameters' "$TEST_ROOT/partial-registry" || fail "missing registry parameter error"
+[[ ! -s "$CALL_LOG" ]] || fail "half-configured registry reached rad"
 rm -r "$FIXTURE_ROOT/recipe-packs/azure-aca"
 
 # The base pull_request_target workflow still calls the legacy entry point.

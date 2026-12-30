@@ -71,7 +71,7 @@ if ((BASH_VERSINFO[0] < 5)); then
     echo "Error: run with Bash 5 or later (on macOS, install bash with Homebrew)." >&2
     exit 1
 fi
-for tool in az curl docker helm jq kind kubectl node rad timeout; do
+for tool in az curl docker helm jq kind kubectl node openssl rad timeout; do
     command -v "$tool" >/dev/null || { echo "Error: $tool is required." >&2; exit 1; }
 done
 
@@ -168,6 +168,25 @@ timeout 120s az group create --name "$AZURE_RESOURCE_GROUP" --subscription "$AZU
     --tags "creationTime=$(date +%s)" "rtcAcaRun=$RTC_ACA_RUN_OWNER"
 AZURE_ACA_ENVIRONMENT_ID="$(timeout 20m bash .github/scripts/aca-environment.sh create)"
 export AZURE_ACA_ENVIRONMENT_ID
+
+echo "==> Creating a private ACR and pull identity in the run's resource group"
+registry_name="acatest$(openssl rand -hex 8)"
+azure_scope=(--resource-group "$AZURE_RESOURCE_GROUP" --subscription "$AZURE_SUBSCRIPTION_ID")
+acr="$(timeout 10m az acr create --name "$registry_name" "${azure_scope[@]}" \
+    --location "$AZURE_LOCATION" --sku Basic --role-assignment-mode rbac --output json)"
+timeout 2m az acr config authentication-as-arm update --registry "$registry_name" \
+    "${azure_scope[@]}" --status enabled --output none
+pull_identity="$(timeout 2m az identity create --name aca-test-pull "${azure_scope[@]}" \
+    --location "$AZURE_LOCATION" --output json)"
+AZURE_ACA_ACR_LOGIN_SERVER="$(jq -er '.loginServer' <<<"$acr")"
+AZURE_ACA_ACR_PULL_IDENTITY_ID="$(jq -er '.id' <<<"$pull_identity")"
+export AZURE_ACA_ACR_LOGIN_SERVER AZURE_ACA_ACR_PULL_IDENTITY_ID
+timeout 2m az role assignment create --role AcrPull --assignee-principal-type ServicePrincipal \
+    --assignee-object-id "$(jq -er '.principalId' <<<"$pull_identity")" \
+    --scope "$(jq -er '.id' <<<"$acr")" \
+    --subscription "$AZURE_SUBSCRIPTION_ID" --output none
+timeout 10m az acr import --name "$registry_name" "${azure_scope[@]}" \
+    --source public.ecr.aws/docker/library/nginx:1.28-alpine --image aca-test/nginx:ready
 
 echo "==> Creating kind cluster $KIND_CLUSTER_NAME with Radius"
 cluster_started=true

@@ -13,22 +13,28 @@ param acaEnvironmentId string
 @description('Azure region of the Container Apps environment. Leave empty to use the region of the Azure provider resource group.')
 param acaLocation string = ''
 
+@description('Login server of the Azure Container Registry for private images, without a scheme or path. Set together with acrPullIdentityId.')
+param acrLoginServer string = ''
+
+@description('Full ARM ID of the user-assigned managed identity with pull access to acrLoginServer.')
+param acrPullIdentityId string = ''
+
 var props = context.resource.properties
 var appName = 'ca-${context.azure.resourceNameHash}'
 
 // items() sorts by key, so container order doesn't depend on JSON property order.
 var declared = items(props.containers)
 var containerNames = map(declared, item => toLower(item.key))
+var workloads = filter(declared, item => item.value.?initContainer != true)
+var invalidInit = filter(declared, item => item.value.?initContainer == true && (!empty(item.value.?ports ?? {}) || item.value.?readinessProbe != null || item.value.?livenessProbe != null))
 
 func containerUnsupported(name string, spec object) array => map(filter([
-  { field: 'initContainer', set: spec.?initContainer == true }
   { field: 'workingDir', set: spec.?workingDir != null }
   { field: 'resources.limits', set: spec.?resources.?limits != null }
 ], f => f.set), f => 'containers.${name}.${f.field}')
 
 var unsupported = concat(map(filter([
   { field: 'restartPolicy other than Always', set: (props.?restartPolicy ?? 'Always') != 'Always' }
-  { field: 'autoScaling', set: props.?autoScaling != null }
   { field: 'extensions', set: !empty(props.?extensions ?? {}) }
   { field: 'platformOptions', set: !empty(props.?platformOptions ?? {}) }
 ], f => f.set), f => f.field), flatten(map(declared, item => containerUnsupported(item.key, item.value))))
@@ -36,7 +42,7 @@ var unsupported = concat(map(filter([
 // Radius applies a resource's recipe.parameters on top of the Recipe Pack's
 // parameters, so an app could otherwise replace the platform's settings.
 // Every parameter this Recipe takes from the pack belongs in this list.
-var packParameters = ['acaenvironmentid', 'acalocation']
+var packParameters = ['acaenvironmentid', 'acalocation', 'acrloginserver', 'acrpullidentityid']
 var overrides = filter(map(items(props.?recipe.?parameters ?? {}), p => p.key), key => contains(packParameters, toLower(key)))
 
 var checkedName = !empty(overrides)
@@ -45,10 +51,12 @@ var checkedName = !empty(overrides)
   ? fail('The Azure Container Apps Recipe does not support: ${join(unsupported, ', ')}.')
   : empty(declared) || length(union(containerNames, [])) != length(declared)
     ? fail('Declare at least one container. Container names must be unique without regard to case.')
+    : empty(workloads) ? fail('Azure Container Apps requires at least one container without initContainer: true.')
+    : !empty(invalidInit) ? fail('Init container ${invalidInit[0].key} cannot declare ports or probes.')
     : appName
 
 // ACA ingress has one target port, so the single declared port is the HTTP listener.
-var ports = flatten(map(declared, item => map(items(item.value.?ports ?? {}), port => {
+var ports = flatten(map(workloads, item => map(items(item.value.?ports ?? {}), port => {
   containerName: item.key
   targetPort: port.value.containerPort
   protocol: port.value.?protocol ?? 'TCP'
@@ -59,10 +67,39 @@ var listener = length(ports) > 1
     ? fail('The port must use TCP and be between 1 and 65535.')
     : ports[?0]
 
+func resourceTarget(target object) object =>
+  (target.?averageUtilization ?? 0) >= 1 && (target.?averageUtilization ?? 0) <= 100
+    ? { type: 'Utilization', value: string(target.averageUtilization) }
+    : (target.?averageValue ?? 0) > 0
+      ? { type: 'AverageValue', value: string(target.averageValue) }
+      : fail('CPU and memory scaling require averageUtilization from 1 to 100 or a positive averageValue.')
+
+func scaleRule(metric object) object =>
+  length(items(metric.?target ?? {})) != 1
+    ? fail('Specify exactly one scaling target per metric.')
+    : contains(['cpu', 'memory'], metric.kind) && metric.?customMetric == null
+      ? { name: metric.kind, custom: { type: metric.kind, metadata: resourceTarget(metric.target) } }
+      : metric.kind == 'custom' && metric.?customMetric == 'httpConcurrency' && (metric.target.?averageValue ?? 0) > 0
+        ? { name: 'http', http: { metadata: { concurrentRequests: string(metric.target.averageValue) } } }
+        : fail('Use cpu, memory, or custom httpConcurrency with a positive averageValue.')
+
+var autoscaling = props.?autoScaling
 var replicas = props.?replicas ?? 1
-var scale = replicas >= 1 && replicas <= 1000
-  ? { minReplicas: replicas, maxReplicas: replicas }
-  : fail('replicas must be between 1 and 1000. Scale to zero needs autoscaling, which this Recipe does not support.')
+var ceiling = autoscaling == null ? replicas : (autoscaling.?maxReplicas ?? 10)
+var rules = map(autoscaling.?metrics ?? [], metric => scaleRule(metric))
+var ruleNames = map(rules, rule => rule.name)
+var hasHttpRule = contains(ruleNames, 'http')
+var scale = replicas < 0 || ceiling < 1 || ceiling > 1000 || replicas > ceiling
+  ? fail('Azure Container Apps requires 0 <= replicas <= maxReplicas, with maxReplicas between 1 and 1000. Scale to zero requires HTTP concurrency autoscaling.')
+  : autoscaling == null
+    ? { minReplicas: replicas, maxReplicas: replicas }
+    : empty(rules) || length(union(ruleNames, [])) != length(rules)
+      ? fail('Specify at least one scaling metric and at most one rule per metric.')
+      : hasHttpRule && listener == null
+        ? fail('HTTP concurrency autoscaling requires an HTTP listener.')
+        : replicas == 0 && (length(rules) != 1 || !hasHttpRule)
+          ? fail('replicas: 0 requires HTTP concurrency autoscaling as the only rule. CPU and memory need at least one replica.')
+          : { minReplicas: replicas, maxReplicas: ceiling, rules: rules }
 
 func bounded(field string, value int, low int, high int) int =>
   value >= low && value <= high ? value : fail('Probe ${field} must be between ${low} and ${high}.')
@@ -122,7 +159,8 @@ func allocation(cpu string, mib int) object =>
 
 func requests(spec object) object => spec.?resources.?requests ?? { cpu: '0.25', memoryInMib: 512 }
 
-var totalMiB = reduce(declared, 0, (total, item) => total + (requests(item.value).?memoryInMib ?? 0))
+// Workloads run together, but init containers run one at a time before them.
+var totalMiB = reduce(workloads, 0, (total, item) => total + (requests(item.value).?memoryInMib ?? 0))
 
 // Each connection must resolve to the resource it declares, regardless of its alias.
 var resolved = context.resource.?connections ?? {}
@@ -285,19 +323,27 @@ var appVolumes = map(volumes, volume => !contains(mountedKeys, volume.key)
   ? fail('Volume ${volume.key} must be mounted by a container.')
   : { name: volumeName(volume.key), ...appVolume(volume.value, links, acaEnvironmentId, connectedSecrets) })
 
-var containers = map(declared, item => {
-  name: toLower(item.key)
-  image: item.value.image
-  command: item.value.?command
-  args: item.value.?args
-  resources: allocation(decimalCpu(split(requests(item.value).?cpu ?? '', '.')), requests(item.value).?memoryInMib ?? 0)
-  env: environment(items(item.value.?env ?? {}), checkedGeneratedEnv, connectedSecrets)
-  probes: probes(item.value)
-  volumeMounts: containerMounts(item.value.?volumeMounts ?? [], volumeKeys)
+var specs = map(declared, item => {
+  init: item.value.?initContainer == true
+  healthProbes: item.value.?initContainer == true ? [] : probes(item.value)
+  spec: {
+    name: toLower(item.key)
+    image: item.value.image
+    command: item.value.?command
+    args: item.value.?args
+    resources: allocation(decimalCpu(split(requests(item.value).?cpu ?? '', '.')), requests(item.value).?memoryInMib ?? 0)
+    env: environment(items(item.value.?env ?? {}), checkedGeneratedEnv, connectedSecrets)
+    volumeMounts: containerMounts(item.value.?volumeMounts ?? [], volumeKeys)
+  }
 })
+var containers = map(filter(specs, item => !item.init), item => {
+  ...item.spec
+  probes: item.healthProbes
+})
+var initContainers = map(filter(specs, item => item.init), item => item.spec)
 
 var usedRefs = concat(
-  flatten(map(containers, container => map(container.env, env => env.?secretRef ?? ''))),
+  flatten(map(specs, item => map(item.spec.env, env => env.?secretRef ?? ''))),
   flatten(map(appVolumes, volume => map(volume.?secrets ?? [], entry => entry.secretRef)))
 )
 
@@ -306,10 +352,12 @@ func versionlessUrl(url string) string =>
     ? url
     : fail('ACA secrets require versionless HTTPS Key Vault URLs.')
 
+func isUserAssignedIdentity(id string, parts array) bool =>
+  length(parts) != 9 ? false
+    : !empty(parts[2]) && !empty(parts[4]) && !empty(parts[8]) && id =~ '/subscriptions/${parts[2]}/resourceGroups/${parts[4]}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${parts[8]}'
+
 func readerIdentity(id string) string =>
-  length(split(id, '/')) == 9 && startsWith(toLower(id), '/subscriptions/') && contains(toLower(id), '/providers/microsoft.managedidentity/userassignedidentities/') && !empty(last(split(id, '/')))
-    ? id
-    : fail('ACA Key Vault references require a user-assigned managed identity.')
+  isUserAssignedIdentity(id, split(id, '/')) ? id : fail('ACA Key Vault references require a user-assigned managed identity.')
 
 func keyVaultReferences(secret object, refs array) array => map(
   filter(items(secret.outputs.?keyVaultUrls ?? {}), entry => contains(refs, 's-${uniqueString(secret.id, entry.key)}')),
@@ -321,7 +369,20 @@ func keyVaultReferences(secret object, refs array) array => map(
 )
 
 var appSecrets = flatten(map(connectedSecrets, secret => keyVaultReferences(secret, usedRefs)))
-var identities = union(map(appSecrets, entry => entry.identity), [])
+var vaultIdentities = union(map(appSecrets, entry => entry.identity), [])
+
+func validAcrServer(server string, label string) bool =>
+  server == '${label}.azurecr.io' && length(label) >= 5 && length(label) <= 63 && !startsWith(label, '-') && !endsWith(label, '-')
+    ? empty(filter(range(0, length(label)), i => !contains('abcdefghijklmnopqrstuvwxyz0123456789-', substring(label, i, 1))))
+    : false
+
+var registry = toLower(acrLoginServer)
+var useRegistry = empty(registry) && empty(acrPullIdentityId) ? false
+  : !validAcrServer(registry, first(split(registry, '.'))) || !isUserAssignedIdentity(acrPullIdentityId, split(acrPullIdentityId, '/'))
+    ? fail('Set acrLoginServer to an ACR login server (<registry>.azurecr.io) and acrPullIdentityId to its full user-assigned managed identity ARM ID together.')
+    : !empty(filter(declared, item => contains(item.value.image, '/') && first(split(item.value.image, '/')) =~ registry))
+var pullIdentity = filter(vaultIdentities, id => id =~ acrPullIdentityId)[?0] ?? acrPullIdentityId
+var identities = union(vaultIdentities, useRegistry ? [pullIdentity] : [])
 
 resource app 'Microsoft.App/containerApps@2025-01-01' = {
   name: checkedName
@@ -341,6 +402,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       : fail('acaEnvironmentId must identify a managed environment in the Azure provider resource group.')
     configuration: {
       activeRevisionsMode: 'Single'
+      registries: useRegistry ? [{ server: registry, identity: pullIdentity }] : []
       secrets: length(union(map(appSecrets, entry => entry.name), [])) == length(appSecrets)
         ? appSecrets
         : fail('ACA secret references collide.')
@@ -359,7 +421,8 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
         : fail('ACA volume names collide.')
       containers: totalMiB <= 4096
         ? containers
-        : fail('The containers together must not request more than 2 CPU and 4096 MiB per replica.')
+        : fail('The workload containers together must not request more than 2 CPU and 4096 MiB per replica.')
+      initContainers: initContainers
     }
   }
 }

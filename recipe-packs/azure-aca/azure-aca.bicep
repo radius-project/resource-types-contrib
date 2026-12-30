@@ -9,6 +9,12 @@ param acaLocation string = ''
 @description('Allow Radius.Compute/routes to expose internal apps through the environment\'s public endpoint.')
 param allowHttpRoutes bool = false
 
+@description('Optional Azure Container Registry login server for private images. Set together with acrPullIdentityId.')
+param acrLoginServer string = ''
+
+@description('Full ARM ID of the user-assigned managed identity with pull access to acrLoginServer.')
+param acrPullIdentityId string = ''
+
 resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
   name: 'azure-aca'
   properties: {
@@ -19,6 +25,8 @@ resource azureAcaRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
         parameters: {
           acaEnvironmentId: acaEnvironmentId
           acaLocation: acaLocation
+          acrLoginServer: acrLoginServer
+          acrPullIdentityId: acrPullIdentityId
         }
       }
       'Radius.Compute/routes': {

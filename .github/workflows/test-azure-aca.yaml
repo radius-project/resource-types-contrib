@@ -20,6 +20,9 @@ on:
       check_secret_rotation:
         type: boolean
         default: false
+      check_resource_scaling:
+        type: boolean
+        default: false
     secrets:
       AZURE_CLIENT_ID:
         required: true
@@ -38,7 +41,7 @@ jobs:
     # Needs upstream Azure credentials, so it never runs on forks.
     if: github.repository_owner == 'radius-project'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.check_resource_scaling && 180 || 120 }}
     # Each run creates its own ACA environment; serialize runs to stay well
     # inside the subscription's per-region environment quota.
     concurrency:
@@ -94,12 +97,14 @@ jobs:
         run: bash .github/scripts/azure-cli-with-refresh.sh --install
 
       - name: Run ACA end-to-end test
-        timeout-minutes: 90
+        # Nightly also waits for secret rotation and two scale-in cycles.
+        timeout-minutes: ${{ inputs.check_resource_scaling && 150 || 90 }}
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           TEST_AZURE_OIDC_JSON: ${{ secrets.TEST_AZURE_OIDC_JSON }}
           RTC_ACA_CHECK_SECRET_ROTATION: ${{ inputs.check_secret_rotation }}
+          RTC_ACA_CHECK_RESOURCE_SCALING: ${{ inputs.check_resource_scaling }}
         run: make test-aca-e2e
 
       - name: Delete the run's resource group

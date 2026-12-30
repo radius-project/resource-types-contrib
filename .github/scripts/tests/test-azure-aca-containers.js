@@ -22,6 +22,8 @@ const appId = `${scope}/providers/Microsoft.App/containerApps/ca-1234567890abcde
 const secretId = `${radiusGroup}/providers/Radius.Security/secrets/creds`;
 const diskId = `${radiusGroup}/providers/Radius.Compute/persistentVolumes/data`;
 const readerId = `${scope}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/test-reader`;
+const acrLoginServer = 'acatest.azurecr.io';
+const acrPullIdentityId = `${scope}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/test-pull`;
 const keyVaultUrls = {
   password: 'https://test-vault.vault.azure.net/secrets/password',
   username: 'https://test-vault.vault.azure.net/secrets/username',
@@ -39,10 +41,10 @@ function recipe(t) {
   return stage(t, { 'recipe.bicep': 'Compute/containers/recipes/azure-aca/bicep/azure-aca-containers.bicep' });
 }
 
-const deploy = (dir, properties, { connections, acaLocation, environment = acaEnvironmentId } = {}) =>
+const deploy = (dir, properties, { connections, environment = acaEnvironmentId, ...parameters } = {}) =>
   snapshot(dir, 'recipe.bicep', {
     acaEnvironmentId: environment,
-    ...(acaLocation === undefined ? {} : { acaLocation }),
+    ...parameters,
     context: {
       azure: { resourceNameHash: '1234567890abcdef' },
       application: { id: applicationId, name: 'app' },
@@ -77,6 +79,7 @@ test('maps a multi-container resource to one internal Container App', t => {
   assert.equal(env, acaEnvironmentId);
   assert.deepEqual(configuration, {
     activeRevisionsMode: 'Single',
+    registries: [],
     secrets: [],
     identitySettings: [],
     ingress: { external: false, allowInsecure: false, transport: 'auto', targetPort: 8080 },
@@ -234,15 +237,126 @@ test('a peer that no longer declares a port publishes no stale hosts', t => {
     [{ name: 'CONNECTION_WEB_HOSTS', value: '{}' }]);
 });
 
+const httpMetric = { kind: 'custom', customMetric: 'httpConcurrency', target: { averageValue: 10 } };
+const cpuMetric = { kind: 'cpu', target: { averageUtilization: 50 } };
+const memoryMetric = { kind: 'memory', target: { averageValue: 268435456 } };
+
+test('maps HTTP and resource scaling rules without changing fixed scaling', t => {
+  const dir = recipe(t);
+  const containers = { web: { image, ports: { http: { containerPort: 80 } } } };
+  const scale = properties => deploy(dir, { containers, ...properties }).predictedResources[0].properties.template.scale;
+  assert.deepEqual(scale({ replicas: 0, autoScaling: { maxReplicas: 2, metrics: [httpMetric] } }), {
+    minReplicas: 0, maxReplicas: 2, rules: [{ name: 'http', http: { metadata: { concurrentRequests: '10' } } }],
+  });
+  assert.deepEqual(scale({ autoScaling: { metrics: [cpuMetric, memoryMetric] } }), {
+    minReplicas: 1, maxReplicas: 10,
+    rules: [
+      { name: 'cpu', custom: { type: 'cpu', metadata: { type: 'Utilization', value: '50' } } },
+      { name: 'memory', custom: { type: 'memory', metadata: { type: 'AverageValue', value: '268435456' } } },
+    ],
+  });
+});
+
+test('rejects autoscaling inputs that ACA cannot honor', t => {
+  const dir = recipe(t);
+  const containers = { web: { image, ports: { http: { containerPort: 80 } } } };
+  for (const [properties, reason] of [
+    [{ autoScaling: { metrics: [] } }, /at least one scaling metric/],
+    [{ autoScaling: { metrics: [cpuMetric, cpuMetric] } }, /at most one rule per metric/],
+    [{ replicas: 3, autoScaling: { maxReplicas: 2, metrics: [cpuMetric] } }, /replicas <= maxReplicas/],
+    [{ autoScaling: { maxReplicas: 1001, metrics: [cpuMetric] } }, /between 1 and 1000/],
+    [{ replicas: 0, autoScaling: { metrics: [httpMetric, cpuMetric] } }, /HTTP concurrency autoscaling as the only rule/],
+    [{ containers: { web: { image } }, autoScaling: { metrics: [httpMetric] } }, /requires an HTTP listener/],
+    [{ autoScaling: { metrics: [{ ...cpuMetric, target: { averageUtilization: 101 } }] } }, /averageUtilization from 1 to 100/],
+    [{ autoScaling: { metrics: [{ ...cpuMetric, target: { averageUtilization: 50, value: 1 } }] } }, /exactly one scaling target/],
+    [{ autoScaling: { metrics: [{ ...httpMetric, customMetric: 'arbitrary' }] } }, /custom httpConcurrency/],
+  ]) {
+    assert.throws(() => deploy(dir, { containers, ...properties }), reason);
+  }
+});
+
+test('orders init containers and keeps their mounts and secret references separate from the workload', t => {
+  const result = deploy(recipe(t), {
+    connections: {
+      creds: { source: secretId, disableDefaultEnvVars: true },
+      files: { source: diskId, disableDefaultEnvVars: true },
+    },
+    volumes: { data: { persistentVolume: { resourceId: diskId, accessMode: 'ReadWriteMany' } } },
+    containers: {
+      'init-02': {
+        image, initContainer: true, command: ['run'], args: ['--prepare'],
+        env: { KEY: { valueFrom: { secretKeyRef: { secretName: 'creds', key: 'password' } } } },
+        volumeMounts: [{ volumeName: 'data', mountPath: '/data' }],
+      },
+      web: { image, resources: { requests: { cpu: '2', memoryInMib: 4096 } } },
+      'init-01': { image, initContainer: true },
+    },
+  }, { connections: { creds: credential, files: disk } });
+  const { configuration, template } = result.predictedResources[0].properties;
+  assert.deepEqual(template.containers.map(c => c.name), ['web']);
+  assert.deepEqual(template.initContainers.map(c => c.name), ['init-01', 'init-02']);
+  const second = template.initContainers[1];
+  assert.equal(second.probes, undefined);
+  assert.deepEqual([second.command, second.args], [['run'], ['--prepare']]);
+  assert.deepEqual(second.volumeMounts, [{ volumeName: template.volumes[0].name, mountPath: '/data' }]);
+  assert.equal(configuration.secrets.length, 1);
+  assert.deepEqual(second.env, [{ name: 'KEY', secretRef: configuration.secrets[0].name }]);
+  assert.equal(configuration.secrets[0].keyVaultUrl, keyVaultUrls.password);
+});
+
+test('configures managed registry pulls only for exact image hosts, including init images', t => {
+  const dir = recipe(t);
+  const bindings = { acrLoginServer, acrPullIdentityId };
+  const privateImage = `${acrLoginServer}/demo/nginx:v1`;
+  const webWithSecret = {
+    image,
+    env: { KEY: { valueFrom: { secretKeyRef: { secretName: 'creds', key: 'password' } } } },
+  };
+  const app = deploy(dir, {
+    connections: { creds: { source: secretId, disableDefaultEnvVars: true } },
+    containers: { web: webWithSecret, setup: { initContainer: true, image: privateImage } },
+  }, { ...bindings, connections: { creds: credential } }).predictedResources[0];
+  assert.deepEqual(app.identity, {
+    type: 'UserAssigned', userAssignedIdentities: { [readerId]: {}, [acrPullIdentityId]: {} },
+  });
+  assert.deepEqual(app.properties.configuration.registries, [{ server: acrLoginServer, identity: acrPullIdentityId }]);
+  assert.deepEqual(app.properties.configuration.identitySettings, [readerId, acrPullIdentityId].map(identity => ({
+    identity, lifecycle: 'None',
+  })));
+  const shared = deploy(dir, {
+    connections: { creds: { source: secretId, disableDefaultEnvVars: true } },
+    containers: { web: { ...webWithSecret, image: privateImage } },
+  }, {
+    ...bindings, acrPullIdentityId: readerId.toUpperCase(), connections: { creds: credential },
+  }).predictedResources[0];
+  assert.deepEqual(shared.identity.userAssignedIdentities, { [readerId]: {} });
+  assert.deepEqual(shared.properties.configuration.registries, [{ server: acrLoginServer, identity: readerId }]);
+
+  const unrelated = deploy(dir, {
+    containers: { web: { image: `${acrLoginServer}.example.invalid/demo:v1` } },
+  }, bindings).predictedResources[0];
+  assert.deepEqual(unrelated.identity, { type: 'None' });
+  assert.deepEqual(unrelated.properties.configuration.registries, []);
+  for (const invalid of [{ acrLoginServer }, { acrPullIdentityId },
+    { ...bindings, acrLoginServer: `https://${acrLoginServer}/demo` },
+    { ...bindings, acrPullIdentityId: `${scope}/providers/Microsoft.App/containerApps/test` },
+  ]) {
+    assert.throws(() => deploy(dir, { containers: { web: { image } } }, invalid), /Set acrLoginServer.*acrPullIdentityId.*together/);
+  }
+});
+
 test('rejects fields and values Azure Container Apps cannot honor', t => {
   const dir = recipe(t);
   const one = spec => ({ containers: { web: { image, ...spec } } });
   for (const [properties, reason, connections] of [
     [one({ workingDir: '/tmp' }), /does not support: containers\.web\.workingDir/],
     [one({ resources: { limits: { cpu: '1' } } }), /containers\.web\.resources\.limits/],
-    [one({ initContainer: true }), /containers\.web\.initContainer/],
+    [one({ initContainer: true }), /at least one container without initContainer/],
+    [{ containers: { web: { image }, setup: { image, initContainer: true, ports: { http: { containerPort: 80 } } } } },
+      /Init container setup cannot declare ports or probes/],
+    [{ containers: { web: { image }, setup: { image, initContainer: true, livenessProbe: { tcpSocket: { port: 80 } } } } },
+      /Init container setup cannot declare ports or probes/],
     [one({ volumeMounts: [{ volumeName: 'data', mountPath: '/data' }] }), /undeclared volume data/],
-    [{ ...one({}), autoScaling: { metrics: [] } }, /does not support: autoScaling/],
     [{ ...one({}), extensions: { daprSidecar: { appId: 'web' } } }, /does not support: extensions/],
     [{ ...one({ volumeMounts: [{ volumeName: 'data', mountPath: '/data' }] }), volumes: { data: { emptyDir: {} } } }, /does not support emptyDir/],
     [{ ...one({}), platformOptions: { location: 'x' } }, /does not support: platformOptions/],
@@ -260,6 +374,8 @@ test('rejects fields and values Azure Container Apps cannot honor', t => {
     [{ ...one({}), replicas: 0 }, /between 1 and 1000/],
     [{ ...one({}), recipe: { parameters: { ACAEnvironmentId: 'x', acaLocation: 'y' } } },
       /cannot override Recipe Pack parameters: ACAEnvironmentId, acaLocation\./],
+    [{ ...one({}), recipe: { parameters: { ACRLoginServer: 'x', acrPullIdentityId: 'y' } } },
+      /cannot override Recipe Pack parameters: ACRLoginServer, acrPullIdentityId\./],
     [{ ...one({}), connections: { a: { source: webId }, a_b: { source: webId } } }, /names collide after uppercasing/,
       { a: { id: webId, type: 'Radius.Data/redisCaches', properties: { b_host: 'x' } },
         a_b: { id: webId, type: 'Radius.Data/redisCaches', properties: { host: 'y' } } }],
@@ -281,7 +397,7 @@ test('the checked-in pack wires all four Recipes and keeps routes off by default
     [containerType]: {
       kind: 'bicep',
       source: 'ghcr.io/radius-project/azure-aca-recipes/containers:latest',
-      parameters: { acaEnvironmentId, acaLocation: '' },
+      parameters: { acaEnvironmentId, acaLocation: '', acrLoginServer: '', acrPullIdentityId: '' },
     },
     'Radius.Compute/routes': {
       kind: 'bicep',
@@ -299,9 +415,9 @@ test('the checked-in pack wires all four Recipes and keeps routes off by default
       parameters: { acaLocation: '' },
     },
   });
-  const enabled = recipes({ acaEnvironmentId, acaLocation: 'westus3', allowHttpRoutes: true });
+  const enabled = recipes({ acaEnvironmentId, acaLocation: 'westus3', allowHttpRoutes: true, acrLoginServer, acrPullIdentityId });
   assert.equal(enabled['Radius.Compute/routes'].parameters.allowHttpRoutes, true);
-  assert.equal(enabled[containerType].parameters.acaLocation, 'westus3');
+  assert.deepEqual(enabled[containerType].parameters, { acaEnvironmentId, acaLocation: 'westus3', acrLoginServer, acrPullIdentityId });
 });
 
 test('the ACA containers test app compiles with the checkout schema', t => {

@@ -29,9 +29,13 @@ On the first deployment, ACA can fail to read a newly granted Key Vault secret w
 | --- | --- | --- |
 | `acaEnvironmentId` | (required) | Full ARM ID of an existing Container Apps environment. It must be in the resource group of the Radius Environment's Azure provider. |
 | `acaLocation` | `''` | Azure region of the Container Apps environment. Empty means the region of the Azure provider resource group. Set it when the two differ. |
+| `acrLoginServer` | `''` | Azure Container Registry login server (`<registry>.azurecr.io`) for private workload and init images. Set it together with `acrPullIdentityId`. |
+| `acrPullIdentityId` | `''` | Full ARM ID of the existing user-assigned managed identity authorized to pull images from `acrLoginServer`. |
 | `allowHttpRoutes` | `false` | Allow `Radius.Compute/routes` to expose apps on the environment's public endpoint. While `false`, deploying a route fails. |
 
 Radius applies a resource's `recipe.parameters` on top of these values, so the Recipes reject any resource that sets one of them. Only the platform engineer controls them, through the pack.
+
+For private images, provision the registry and identity before deploying the pack. Enable [ARM audience tokens for the registry](https://learn.microsoft.com/azure/container-apps/managed-identity-image-pull) and grant the identity pull access, for example `AcrPull` on a registry using registry-level role assignments. The Recipe uses that identity only when an image's registry host matches `acrLoginServer`. It does not create, grant access to, or delete the registry or identity. Allow role assignment propagation before deploying containers. Check the latest revision is Healthy and serves requests; a successful Radius deployment alone does not establish that the image was pulled.
 
 ### Exposure model
 
@@ -72,6 +76,8 @@ rad env update default --recipe-packs azure-aca
 - `make test-azure-aca` compiles each Recipe, snapshots the ARM output for sample inputs and checks that invalid inputs are rejected. It needs the Radius CLI (for its Bicep) and Node, and no Azure access.
 - `make test-aca-e2e` runs the live test from your machine against your own subscription. It creates a new resource group with a Container Apps environment and a local kind cluster with Radius, deploys this pack with Recipes built from your checkout, runs the test applications and checks, and deletes the resource group and cluster when it exits, even on failure. Set `KEEP_RESOURCES=1` to keep them for debugging; the script prints the commands that delete them.
 
+Use a current Azure CLI with `az acr create --role-assignment-mode` and `az acr config authentication-as-arm`. Use `RTC_ACA_USE_PUBLISHED_PACK=true` only when the published containers Recipe already supports the registry parameters in this checkout; the default local mode builds the matching Recipes.
+
 ```bash
 AZURE_SUBSCRIPTION_ID=<subscription-id> \
 AZURE_TENANT_ID=<tenant-id> \
@@ -81,6 +87,6 @@ AZURE_LOCATION=westus3 \
 make test-aca-e2e
 ```
 
-The test principal needs Contributor on the subscription to create the resource group, plus permission to assign and remove Key Vault Secrets User for its per-vault reader identities. It also needs `Microsoft.KeyVault/locations/deletedVaults/read` and `Microsoft.KeyVault/locations/deletedVaults/purge/action` at subscription scope (the Key Vault Purge Operator role supplies vault purge access). The test requires Bash 5, GNU `timeout`, Docker, kind, kubectl, Helm, the Azure CLI, the Radius CLI, jq, OpenSSL and Node (the version in `.node-version`). On macOS, install `bash` and `coreutils` with Homebrew and put `$(brew --prefix coreutils)/libexec/gnubin` on your `PATH` so that `timeout` is found. `AZURE_RESOURCE_GROUP` optionally names the new group (default `aca-e2e-<random>`); the test refuses to use a group that already exists and only deletes a group that carries its own `rtcAcaRun` tag.
+The test principal needs Contributor on the subscription to create the resource group, plus permission to assign and remove Key Vault Secrets User for its per-vault reader identities and `AcrPull` for the registry identity. It also needs `Microsoft.KeyVault/locations/deletedVaults/read` and `Microsoft.KeyVault/locations/deletedVaults/purge/action` at subscription scope (the Key Vault Purge Operator role supplies vault purge access). The test requires Bash 5, GNU `timeout`, Docker, kind, kubectl, Helm, the Azure CLI, the Radius CLI, jq, OpenSSL and Node (the version in `.node-version`). On macOS, install `bash` and `coreutils` with Homebrew and put `$(brew --prefix coreutils)/libexec/gnubin` on your `PATH` so that `timeout` is found. `AZURE_RESOURCE_GROUP` optionally names the new group (default `aca-e2e-<random>`); the test refuses to use a group that already exists and only deletes a group that carries its own `rtcAcaRun` tag.
 
-In CI, `test-azure-aca.yaml` runs the same test on pull requests to `main` that touch ACA paths (after the approval gate for external pull requests), nightly, and for Radius release candidates. The nightly run also waits for Key Vault rotation without a new revision. The secrets Recipe copies a test group's `rtcAcaRun` tag onto its vaults so that cleanup can prove their ownership after soft delete. The nightly sweep deletes owned `rrttest-*-aca` groups older than 6 hours and retries purge for matching vaults soft-deleted more than 6 hours ago whose group is gone.
+In CI, `test-azure-aca.yaml` runs the same test on pull requests to `main` that touch ACA paths (after the approval gate for external pull requests), nightly, and for Radius release candidates. The test checks HTTP wake from zero, ordered init containers and authenticated pulls from a disposable registry in the run's group. The nightly run also exercises CPU and memory scaling and waits for Key Vault rotation without a new revision. The secrets Recipe copies a test group's `rtcAcaRun` tag onto its vaults so that cleanup can prove their ownership after soft delete. The nightly sweep deletes owned `rrttest-*-aca` groups older than 6 hours and retries purge for matching vaults soft-deleted more than 6 hours ago whose group is gone.

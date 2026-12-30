@@ -172,7 +172,7 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 2. **Delete through Radius first, as a test.** At the end of the run, `rad app delete` removes each test app. The test then checks that the app's Container Apps, routes, Dapr components, storage bindings, vaults and storage accounts are gone. If any remain, the test fails, because that's a recipe delete bug.
 3. **Then delete the group.** An `if: always()` step runs `make cleanup-azure-resources` (the existing script). It deletes the group and waits until Azure confirms it no longer exists.
 4. **Fallback job.** As with ACI, a separate `cleanup-aca-resources` job runs after the test job even if that job was cancelled or its runner was lost. It checks out trusted code from `main`, not the PR, and deletes the same group name.
-5. **Purge soft-deleted Key Vaults.** Deleting a group only soft-deletes its vaults, and those count toward quotas and names for up to 90 days. Cleanup records the live vault names before group deletion. Afterward it purges only deleted vaults whose original resource group and `rtcAcaRun` tags match the run. This also covers vaults Radius already deleted and allows fallback cleanup after the group is gone. Test vaults are created without purge protection. Before enabling the live workflow, grant the CI identity read and purge permissions for deleted vaults at subscription scope, plus permission to assign and remove the per-vault Key Vault Secrets User role.
+5. **Purge soft-deleted Key Vaults.** Deleting a group only soft-deletes its vaults, and those count toward quotas and names for up to 90 days. Cleanup records the live vault names before group deletion. Afterward it purges only deleted vaults whose original resource group and `rtcAcaRun` tags match the run. This also covers vaults Radius already deleted and allows fallback cleanup after the group is gone. Test vaults are created without purge protection. Before enabling the live workflow, grant the CI identity read and purge permissions for deleted vaults at subscription scope. It must also be allowed to assign and remove Key Vault Secrets User on the per-run vaults and `AcrPull` on the per-run registry, including when its role-assignment permissions are conditional.
 6. **Shared Redis (PR D only).** The shared Azure Managed Redis (D5) is not deleted. Each run writes its keys under a run-ID prefix and deletes them at the end. Its Dapr components live in the run's ACA environment, so they go away with the group.
 7. **Laptop runs.** `make test-aca-e2e` deletes its group on exit, including on failure or Ctrl+C, using a shell `trap`. It only deletes a group carrying its own run tag. Set `KEEP_RESOURCES=1` to keep everything for debugging. The script then prints the group name and the command to delete it later.
 8. **Leftover sweep.** A nightly job deletes owned `rrttest-*-aca` groups older than 6 hours and purges the vaults they held. If a group is already gone, the sweep retries purge when a vault's original group and owner tag identify the same CI run and the vault was soft-deleted more than 6 hours ago. It does not delete groups from this second pass.
@@ -279,44 +279,62 @@ Every live test run, in CI or from a laptop, deletes all the Azure resources it 
 
 **Scope:**
 
-- `autoScaling` with CPU, memory or HTTP concurrency rules; `replicas` as minimum, including `0` with the HTTP rule.
-- `initContainer: true`, run one at a time in key order.
-- Pack parameters `acrLoginServer` and `acrPullIdentityId`: images from that registry are pulled with the managed identity.
-
-If the PR gets large, put private images in a separate PR.
+- `autoScaling` with CPU, memory or HTTP concurrency rules; `replicas` sets the minimum, including `0` with HTTP concurrency as the only metric. Without autoscaling, `replicas` stays a fixed count.
+- `initContainer: true` runs one at a time in key order. ACA requires a regular container and rejects ports or probes on init containers.
+- Pack parameters `acrLoginServer` and `acrPullIdentityId`: ACA uses the pull identity only for an exact registry host match and does not expose it to init or workload containers.
 
 **Automated live checks:** app scales to 0 then wakes on a request; init order is `init-01,init-02`; app pulls a private image from a per-run ACR. Nightly only: CPU and memory scale-out to 2 replicas and back.
 
-**Manual test** (after 4.1 and 4.2):
+**Manual test** (after 4.1 and 4.2). All steps reuse the existing ACA containers test app. Wait for the Key Vault role to propagate and retry if the first deployment reports that ACA cannot get a secret using its identity.
 
-*Scale to zero*
+1. Deploy the HTTP scaling case and find the test app's Azure resources:
 
-1. `rad deploy Compute/containers/test/azure-aca/scale.bicep -e default -p applicationName=aca-scale` (`replicas: 0`, HTTP concurrency rule, a route).
-2. `az containerapp show -g aca-test-rg -n $(app web) --query "properties.template.scale"` → `minReplicas: 0`, an `http` rule with the concurrency you set.
-3. Wait ~5 minutes with no traffic: `az containerapp replica list -g aca-test-rg -n $(app web) --revision <ready>` → empty.
-4. `time curl -s $(route_url aca-scale-route)/` → `200` with a slow first response (seconds); replica list now shows 1.
+   ```bash
+   app_name=aca-test-extras
+   test_password=$(openssl rand -hex 24)
+   deploy_extras() {
+     rad deploy Compute/containers/test/azure-aca/app.bicep -e default \
+       -p "applicationName=$app_name" -p "password=$test_password" -p enableRoute=on "$@"
+   }
+   deploy_extras -p scaleMode=http
+   web=$(az containerapp list -g aca-test-rg \
+     --query "[?tags.\"radapp.io-application\"=='$app_name' && tags.\"radapp.io-resource\"=='web'].name | [0]" -o tsv)
+   host=$(rad resource show Radius.Compute/routes route --application "$app_name" -o json | jq -r '.properties.listener.hostname')
+   az containerapp show -g aca-test-rg -n "$web" --query properties.template.scale
+   curl -fsS "https://$host/radius-ready"
+   ```
 
-*CPU scale (optional, slow)*
+   The scale rule shows 0–2 replicas and HTTP concurrency 10. Wait for the route to return `ready`, then record the latest ready revision with `rev "$web"`. Leave the route idle for about five minutes. `az containerapp replica list -g aca-test-rg -n "$web" --revision <ready>` should be empty. Repeat the `curl` and confirm `ready` is served and the same revision has a replica again.
 
-1. Deploy with `replicas: 1`, `maxReplicas: 3` and a CPU rule at 50%; hit the `/burn` endpoint with `hey -z 3m $(route_url ...)/burn`; replica count reaches 2 or more, then returns to 1 about 5 minutes after load stops.
+2. Deploy with `deploy_extras -p initMode=ordered`. The route at `https://$host/order` must return `init-01,init-02` even though the fixture declares `init-02` first. `deploy_extras -p initMode=invalidPort` must fail and name `init-01`; the ready revision must not change.
 
-*Init containers*
+3. Create and seed a private registry in the same test group, grant its managed identity pull access, and redeploy the local pack:
 
-1. `rad deploy Compute/containers/test/azure-aca/init.bicep -e default -p applicationName=aca-init` (init containers `init-02`, `init-01` declared in that order, each appending its name to a shared file; main container serves it).
-2. `curl -s $(route_url aca-init-route)/order` → `init-01,init-02` (key order, not declaration order).
-3. Negative: give an init container a `ports` entry → deploy fails naming the init container.
+   ```bash
+   registry="acatest$(openssl rand -hex 8)"
+   az acr create -g aca-test-rg -n "$registry" --sku Basic --role-assignment-mode rbac
+   az acr config authentication-as-arm update -g aca-test-rg -r "$registry" --status enabled
+   az acr import -g aca-test-rg -n "$registry" --source public.ecr.aws/docker/library/nginx:1.28-alpine --image aca-test/nginx:ready
+   az identity create -g aca-test-rg -n aca-test-pull
+   registry_id=$(az acr show -g aca-test-rg -n "$registry" --query id -o tsv)
+   principal=$(az identity show -g aca-test-rg -n aca-test-pull --query principalId -o tsv)
+   az role assignment create --role AcrPull --assignee-object-id "$principal" \
+     --assignee-principal-type ServicePrincipal --scope "$registry_id"
+   AZURE_ACA_ACR_LOGIN_SERVER=$(az acr show -g aca-test-rg -n "$registry" --query loginServer -o tsv)
+   AZURE_ACA_ACR_PULL_IDENTITY_ID=$(az identity show -g aca-test-rg -n aca-test-pull --query id -o tsv)
+   export AZURE_ACA_ACR_LOGIN_SERVER AZURE_ACA_ACR_PULL_IDENTITY_ID
+   RECIPE_PACK_USE_LOCAL_RECIPES=true bash .github/scripts/deploy-all-checked-in-recipe-packs.sh azure-aca default
+   image="$AZURE_ACA_ACR_LOGIN_SERVER/aca-test/nginx"
+   deploy_extras -p initMode=ordered -p "webImage=$image:ready" -p "initImage=$image:ready"
+   ```
 
-*Private images*
+   The latest revision must be ready and `Healthy` (`az containerapp revision show -g aca-test-rg -n "$web" --revision <latest> --query properties.healthState`). The route still returns the init order. `az containerapp show -g aca-test-rg -n "$web" --query properties.configuration.registries` must show the identity without a username or password secret.
 
-1. `az acr create -n acatestacr$RANDOM -g aca-test-rg --sku Basic`; `az acr import -n <acr> --source docker.io/library/nginx:stable --image demo/nginx:v1`.
-2. `az identity create -n aca-test-pull -g aca-test-rg`; grant it `AcrPull` on the registry.
-3. Redeploy the pack with `-p acrLoginServer=<acr>.azurecr.io -p acrPullIdentityId=<identity resource id>`.
-4. Deploy a container using `<acr>.azurecr.io/demo/nginx:v1` → `rev` ready and Healthy; `az containerapp show ... --query properties.configuration.registries` shows the identity, no username or password.
-5. Negative: point the image at a tag that doesn't exist → deploy reports success (known ACA behavior) but `az containerapp revision show ... --query properties.healthState` is `Unhealthy` and the **previous** revision keeps serving. This is why the e2e checks revision health.
+4. Repeat the private deployment with `webImage=$image:missing`. Azure may reject the image immediately or accept the update and mark the new revision unhealthy or failed. Confirm the previous ready revision still serves `https://$host/order`; a successful deployment alone does not prove a healthy rollout.
 
-*Automated + cleanup*
+5. To observe CPU or memory scaling, run `deploy_extras -p scaleMode=cpu` or `deploy_extras -p scaleMode=memory`. The workload runs a short burst of startup load without an external load generator. Watch the latest revision's replicas grow to two and return to one after the burst and scale-in delay. The route should serve `ready` throughout.
 
- 1. `make test-aca-e2e` passes, and its group is gone afterwards (4.4 manual check). For the manual steps, create the ACR and pull identity **inside `aca-test-rg`** so deleting the group removes them. Delete the apps, then check `az containerapp list -g aca-test-rg -o table` is empty.
+6. Delete the Radius app and confirm its Container Apps and route are gone. Delete `aca-test-rg` and follow 4.3 to purge the test vault; group deletion also removes the test registry and pull identity. The automated equivalent is `make test-aca-e2e`; add `RTC_ACA_CHECK_RESOURCE_SCALING=true` to include the nightly scaling cases. Use the group name printed by the run to verify cleanup as in 4.4.
 
 ---
 
