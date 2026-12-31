@@ -24,7 +24,7 @@ resource queue 'Scaleway.Queues/Queue@v1' = {
   alias: queueName
   properties: {
     name: queueName
-    visibility_timeout: 30
+    visibilityTimeout: 30
   }
 }
 
