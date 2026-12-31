@@ -479,19 +479,28 @@ rtc_assert_postgresql_result() {
 # this function first writes the expected value to the Recipe-owned Redis.
 # For secret stores, it creates the least-privilege access that the
 # Radius.Dapr/secretStores README requires: `get` on the allowed test secret
-# only, bound to the default ServiceAccount of the test containers.
+# only, bound to the ServiceAccount of the allowed client. The Kubernetes
+# containers Recipe uses `default`; the EKS Recipe uses radius-app-<name>.
 rtc_assert_dapr_result() {
     local resource_type="$1" app_name="$2" kubernetes_namespace="$3" redis_deployment status=0
-    local secret_reader="dapr-secret-reader-$app_name"
+    local secret_reader="dapr-secret-reader-$app_name" service_account
     if [[ -z "$kubernetes_namespace" ]]; then
         echo "Error: Dapr runtime assertion requires the environment Kubernetes namespace." >&2
         return 1
     fi
     if [[ "$resource_type" == Radius.Dapr/secretStores ]]; then
+        if ! service_account="$(kubectl get deployment -n "$kubernetes_namespace" \
+                -l "radapp.io/application=$app_name,radapp.io/resource=daprsecretclient" -o json |
+                jq -er 'if (.items | length) == 1
+                    then .items[0].spec.template.spec.serviceAccountName // "default"
+                    else error("expected one daprsecretclient Deployment") end')"; then
+            echo "Error: Could not find the ServiceAccount of the Dapr secret test client." >&2
+            return 1
+        fi
         if ! kubectl create role "$secret_reader" -n "$kubernetes_namespace" \
                 --verb=get --resource=secrets --resource-name=dapr-allowed-secret ||
            ! kubectl create rolebinding "$secret_reader" -n "$kubernetes_namespace" \
-                --role="$secret_reader" --serviceaccount="$kubernetes_namespace:default"; then
+                --role="$secret_reader" --serviceaccount="$kubernetes_namespace:$service_account"; then
             echo "Error: Could not give the Dapr test client read access to the allowed secret." >&2
             rtc_delete_dapr_secret_reader "$kubernetes_namespace" "$secret_reader"
             return 1

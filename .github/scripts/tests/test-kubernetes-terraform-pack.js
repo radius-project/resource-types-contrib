@@ -24,7 +24,7 @@ const run = (args) => {
   return result.stdout;
 };
 
-test('Terraform alternative compiles to only the thirteen pinned Kubernetes entries', () => {
+test('Terraform alternative compiles to only the seventeen pinned Kubernetes entries', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtc-tf-pack-'));
   try {
     fs.copyFileSync(packFile, path.join(dir, 'pack.bicep'));
@@ -43,7 +43,8 @@ test('Terraform alternative compiles to only the thirteen pinned Kubernetes entr
       'Compute/containers', 'Compute/containerImages', 'Compute/persistentVolumes', 'Compute/routes',
       'Security/secrets', 'Data/mySqlDatabases', 'Data/mongoDatabases', 'Data/postgreSqlDatabases',
       'Data/redisCaches', 'Data/sqlServerDatabases', 'Messaging/kafka', 'Messaging/rabbitMQ',
-      'Storage/objectStorage',
+      'Storage/objectStorage', 'Dapr/stateStores', 'Dapr/pubSubBrokers', 'Dapr/secretStores',
+      'Dapr/configurationStores',
     ].map(type => `Radius.${type}`).sort();
     assert.deepEqual(Object.keys(entries).sort(), types);
     for (const [type, entry] of Object.entries(entries)) {
@@ -85,7 +86,7 @@ test('all pinned Git modules download and validate without a plan, apply, or SQL
   try {
     const sources = [...fs.readFileSync(packFile, 'utf8').matchAll(/source: '(git::[^']+)'/g)]
       .map(match => match[1]);
-    assert.equal(sources.length, 13);
+    assert.equal(sources.length, 17);
     const modules = Object.fromEntries(sources.map((source, index) => {
       const inputs = { source, context: '${var.context}' };
       if (source.includes('//Compute/containerImages/')) inputs.registry = 'example.invalid/fixture';
