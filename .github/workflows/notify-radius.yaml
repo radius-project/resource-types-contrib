@@ -135,7 +135,7 @@ jobs:
         # client-payload (channel, immutable ref, and the affected namespaces
         # and recipe packs) is computed by the previous step.
         if: steps.payload.outputs.unit_count != '0'
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
+        uses: peter-evans/repository-dispatch@3f40440ec41d4ddbb8d5547227de8c83cd0ca85d # v4.0.2
         with:
           token: ${{ steps.app-token.outputs.token }}
           repository: radius-project/radius
