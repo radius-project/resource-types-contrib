@@ -28,7 +28,7 @@ resource scalewayKubernetesRecipePack 'Radius.Core/recipePacks@2025-08-01-previe
       'Radius.Storage/objectStorage': {
         kind: 'bicep'
         // A local test copy, until the Scaleway recipes are published to ghcr.io.
-        source: 'localhost:5012/recipes/objectstorage:video'
+        source: 'localhost:5012/recipes/objectstorage:video2'
         plainHttp: true
         parameters: {
           bucketNamePrefix: namePrefix
@@ -37,7 +37,7 @@ resource scalewayKubernetesRecipePack 'Radius.Core/recipePacks@2025-08-01-previe
       'Radius.Messaging/queues': {
         kind: 'bicep'
         // A local test copy, until the Scaleway recipes are published to ghcr.io.
-        source: 'localhost:5012/recipes/queues:video'
+        source: 'localhost:5012/recipes/queues:video2'
         plainHttp: true
         parameters: {
           namePrefix: namePrefix
