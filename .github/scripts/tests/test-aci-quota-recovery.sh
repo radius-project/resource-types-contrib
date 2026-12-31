@@ -574,7 +574,11 @@ assert slots == {0, 1, 2, 3}
 assert re.search(r"name: Release ACI capacity.*?if: always\(\).*?run: make cleanup-azure-resources",
                  worker, re.S)
 delayed = worker.split("- name: Collect delayed ACI activity", 1)[1].split("- name:", 1)[0]
-assert "!cancelled() && steps.resource_group.outcome == 'success' && (failure() || steps.pack_deploy.outcome == 'failure' || steps.pack_test.outcome == 'failure' || steps.basic_test.outcome == 'failure')" in delayed
+assert "!cancelled() && steps.resource_group.outputs.started != '' && (failure() || steps.pack_deploy.outcome == 'failure' || steps.pack_test.outcome == 'failure' || steps.basic_test.outcome == 'failure')" in delayed
+# A failed or timed-out group create can still leave an accepted Azure operation to report.
+assert "steps.resource_group.outcome" not in delayed
+resource_group_step = worker.split("- name: Create Azure Resource Group", 1)[1].split("- name:", 1)[0]
+assert resource_group_step.index('echo "started=') < resource_group_step.index("az group create")
 assert "timeout-minutes: 2" in delayed
 assert "timeout --kill-after=5s 100s" in delayed
 assert "--activity-log" in delayed

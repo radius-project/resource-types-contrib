@@ -246,7 +246,7 @@ jobs:
 
       - name: Collect delayed ACI activity
         id: delayed_activity
-        if: ${{ !cancelled() && steps.resource_group.outcome == 'success' && (failure() || steps.pack_deploy.outcome == 'failure' || steps.pack_test.outcome == 'failure' || steps.basic_test.outcome == 'failure') }}
+        if: ${{ !cancelled() && steps.resource_group.outputs.started != '' && (failure() || steps.pack_deploy.outcome == 'failure' || steps.pack_test.outcome == 'failure' || steps.basic_test.outcome == 'failure') }}
         continue-on-error: true
         timeout-minutes: 2
         env:

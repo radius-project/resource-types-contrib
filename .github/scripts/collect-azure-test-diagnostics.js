@@ -84,6 +84,12 @@ function scopedId(value, scope) {
     !value.split("/").some((part) => part === "." || part === "..") ? value : null;
 }
 
+// Activity Log records can target the resource group itself, for example its delete.
+function scopedActivityId(value, scope) {
+  return typeof scope === "string" && typeof value === "string" &&
+    value.toLowerCase() === scope.toLowerCase() ? value : scopedId(value, scope);
+}
+
 function radiusId(value) {
   const id = text(value,
     /^\/planes\/(?:radius|kubernetes)\/local\/(?:resourcegroups|namespaces)\/[a-z0-9_()-]+\/providers\/[a-z0-9_.-]+(?:\/[a-z0-9_().-]+){2,}$/i);
@@ -138,7 +144,7 @@ function resource(value, scope) {
 function activity(value, scope) {
   const v = object(value);
   return {
-    resourceId: scopedId(v.resourceId, scope),
+    resourceId: scopedActivityId(v.resourceId, scope),
     eventTimestamp: text(v.eventTimestamp, TIME),
     correlationId: text(v.correlationId, UUID), operationId: text(v.operationId, UUID),
     eventDataId: text(v.eventDataId, UUID),
@@ -173,7 +179,7 @@ function collectionOutcome(report, file) {
   if (report.errors.length) {
     return { exitCode: 1, message: `Failure diagnostics incomplete; see ${file} errors and truncations.` };
   }
-  if (report.truncations.length) {
+  if (report.truncations.length || (report.resources ?? []).some((item) => nestedTruncations(item).length)) {
     return { exitCode: 1, message: `Failure diagnostics truncated; reads succeeded but evidence is incomplete. See ${file} truncations.` };
   }
   return { exitCode: 0, message: null };
@@ -582,14 +588,21 @@ async function collect({ subscription, group, app, started, resourceType = "", p
     report.errors.push({ operation: "azure-context", reason: "invalid-or-missing-azure-context" });
   }
   save(report);
+  // Lower-priority reads keep two requests, and one request timeout each, for
+  // one container-group instance view and the first Activity Log page. Reads
+  // before the container-group list also keep one request for that list.
+  const PRIORITY_RESERVE = scope ? 2 : 0;
+  const GROUP_LIST = "Microsoft.ContainerInstance/containerGroups";
+  const BEFORE_GROUP_LIST_RESERVE = scope ? PRIORITY_RESERVE + 1 : 0;
   async function kubernetes(label, args, parse = JSON.parse) {
-    if (requests >= LIMITS.requests || now() >= deadline) {
+    const limit = deadline - BEFORE_GROUP_LIST_RESERVE * LIMITS.requestMs;
+    if (requests >= LIMITS.requests - BEFORE_GROUP_LIST_RESERVE || now() >= limit) {
       report.errors.push({ operation: label, reason: "collection-budget-exhausted" });
       save(report);
       return null;
     }
     requests++;
-    const result = await runKubernetes(args, Math.min(LIMITS.requestMs, deadline - now()), parse);
+    const result = await runKubernetes(args, Math.min(LIMITS.requestMs, limit - now()), parse);
     if (result.error) {
       report.errors.push({ operation: label, reason: result.error, exitCode: result.exitCode ?? null });
       save(report);
@@ -714,17 +727,21 @@ async function collect({ subscription, group, app, started, resourceType = "", p
   }
   const groups = [];
   const inventory = await get("resource-inventory",
-    `https://management.azure.com${scope}/resources?api-version=2021-04-01&$expand=provisioningState`);
+    `https://management.azure.com${scope}/resources?api-version=2021-04-01&$expand=provisioningState`,
+    BEFORE_GROUP_LIST_RESERVE);
   for (const item of page("resource-inventory", inventory)) {
     if (scopedId(object(item).id, scope)) recordResource(item);
   }
   save(report);
   const children = [];
+  let groupListRead = false;
   // These API-specific reads enrich the general inventory; they do not select
   // which applications or failures get logs.
   for (const [type, version] of [...LISTS, ...SERVICE_LISTS]) {
     const label = `list:${type}`;
-    const response = await get(label, `https://management.azure.com${scope}/providers/${type}?api-version=${version}`);
+    groupListRead ||= type === GROUP_LIST;
+    const response = await get(label, `https://management.azure.com${scope}/providers/${type}?api-version=${version}`,
+      groupListRead ? PRIORITY_RESERVE : BEFORE_GROUP_LIST_RESERVE);
     for (const item of page(label, response)) {
       const id = scopedId(object(item).id, scope);
       // Do not follow provider-supplied URLs or IDs outside this exact collection.
@@ -735,7 +752,7 @@ async function collect({ subscription, group, app, started, resourceType = "", p
         continue;
       }
       recordResource(item);
-      if (type === "Microsoft.ContainerInstance/containerGroups") groups.push(id);
+      if (type === GROUP_LIST) groups.push(id);
       if (type === "Microsoft.CognitiveServices/accounts") {
         children.push([`${id}/deployments`, version]);
       }
@@ -747,7 +764,8 @@ async function collect({ subscription, group, app, started, resourceType = "", p
   }
   for (const [collection, version] of children) {
     const label = `children:${collection}`;
-    const response = await get(label, `https://management.azure.com${collection}?api-version=${version}`);
+    const response = await get(label, `https://management.azure.com${collection}?api-version=${version}`,
+      PRIORITY_RESERVE);
     for (const item of page(label, response)) {
       const id = scopedId(object(item).id, scope);
       if (!id || !id.toLowerCase().startsWith(`${collection.toLowerCase()}/`) ||

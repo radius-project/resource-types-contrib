@@ -842,6 +842,63 @@ test("activity-only snapshots work after deletion without Kubernetes or resource
   assert.ok(spent.report.errors.some((error) => error.reason === "collection-budget-exhausted"));
 });
 
+test("Activity Log keeps resource-group-level operations such as the group delete", async () => {
+  const groupDelete = { ...activityEvent(2, "Failed", "ResourceGroupDeletionBlocked", scope.toUpperCase()),
+    operationName: { value: "Microsoft.Resources/subscriptions/resourceGroups/delete" } };
+  const { report } = await withMock(async () => ({
+    value: { value: [groupDelete, activityEvent(1, "Failed", "ForeignFailure", scope.replace(group, "other"))] },
+  }), { activityOnly: true, runKubernetes: () => assert.fail("not used") });
+  assert.deepEqual(report.activity.map((event) => event.resourceId), [scope.toUpperCase()]);
+  assert.deepEqual(report.activity[0].errorCodes, ["ResourceGroupDeletionBlocked"]);
+  assert.ok(!JSON.stringify(report).includes("ForeignFailure"));
+});
+
+test("slow Kubernetes and inventory reads still leave the group list, an instance view and Activity Log page one", async () => {
+  let clock = 0;
+  const reads = [];
+  const { report } = await withMock(async (args, timeout) => {
+    const url = new URL(args[4]);
+    if (url.pathname.endsWith("/containerGroups")) {
+      reads.push("container-groups");
+      return { value: { value: [fixture()] } };
+    }
+    if (url.pathname.endsWith("/containerGroups/child")) {
+      reads.push("instance-view");
+      return { value: fixture() };
+    }
+    if (url.pathname.endsWith("/management/values")) {
+      reads.push("activity-log");
+      return { value: { value: [activityEvent(1, "Failed", "RegistryErrorResponse")] } };
+    }
+    clock += timeout;
+    return { error: "request-timeout" };
+  }, {
+    now: () => clock,
+    runKubernetes: async (args, timeout) => {
+      clock += timeout;
+      return args[0] === "get" ? { value: { items: Array.from({ length: LIMITS.items }, (_, i) =>
+        ({ metadata: { name: `deployment-engine-${i}` } })) } } : { error: "request-timeout" };
+    },
+  });
+  assert.ok(clock <= LIMITS.totalMs, "no read runs past the collection deadline");
+  assert.deepEqual(reads, ["container-groups", "instance-view", "activity-log"]);
+  assert.equal(report.activity[0].errorCodes[0], "RegistryErrorResponse");
+  assert.ok(report.errors.some((error) => error.reason === "collection-budget-exhausted"));
+});
+
+test("nested container or event truncation makes the collector outcome fail", () => {
+  const input = fixture();
+  input.properties.containers = Array(LIMITS.items + 1).fill(input.properties.containers[0]);
+  const report = { errors: [], truncations: [], resources: [resource(input, scope)] };
+  assert.deepEqual(collectionOutcome(report, "azure.json"), {
+    exitCode: 1,
+    message: "Failure diagnostics truncated; reads succeeded but evidence is incomplete. See azure.json truncations.",
+  });
+  assert.equal(collectionOutcome({ ...report, errors: [{ operation: "x", reason: "y" }] }, "azure.json").exitCode, 1);
+  assert.equal(collectionOutcome({ errors: [], truncations: [], resources: [resource(fixture(), scope)] },
+    "azure.json").exitCode, 0);
+});
+
 test("network links and summaries retain useful evidence without claiming a registry cause", async () => {
   const subnetId = id("Microsoft.Network/virtualNetworks", "vnet/subnets/default");
   const natGatewayId = id("Microsoft.Network/natGateways", "nat");
