@@ -214,7 +214,7 @@ jobs:
           set -euo pipefail
           base="rrttest-nightly-${{ github.run_id }}-${{ github.run_attempt }}"
           owner_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-          regions="${REGION_OVERRIDE:-${PRIMARY_REGION:-westus3},${FALLBACK_REGION:-eastus2},centralus}"
+          regions="${REGION_OVERRIDE:-${PRIMARY_REGION:-uksouth},${FALLBACK_REGION:-polandcentral},japaneast,australiaeast}"
           sizes="${SIZE_OVERRIDE:-S,M}"
           [[ "$owner_token" =~ ^[a-f0-9]{32}$ ]] || exit 1
           [[ "$regions" =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]] || exit 1
@@ -318,7 +318,7 @@ jobs:
         run: make build-azure-recipes
 
       - name: Azure Login
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -543,7 +543,7 @@ jobs:
           persist-credentials: false
 
       - name: Azure Login
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}

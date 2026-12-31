@@ -152,6 +152,24 @@ resource awsEksRecipePack 'Radius.Core/recipePacks@2025-08-01-preview' = {
           registrySecretName: containerImagesRegistrySecretName
         }
       }
+      // Dapr building blocks run on the EKS cluster through the Kubernetes
+      // recipes. The cluster must have the Dapr control plane installed.
+      'Radius.Dapr/stateStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/daprstatestores:latest'
+      }
+      'Radius.Dapr/pubSubBrokers': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/daprpubsubbrokers:latest'
+      }
+      'Radius.Dapr/secretStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/daprsecretstores:latest'
+      }
+      'Radius.Dapr/configurationStores': {
+        kind: 'bicep'
+        source: 'ghcr.io/radius-project/kube-recipes/daprconfigurationstores:latest'
+      }
     }
   }
 }

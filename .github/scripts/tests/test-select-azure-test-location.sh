@@ -33,6 +33,23 @@ cat >"$TEST_ROOT/bin/az" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 echo "az $*" >>"$CALL_LOG"
+if [[ "$1" == rest ]]; then
+    if [[ -n "${SQL_CAPABILITY_FAILS:-}" ]] &&
+        (($(grep -c '^az rest' "$CALL_LOG") <= SQL_CAPABILITY_FAILS)); then
+        echo "ERROR: Too Many Requests" >&2
+        exit 1
+    fi
+    [[ -z "${SQL_DELAY:-}" ]] || sleep "$SQL_DELAY" </dev/null >/dev/null 2>&1
+    url="${*##*--url }"
+    region="${url%%/capabilities*}"
+    region="${region##*/}"
+    if [[ ",${SQL_RESTRICTED_REGIONS:-}," == *",$region,"* ]]; then
+        echo "${SQL_RESTRICTED_STATUS:-Visible}"
+    else
+        echo "${SQL_STATUS:-Available}"
+    fi
+    exit 0
+fi
 command="$2"
 shift 2
 group=""
@@ -172,6 +189,88 @@ reset "5 RegionRestricted" "5 RegionRestricted"
 RTC_POSTGRES_TEST_SIZES=S select_location westus3 eastus2 >/dev/null
 assert_json '.status == "restricted"'
 
+reset "0 ignored"
+[[ "$(SQL_RESTRICTED_REGIONS=eastus2 select_location eastus2 centralus)" == centralus ]] ||
+    fail "SQL restriction fallback"
+grep -Fq "probe group=$PROBE_GROUP region=centralus size=S" "$CALL_LOG" ||
+    fail "probe after SQL restriction"
+! grep -Fq "region=eastus2" "$CALL_LOG" || fail "SQL-restricted region must not be probed"
+grep -Fq "providers/Microsoft.Sql/locations/eastus2/capabilities" "$CALL_LOG" ||
+    fail "SQL capability query"
+assert_json '.status == "selected" and .attempts[0].region == "eastus2" and
+    .attempts[0].outcome == "restricted" and
+    .attempts[0].errorCode == "SqlProvisioningRestricted"'
+
+reset
+if SQL_RESTRICTED_REGIONS=eastus2 RTC_POSTGRES_TEST_SIZES=S,M select_location eastus2 >/dev/null; then
+    fail "all SQL-restricted candidates must fail"
+fi
+[[ "$(probe_count)" == 0 ]] || fail "SQL restriction must not allocate"
+[[ "$(grep -c 'Microsoft.Sql/locations/eastus2' "$CALL_LOG")" == 1 ]] ||
+    fail "SQL capability cached per region"
+assert_json '.status == "restricted" and (.attempts | length) == 2'
+grep -Fq "No candidate region accepts Azure SQL" "$TEST_ROOT/stderr" ||
+    fail "all SQL-restricted error"
+
+reset
+if SQL_RESTRICTED_REGIONS=eastus2,westus3 SQL_RESTRICTED_STATUS=Disabled \
+    RTC_POSTGRES_TEST_SIZES=S select_location eastus2 westus3 >/dev/null; then
+    fail "Disabled SQL status must count as restricted"
+fi
+assert_json '.status == "restricted" and [.attempts[].outcome] == ["restricted","restricted"]'
+
+reset "0 ignored"
+if SQL_STATUS=Unknown select_location westus3 >/dev/null; then
+    fail "undocumented SQL status must fail"
+fi
+[[ "$(probe_count)" == 0 ]] || fail "undocumented SQL status must not allocate"
+[[ "$(grep -c '^az rest' "$CALL_LOG")" == 1 ]] || fail "a returned SQL status is not retried"
+grep -Fq "is not documented: 'Unknown'" "$TEST_ROOT/stderr" || fail "raw SQL status logged"
+assert_json '.status == "probe_error" and .attempts[0].errorCode == "SqlCapabilityQueryFailed"'
+
+reset "0 ignored"
+if SQL_DELAY=5 RTC_POSTGRES_PREFLIGHT_TIMEOUT_SECONDS=2 select_location westus3 >/dev/null; then
+    fail "SQL read past the deadline must fail"
+fi
+[[ "$(probe_count)" == 0 ]] || fail "no probe after the deadline"
+grep -Fq "deadline expired" "$TEST_ROOT/stderr" || fail "deadline message"
+assert_json '.status == "probe_error"'
+
+reset "2 SkuNotAvailable"
+[[ "$(SQL_RESTRICTED_REGIONS=eastus2 RTC_POSTGRES_TEST_SIZES=S \
+    select_location eastus2 centralus)" == centralus ]] ||
+    fail "fallback region must accept SQL"
+assert_json '.status == "capacity_exhausted" and .location == "centralus"'
+
+reset "0 ignored"
+if SQL_CAPABILITY_FAILS=3 select_location westus3 >/dev/null; then
+    fail "SQL capability query failure must fail"
+fi
+[[ "$(probe_count)" == 0 ]] || fail "SQL capability failure must not allocate"
+[[ "$(grep -c '^az rest' "$CALL_LOG")" == 3 ]] || fail "failed SQL read is tried three times"
+grep -Fq "attempt 1); retrying in 5s" "$TEST_ROOT/stderr" || fail "first SQL retry wait"
+grep -Fq "attempt 2); retrying in 10s" "$TEST_ROOT/stderr" || fail "second SQL retry wait"
+grep -Fq "returned no status" "$TEST_ROOT/stderr" || fail "failed SQL read logged"
+assert_json '.status == "probe_error" and
+    .attempts[0].errorCode == "SqlCapabilityQueryFailed"'
+
+reset "0 ignored"
+[[ "$(SQL_CAPABILITY_FAILS=2 select_location westus3)" == westus3 ]] ||
+    fail "SQL read must recover after transient failures"
+[[ "$(grep -c '^az rest' "$CALL_LOG")" == 3 ]] || fail "transient SQL failure retried"
+[[ "$(probe_count)" == 1 ]] || fail "probe after SQL retry"
+assert_json '.status == "selected"'
+
+reset "0 ignored"
+if SQL_CAPABILITY_FAILS=3 RTC_POSTGRES_PREFLIGHT_TIMEOUT_SECONDS=8 \
+    select_location westus3 >/dev/null; then
+    fail "SQL retries past the budget must fail"
+fi
+[[ "$(grep -c '^az rest' "$CALL_LOG")" == 2 ]] ||
+    fail "SQL retry waits must stay within the read budget"
+[[ "$(probe_count)" == 0 ]] || fail "no probe after the SQL read budget"
+assert_json '.status == "probe_error"'
+
 reset "3 CreateTimeout" "0 ignored"
 if select_location westus3 eastus2 >/dev/null; then fail "timeout must fail closed"; fi
 [[ "$(probe_count)" == 1 ]] || fail "timeout stops allocation"
@@ -215,5 +314,52 @@ for setting in RTC_POSTGRES_PROBE_OWNER_TOKEN=bad RTC_POSTGRES_TEST_SIZES=L \
     fi
     [[ ! -s "$CALL_LOG" ]] || fail "invalid input called Azure: $setting"
 done
+
+mkdir -p "$TEST_ROOT/repo/.github"
+ln -s "$TEST_ROOT/scripts" "$TEST_ROOT/repo/.github/scripts"
+python3 - "$REPO_ROOT/.github/workflows" "$TEST_ROOT/preflight.sh" "$PROBE_GROUP" <<'PY'
+import pathlib
+import re
+import sys
+import textwrap
+
+workflows = pathlib.Path(sys.argv[1])
+preflight = (workflows / "azure-postgres-preflight.yaml").read_text(encoding="utf-8")
+step = re.search(
+    r"(?m)^      - name: Probe ordered PostgreSQL candidates\n([\s\S]*?)(?=^      - name: |\Z)",
+    preflight,
+)
+assert step
+script = re.search(r"(?m)^        run: \|\n((?:          .*\n|\n)+)", step[1])
+assert script
+text = textwrap.dedent(script[1]).replace("${{ inputs.probe_resource_group }}", sys.argv[3])
+assert "${{" not in text
+pathlib.Path(sys.argv[2]).write_text(text, encoding="utf-8")
+for workflow, prefix in [
+    ("nightly-recipe-pack-tests.yaml", "nightly"),
+    ("release-candidate-recipe-pack-tests.yaml", "rc"),
+]:
+    text = (workflows / workflow).read_text(encoding="utf-8")
+    job = re.search(
+        r"(?m)^  " + prefix + r"-azure-recipe-pack-tests:\n([\s\S]*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)",
+        text,
+    )
+    assert job, workflow
+    assert ("if: ${{ needs." + prefix + "-azure-postgres-preflight.result == 'success' }}") in job[1], workflow
+    assert ("AZURE_LOCATION: ${{ needs." + prefix + "-azure-postgres-preflight.outputs.location }}") in job[1], workflow
+    assert text.count("-azure-postgres-preflight.outputs.location") == 1, workflow
+PY
+reset
+if (
+    cd "$TEST_ROOT/repo"
+    PATH="$TEST_ROOT/bin:$PATH" GITHUB_OUTPUT="$TEST_ROOT/github-output" \
+        GITHUB_STEP_SUMMARY="$TEST_ROOT/summary.md" RTC_AZURE_TEST_REGIONS=eastus2,westus3 \
+        RTC_POSTGRES_TEST_SIZES=S SQL_RESTRICTED_REGIONS=eastus2,westus3 \
+        bash "$TEST_ROOT/preflight.sh" >/dev/null 2>&1
+); then
+    fail "preflight must fail when no candidate accepts Azure SQL"
+fi
+[[ "$(probe_count)" == 0 ]] || fail "all-restricted preflight must not allocate"
+grep -Fxq "status=restricted" "$TEST_ROOT/github-output" || fail "preflight status output"
 
 echo "Select Azure test location tests passed"
