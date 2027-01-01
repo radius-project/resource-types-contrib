@@ -194,6 +194,17 @@ jobs:
       - name: Create bicepconfig.json
         run: ./.github/scripts/update-bicepconfig.sh
 
+      # Bicep builds that start together on an empty ~/.bicep cache race on
+      # the shared cache entry, and a build can fail with BCP190 ("has not
+      # been restored") with no restore error. Restoring once here means the
+      # parallel builds below only read a complete cache. If this restore
+      # fails, each build restores again and reports the real error, so a
+      # failure here must not stop the other recipes from publishing.
+      - name: Restore Bicep extensions and modules
+        continue-on-error: true
+        run: |
+          "$HOME/.rad/bin/bicep" restore --pattern '*/*/recipes/*/bicep/*.bicep'
+
       # Publishing every recipe from one job means checkout, login and the CLI
       # install happen once instead of once per recipe. At most 10 of these run
       # concurrently; the rest queue.

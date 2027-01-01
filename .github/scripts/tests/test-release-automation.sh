@@ -317,6 +317,60 @@ test_recipe_publication_requires_main() {
         fail "recipe publisher can run outside main"
 }
 
+# Print the recipe path a publish-bicep-recipe.sh step publishes. Fails unless
+# the command is one line that passes the script exactly a name and a .bicep path.
+publish_step_recipe() {
+    local command="$1" word found=false words_text
+    local -a words args=()
+    [[ "$command" != *$'\n'* ]] || return 1
+    command="${command%%[[:space:]]#*}"
+    words_text="$(xargs printf '%s\n' <<<"$command" 2>/dev/null)" || return 1
+    mapfile -t words <<<"$words_text"
+    for word in "${words[@]}"; do
+        if [[ "$found" == true ]]; then
+            args+=("$word")
+        elif [[ "$word" == ./.github/scripts/publish-bicep-recipe.sh ]]; then
+            found=true
+        fi
+    done
+    [[ "$found" == true && ${#args[@]} -eq 2 && "${args[1]}" == *.bicep ]] || return 1
+    printf '%s\n' "${args[1]}"
+}
+
+# Parallel Bicep builds on an empty cache can fail with BCP190 (#605), so one
+# restore must fill the cache for every published recipe before they start,
+# and after bicepconfig.json defines the extension aliases it restores.
+test_parallel_recipe_builds_use_a_restored_cache() {
+    local steps='.jobs."publish-bicep-recipes".steps' config_at restore_at parallel_at
+    local pattern recipe command count i
+    local -a restored
+    # shellcheck disable=SC2016 # Literal yq expressions.
+    config_at="$(yq -r "${steps}"' | to_entries[] | select(.value.run // "" | contains("update-bicepconfig.sh")) | .key' "$PUBLISH_WORKFLOW")"
+    # shellcheck disable=SC2016
+    restore_at="$(yq -r "${steps}"' | to_entries[] | select(.value.run // "" | contains("bicep\" restore --pattern ")) | .key' "$PUBLISH_WORKFLOW")"
+    parallel_at="$(yq -r "${steps} | to_entries[] | select(.value.parallel) | .key" "$PUBLISH_WORKFLOW")"
+    [[ "$config_at" =~ ^[0-9]+$ ]] || fail "recipe publisher does not create bicepconfig.json once"
+    [[ "$restore_at" =~ ^[0-9]+$ ]] || fail "recipe publisher does not restore Bicep artifacts once"
+    [[ "$parallel_at" =~ ^[0-9]+$ ]] || fail "recipe publisher has no single parallel block"
+    ((config_at < restore_at)) || fail "Bicep restore runs before bicepconfig.json defines the extension aliases"
+    ((restore_at < parallel_at)) || fail "Bicep restore runs after the parallel recipe builds start"
+    assert_eq true "$(yq -r "${steps}[${restore_at}].continue-on-error" "$PUBLISH_WORKFLOW")" \
+        "a failed Bicep restore must not stop recipe publication"
+
+    pattern="$(yq -r "${steps}[${restore_at}].run" "$PUBLISH_WORKFLOW" | sed -nE "s/.* --pattern '([^']+)'$/\1/p")"
+    [[ -n "$pattern" ]] || fail "Bicep restore pattern not found"
+    mapfile -t restored < <(cd "$REPO_ROOT" && compgen -G "$pattern")
+    count="$(yq -r "${steps}[${parallel_at}].parallel | length" "$PUBLISH_WORKFLOW")"
+    ((count > 0)) || fail "no published recipes found"
+    for ((i = 0; i < count; i++)); do
+        command="$(yq -r "${steps}[${parallel_at}].parallel[${i}].run" "$PUBLISH_WORKFLOW")"
+        recipe="$(publish_step_recipe "$command")" ||
+            fail "cannot read the recipe path from publish step $i: $command"
+        printf '%s\n' "${restored[@]}" | grep -Fxq "$recipe" ||
+            fail "Bicep restore pattern '$pattern' does not cover $recipe"
+    done
+}
+
 test_namespace_release_choices() {
     local discovered choices
     discovered="$(bash "$LIST_NAMESPACES_SCRIPT")"
@@ -1154,6 +1208,7 @@ test_release_notification_guards
 test_edge_fallback_until_stable_release
 test_edge_fallback_push_transitions
 test_recipe_publication_requires_main
+test_parallel_recipe_builds_use_a_restored_cache
 test_namespace_release_choices
 test_prerelease_labels
 test_recipe_pack_versioning
