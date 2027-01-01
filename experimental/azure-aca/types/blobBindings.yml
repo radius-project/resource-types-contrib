@@ -1,0 +1,37 @@
+namespace: Radius.Dapr
+types:
+  blobBindings:
+    description: |
+      An experimental Dapr output binding to an existing private Azure Blob container.
+      The platform selects the storage account, container, identity and encoding.
+      ```bicep
+      resource files 'Radius.Dapr/blobBindings@2025-08-01-preview' = {
+        name: 'files'
+        properties: {
+          environment: environment
+          application: app.id
+          scopes: ['writer']
+        }
+      }
+      ```
+    apiVersions:
+      '2025-08-01-preview':
+        schema:
+          type: object
+          properties:
+            environment:
+              type: string
+              description: (Required) The Radius environment ID.
+            application:
+              type: string
+              description: (Required) The Radius application ID.
+            scopes:
+              type: array
+              description: (Required) The approved Dapr app IDs for this binding.
+              items:
+                type: string
+            componentName:
+              type: string
+              readOnly: true
+              description: (Read Only) Name of the Dapr binding.
+          required: [environment, application, scopes]

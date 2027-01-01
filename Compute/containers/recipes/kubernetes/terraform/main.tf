@@ -192,6 +192,7 @@ locals {
           name           = lower(port_name)
           container_port = port_config.containerPort
           protocol       = try(port_config.protocol, "TCP")
+          app_protocol   = try(port_config.appProtocol, null)
         }
       ]
 
@@ -700,10 +701,11 @@ resource "kubernetes_service" "services" {
     dynamic "port" {
       for_each = each.value.ports
       content {
-        name        = port.value.name
-        port        = port.value.container_port
-        target_port = port.value.container_port
-        protocol    = port.value.protocol
+        name         = port.value.name
+        port         = port.value.container_port
+        target_port  = port.value.container_port
+        protocol     = port.value.protocol
+        app_protocol = port.value.app_protocol
       }
     }
   }
