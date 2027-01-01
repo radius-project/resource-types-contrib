@@ -98,6 +98,11 @@ EOF
 cat >"$TEST_ROOT/bin/az" <<'EOF'
 #!/bin/bash
 echo "az $1 $2" >>"$CALL_LOG"
+if [[ "${ACTIVITY_ONLY:-0}" == 1 && "$1 $2 $3 $4" == "rest --method get --url" &&
+      "$5" == "https://management.azure.com/subscriptions/$AZURE_SUBSCRIPTION_ID/providers/microsoft.insights/eventtypes/management/values?"* ]]; then
+    echo '{"value":[]}'
+    exit "${ACTIVITY_STATUS:-0}"
+fi
 if [[ "$1 $2" == "lock list" ]]; then exit 0; fi
 if [[ "$1 $2" == "resource list" ]]; then echo '[]'; exit 0; fi
 echo "Unexpected Azure CLI call outside collector" >&2
@@ -374,4 +379,27 @@ RTC_TEST_PLATFORM=kubernetes RTC_TEST_DIAGNOSTICS_DIR="$TEST_ROOT/workflow-diagn
 if grep -q '^rad ' "$CALL_LOG"; then fail "workflow fallback must not deploy or delete an app"; fi
 grep -Rq 'collector exit 124' "$RTC_AZURE_DIAGNOSTICS_DIR" || fail "timeout status must persist"
 grep -Rq 'safe-evidence' "$RTC_AZURE_DIAGNOSTICS_DIR" || fail "evidence must persist after cleanup"
+
+# The later capture must still work when app cleanup has removed the resources and cluster.
+: >"$CALL_LOG"
+mkdir -p "$TEST_ROOT/delayed"
+ACTIVITY_ONLY=1 "$REAL_NODE" "$REPO_ROOT/.github/scripts/collect-azure-test-diagnostics.js" \
+    --activity-log "$TEST_ROOT/delayed" "$AZURE_SUBSCRIPTION_ID" "$AZURE_RESOURCE_GROUP" \
+    workflow-failure "$(date -u +%Y-%m-%dT%H:%M:%SZ)" workflow azure ||
+    fail "the activity-only CLI must finish without resource or cluster reads"
+[[ "$(cat "$CALL_LOG")" == "az rest --method" ]] || fail "later capture must make only the Activity Log GET"
+jq -e '.captureMode == "activity-log-only" and .resources == [] and .radiusLogs == [] and .errors == []' \
+    "$TEST_ROOT/delayed/activity.json" >/dev/null || fail "later capture must save its scoped report"
+grep -q 'registry root cause: unknown' "$TEST_ROOT/delayed/summary.txt" ||
+    fail "the summary must not infer the cause from an empty Activity Log"
+[[ "$(stat -c %a "$TEST_ROOT/delayed/summary.txt")" == 600 ]] || fail "summary permissions must be restricted"
+if ACTIVITY_ONLY=1 ACTIVITY_STATUS=23 "$REAL_NODE" "$REPO_ROOT/.github/scripts/collect-azure-test-diagnostics.js" \
+    --activity-log "$TEST_ROOT/delayed" "$AZURE_SUBSCRIPTION_ID" "$AZURE_RESOURCE_GROUP" \
+    workflow-failure "$(date -u +%Y-%m-%dT%H:%M:%SZ)" workflow azure >"$TEST_ROOT/output" 2>&1; then
+    fail "a denied later read must not claim success"
+fi
+jq -e '.errors[0].reason == "azure-cli-failed" and .errors[0].exitCode == 23' \
+    "$TEST_ROOT/delayed/activity.json" >/dev/null || fail "later read errors must persist"
+grep -q 'activity-log:azure-cli-failed' "$TEST_ROOT/delayed/summary.txt" ||
+    fail "the summary must show a failed later read"
 echo "Azure diagnostics integration tests passed"

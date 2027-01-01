@@ -573,6 +573,45 @@ with tempfile.TemporaryDirectory(prefix="rtc-aci-slots-") as directory:
 assert slots == {0, 1, 2, 3}
 assert re.search(r"name: Release ACI capacity.*?if: always\(\).*?run: make cleanup-azure-resources",
                  worker, re.S)
+delayed = worker.split("- name: Collect delayed ACI activity", 1)[1].split("- name:", 1)[0]
+assert "!cancelled() && steps.resource_group.outputs.started != '' && (failure() || steps.pack_deploy.outcome == 'failure' || steps.pack_test.outcome == 'failure' || steps.basic_test.outcome == 'failure')" in delayed
+# A failed or timed-out group create can still leave an accepted Azure operation to report.
+assert "steps.resource_group.outcome" not in delayed
+resource_group_step = worker.split("- name: Create Azure Resource Group", 1)[1].split("- name:", 1)[0]
+assert resource_group_step.index('echo "started=') < resource_group_step.index("az group create")
+assert "timeout-minutes: 2" in delayed
+assert "timeout --kill-after=5s 100s" in delayed
+assert "--activity-log" in delayed
+assert 'workflow-failure "$ACTIVITY_STARTED" workflow azure; then' in delayed
+assert delayed.index("did not finish") < delayed.index("timeout --kill-after")
+assert 'echo "Delayed activity collection completed." >"$directory/collector-status.txt"' in delayed
+assert 'tee "$directory/collector-status.txt" >&2\n            exit "$status"' in delayed
+# Run the step script with a stub timeout: the status file and exit code must match.
+delayed_script = textwrap.dedent(delayed.split("run: |\n", 1)[1])
+for collector_exit, expected in ((0, "Delayed activity collection completed."),
+                                 (3, "Error: Delayed activity collection incomplete (collector exit 3).")):
+    with tempfile.TemporaryDirectory(prefix="rtc-aci-delayed-") as directory:
+        stub = pathlib.Path(directory) / "bin"
+        stub.mkdir()
+        (stub / "timeout").write_text(f"#!/usr/bin/env bash\nexit {collector_exit}\n")
+        (stub / "timeout").chmod(0o755)
+        result = subprocess.run(["bash", "-c", delayed_script], cwd=directory, capture_output=True, text=True,
+                                env={**os.environ, "PATH": f"{stub}:{os.environ['PATH']}",
+                                     "AZURE_SUBSCRIPTION_ID": "sub", "AZURE_RESOURCE_GROUP": "group",
+                                     "ACTIVITY_STARTED": "2026-01-01T00:00:00Z"})
+        assert result.returncode == collector_exit, result
+        status_file = pathlib.Path(directory) / "azure-test-diagnostics-delayed" / "collector-status.txt"
+        assert status_file.read_text().strip() == expected
+assert "steps.resource_group.outputs.started" in delayed
+assert "continue-on-error: true" in delayed
+assert worker.index("name: Release ACI capacity") < worker.index("name: Collect delayed ACI activity")
+assert worker.index("name: Collect delayed ACI activity") < worker.index("name: Upload delayed ACI activity")
+delayed_upload = worker.split("- name: Upload delayed ACI activity", 1)[1].split("  cleanup-aci-resources:", 1)[0]
+assert "steps.delayed_activity.outcome == 'success'" in delayed_upload
+assert "steps.delayed_activity.outcome == 'failure'" in delayed_upload
+assert "name: azure-test-diagnostics-aci-delayed" in delayed_upload
+create_group = worker.split("- name: Create Azure Resource Group", 1)[1].split("- name:", 1)[0]
+assert create_group.index('echo "started=') < create_group.index("az group create")
 assert "rrttest-${{ github.run_id }}-${{ github.run_attempt }}-aci" in worker
 # ACI capacity differs from the PostgreSQL and OpenAI regions, so ACI has its own setting.
 assert "AZURE_LOCATION: ${{ vars.RTC_ACI_TEST_LOCATION || 'southcentralus' }}" in worker
