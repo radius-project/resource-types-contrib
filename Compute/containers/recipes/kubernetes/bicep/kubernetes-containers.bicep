@@ -380,6 +380,7 @@ var servicesConfig = reduce(containerItems, [], (acc, item) =>
       port: port.value.containerPort
       targetPort: port.value.containerPort
       protocol: port.value.?protocol ?? 'TCP'
+      ...(port.value.?appProtocol != null ? { appProtocol: port.value.appProtocol } : {})
     }]))
   }]) : acc
 )
