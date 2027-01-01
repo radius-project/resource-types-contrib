@@ -160,6 +160,7 @@ case "$result" in
     ok) exit 0 ;;
     capacity) echo '(SkuNotAvailable) SKU unavailable.' >&2 ;;
     busy) echo 'ERROR: (ServerIsBusy) Busy.' >&2 ;;
+    regional) echo 'ERROR: (RegionalAllocationFailed) We do not have sufficient capacity for the requested compute size in this region.' >&2 ;;
     json) echo '{"error":{"code":"SkuNotAvailable","message":"Unavailable"}}' >&2 ;;
     mixed) printf '%s\n' '(SkuNotAvailable) Unavailable.' '(AuthorizationFailed) Denied.' >&2 ;;
     misleading) echo '(AuthorizationFailed) Cannot check SkuNotAvailable.' >&2 ;;
@@ -308,6 +309,11 @@ reset capacity capacity capacity
 expect_status 2 run_probe
 [[ "$(count create)" == 3 ]] || fail "standalone retry bound"
 grep -q 'This is an Azure capacity limit, not a recipe failure' <<<"$output" || fail "capacity message"
+reset regional regional regional
+expect_status 2 run_probe
+[[ "$(count create)" == 3 ]] || fail "RegionalAllocationFailed must use the capacity retry bound"
+jq -e '.outcome == "capacity_exhausted" and .errorCode == "RegionalAllocationFailed"' \
+    "$RTC_POSTGRES_PROBE_RESULT_FILE" >/dev/null || fail "RegionalAllocationFailed is a capacity result"
 reset json
 expect_status 2 env RTC_POSTGRES_PROBE_ATTEMPTS=1 AZURE_RESOURCE_GROUP=rg AZURE_LOCATION=westus3 PATH="$TEST_ROOT/bin:$PATH" "$PROBE"
 

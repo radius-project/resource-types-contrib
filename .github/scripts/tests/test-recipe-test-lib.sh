@@ -1149,6 +1149,11 @@ DEPLOY_FAILURES=1 DEPLOY_ERROR="${POSTGRES_CAPACITY_ERROR//SkuNotAvailable/Serve
     fail "PostgreSQL ServerIsBusy must permit recovery"
 assert_eq 2 "$(grep -c '^rad deploy ' "$CALL_LOG")" "ServerIsBusy recovery attempts"
 
+: >"$CALL_LOG"
+DEPLOY_FAILURES=1 DEPLOY_ERROR="${POSTGRES_CAPACITY_ERROR//SkuNotAvailable/RegionalAllocationFailed}" run_postgres >/dev/null ||
+    fail "PostgreSQL RegionalAllocationFailed must permit recovery"
+assert_eq 2 "$(grep -c '^rad deploy ' "$CALL_LOG")" "RegionalAllocationFailed recovery attempts"
+
 for failure in \
     'SkuNotAvailable' \
     '{"code":"SkuNotAvailable","target":"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm"}' \

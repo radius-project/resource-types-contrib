@@ -260,7 +260,7 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
         exit 3
     fi
     error_code="${codes:-UnknownError}"
-    if [[ -z "$codes" ]] || grep -qvE '^(SkuNotAvailable|ServerIsBusy)$' <<<"$codes"; then
+    if [[ -z "$codes" ]] || grep -qvE '^(SkuNotAvailable|ServerIsBusy|RegionalAllocationFailed)$' <<<"$codes"; then
         outcome="probe_error"
         echo "Error: PostgreSQL probe failed: $error_code." >&2
         exit 1
