@@ -33,6 +33,34 @@ concurrency:
   queue: max
 
 jobs:
+  managed-aks:
+    if: github.repository == 'radius-project/resource-types-contrib'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+      actions: read
+    with:
+      provider: aks
+      version: ${{ inputs.version }}
+      release: true
+    secrets: inherit
+
+  managed-eks:
+    if: github.repository == 'radius-project/resource-types-contrib'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+      actions: read
+    with:
+      provider: eks
+      version: ${{ inputs.version }}
+      release: true
+    secrets: inherit
+
   rc-kubernetes-recipe-pack-tests:
     name: Release Candidate Recipe and Pack Tests (Kubernetes)
     runs-on: ubuntu-24.04

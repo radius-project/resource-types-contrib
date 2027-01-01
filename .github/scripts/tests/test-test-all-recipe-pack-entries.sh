@@ -417,6 +417,15 @@ if grep -q '^test-recipe-pack-entry.sh Data/sqlServerDatabases' "$CALL_LOG"; the
     fail "unattended tests must not deploy SQL Server when consent is set"
 fi
 
+: >"$CALL_LOG"
+mkdir -p "$FIXTURE_ROOT/Data/sqlServerDatabases/test"
+touch "$FIXTURE_ROOT/Data/sqlServerDatabases/test/app.bicep"
+RTC_MANAGED_CLUSTER_TESTS=1 RTC_SQLSERVER_ACCEPT_EULA=Y \
+    run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
+    fail "managed tests with recorded consent must run the checked-in Terraform SQL entry"
+grep -q '^test-recipe-pack-entry.sh Data/sqlServerDatabases kubernetes-ws kubernetes-env$' "$CALL_LOG" ||
+    fail "managed tests skipped the consented Terraform SQL entry"
+
 # Exercise the real dispatcher without cluster access or a copied Recipe helper.
 mkdir -p "$TEST_ROOT/entry-scripts"
 cp "$REPO_ROOT/.github/scripts/test-recipe-pack-entry.sh" "$TEST_ROOT/entry-scripts/"
@@ -488,7 +497,29 @@ run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
     fail "expected current Kubernetes MySQL transport tests to pass"
 grep -q 'test-recipe-pack-entry.sh Data/mySqlDatabases kubernetes-ws kubernetes-env verify-transport' "$CALL_LOG" ||
     fail "current Kubernetes MySQL must test both transport policies"
+explicit_pack="$TEST_ROOT/explicit-mysql.bicep"
+cp "$FIXTURE_ROOT/recipe-packs/kubernetes/default.bicep" "$explicit_pack"
+for kind in bicep terraform; do
+    sed -i -E "s/kind: '(bicep|terraform)'/kind: '$kind'/g" "$explicit_pack"
+    mkdir -p "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform"
+    printf 'args = ["--require-secure-transport=ON"]\n' \
+        >"$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf"
+    : >"$CALL_LOG"
+    run_driver kubernetes kubernetes-ws kubernetes-env "$explicit_pack" >/dev/null ||
+        fail "explicit $kind MySQL pack must pass"
+    grep -q 'test-recipe-pack-entry.sh Data/mySqlDatabases kubernetes-ws kubernetes-env verify-transport' "$CALL_LOG" ||
+        fail "explicit $kind MySQL pack must select transport verification"
+done
+rm "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/terraform/main.tf"
 rm "$FIXTURE_ROOT/Data/mySqlDatabases/recipes/kubernetes/bicep/kubernetes-mysql.bicep"
+for kind in bicep terraform; do
+    sed -i -E "s/kind: '(bicep|terraform)'/kind: '$kind'/g" "$explicit_pack"
+    : >"$CALL_LOG"
+    RTC_MANAGED_SOURCE_MODE=published run_driver kubernetes kubernetes-ws kubernetes-env "$explicit_pack" >/dev/null ||
+        fail "older published $kind MySQL pack must retain connection tests"
+    grep -q '^test-recipe-pack-entry.sh Data/mySqlDatabases kubernetes-ws kubernetes-env connection-only$' "$CALL_LOG" ||
+        fail "older published $kind MySQL pack must fall back without transport capability"
+done
 : >"$CALL_LOG"
 run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
     fail "expected legacy pinned PostgreSQL sources to retain the generic test"
@@ -661,9 +692,13 @@ EOF
     : >"$CALL_LOG"
     run_driver kubernetes kubernetes-ws kubernetes-env >/dev/null ||
         fail "expected $kind credential entries to be dispatched"
-    mode=""
-    [[ "$kind" != bicep ]] || mode=" verify-kubernetes-credentials"
     for type_dir in Data/mongoDatabases Storage/objectStorage; do
+        mode=""
+        if [[ "$kind" == bicep ]]; then
+            mode=" verify-kubernetes-credentials"
+        elif [[ "$type_dir" == Data/mongoDatabases ]]; then
+            mode=" verify-mongodb-credentials terraform"
+        fi
         grep -Fxq "test-recipe-pack-entry.sh $type_dir kubernetes-ws kubernetes-env$mode" "$CALL_LOG" ||
             fail "$kind $type_dir must use the matching test mode"
     done

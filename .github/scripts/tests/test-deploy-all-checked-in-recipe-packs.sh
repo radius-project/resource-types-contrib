@@ -282,6 +282,16 @@ while IFS= read -r template; do
         fail "external module versions must remain unchanged"
 done < <(find "$REPO_ROOT/recipe-packs" -name '*.bicep' -type f | sort)
 
+: >"$CALL_LOG"
+RTC_REPO_ROOT="$REPO_ROOT" PATH="$TEST_ROOT/bin:$PATH" \
+    RTC_RECIPE_REGISTRY=reciperegistry.tests.svc.cluster.local:5000 \
+    bash "$REPO_ROOT/.github/scripts/prepare-local-recipe-pack.sh" \
+    "$REPO_ROOT/recipe-packs/kubernetes/default.bicep" "$TEST_ROOT/managed-pack.bicep" >/dev/null
+grep -q "source: 'reciperegistry.tests.svc.cluster.local:5000/" "$TEST_ROOT/managed-pack.bicep" ||
+    fail "managed pack did not use cluster DNS for recipe downloads"
+grep -q -- '--target br:localhost:5000/' "$CALL_LOG" ||
+    fail "runner publication must retain its port-forward endpoint"
+
 # --- deployment failures must prevent activation -------------------------
 : >"$CALL_LOG"
 if RAD_EXIT_CODE=1 run_deploy kubernetes test-env test-rg; then

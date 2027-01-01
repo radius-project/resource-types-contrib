@@ -24,7 +24,34 @@ on:
 permissions: {}
 
 jobs:
+  managed-aks:
+    if: github.repository == 'radius-project/resource-types-contrib'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+      actions: read
+    with:
+      provider: aks
+      version: ${{ inputs.version || 'edge' }}
+    secrets: inherit
+
+  managed-eks:
+    if: github.repository == 'radius-project/resource-types-contrib'
+    uses: ./.github/workflows/test-managed-kubernetes-recipes.yaml
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+      actions: read
+    with:
+      provider: eks
+      version: ${{ inputs.version || 'edge' }}
+    secrets: inherit
+
   nightly-kubernetes-recipe-pack-tests:
+    if: github.repository == 'radius-project/resource-types-contrib'
     name: Nightly Recipe and Pack Tests (Kubernetes)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -194,6 +221,7 @@ jobs:
           if-no-files-found: warn
 
   nightly-azure-context:
+    if: github.repository == 'radius-project/resource-types-contrib'
     name: Prepare Nightly Azure Context
     runs-on: ubuntu-24.04
     outputs:
@@ -228,6 +256,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   nightly-azure-postgres-preflight:
+    if: github.repository == 'radius-project/resource-types-contrib'
     name: Nightly Azure PostgreSQL Preflight
     needs: nightly-azure-context
     permissions:
@@ -250,7 +279,7 @@ jobs:
     needs:
       - nightly-azure-context
       - nightly-azure-postgres-preflight
-    if: ${{ needs.nightly-azure-postgres-preflight.result == 'success' }}
+    if: ${{ github.repository == 'radius-project/resource-types-contrib' && needs.nightly-azure-postgres-preflight.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     permissions:
@@ -530,7 +559,7 @@ jobs:
       - nightly-azure-context
       - nightly-azure-postgres-preflight
       - nightly-azure-recipe-pack-tests
-    if: ${{ always() }}
+    if: ${{ always() && github.repository == 'radius-project/resource-types-contrib' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

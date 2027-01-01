@@ -345,7 +345,12 @@ for workflow, prefix in [
         text,
     )
     assert job, workflow
-    assert ("if: ${{ needs." + prefix + "-azure-postgres-preflight.result == 'success' }}") in job[1], workflow
+    condition = re.search(r"(?m)^    if: \$\{\{\s*(.*?)\s*\}\}$", job[1])
+    assert condition, workflow
+    required_conditions = {f"needs.{prefix}-azure-postgres-preflight.result == 'success'"}
+    if prefix == "nightly":
+        required_conditions.add("github.repository == 'radius-project/resource-types-contrib'")
+    assert {part.strip() for part in condition[1].split("&&")} == required_conditions, workflow
     assert ("AZURE_LOCATION: ${{ needs." + prefix + "-azure-postgres-preflight.outputs.location }}") in job[1], workflow
     assert text.count("-azure-postgres-preflight.outputs.location") == 1, workflow
 PY
